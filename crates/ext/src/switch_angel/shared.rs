@@ -2,7 +2,6 @@ use rustel_core::compose::{Alignment, ComposeOp};
 use rustel_core::controls;
 use rustel_core::ops::PatOps;
 use rustel_core::{Pattern, Value};
-use rustel_fraction::Fraction;
 
 pub(super) fn value(args: &[Value], index: usize) -> Value {
     args.get(index).cloned().unwrap_or(Value::Undefined)
@@ -10,10 +9,6 @@ pub(super) fn value(args: &[Value], index: usize) -> Value {
 
 pub(super) fn number(value: &Value) -> f64 {
     rustel_core::util::parse_numeral(value).unwrap_or(f64::NAN)
-}
-
-pub(super) fn fraction(value: &Value) -> Fraction {
-    rustel_core::register::value_to_fraction(value).unwrap_or(Fraction::ZERO)
 }
 
 pub(super) fn scalar<P: PatOps>(value: impl Into<Value>) -> P {

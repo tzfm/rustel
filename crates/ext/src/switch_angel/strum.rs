@@ -1,6 +1,6 @@
 use rustel_core::extension_node::ExtensionPatternNode;
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
-use rustel_core::register::{DeclaredIn, Registry, add_in, value_to_fraction};
+use rustel_core::register::{DeclaredIn, Registry, add_in, time, timed};
 use rustel_core::{Hap, Pattern, State};
 use rustel_fraction::Fraction;
 
@@ -131,11 +131,7 @@ pub(super) fn install(registry: &mut Registry) {
         2,
         false,
         rustel_core::native_combinator!(|args, pattern| {
-            let amount = args
-                .first()
-                .and_then(value_to_fraction)
-                .unwrap_or(Fraction::ZERO);
-            apply(&pattern, amount)
+            timed("strum", || Ok(apply(&pattern, time(args.first())?)))
         }),
     );
 }

@@ -545,24 +545,24 @@ fn bite_inner<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
         let Value::List(items) = v else {
             return P::pat_silence();
         };
-        let (Some(i), Some(n)) = (
-            items.first().and_then(crate::register::value_to_fraction),
-            items.get(1).and_then(crate::register::value_to_fraction),
-        ) else {
-            return P::pat_silence();
-        };
-        if n <= Fraction::ZERO {
-            return P::pat_query_error("bite needs a slice count above 0".into());
-        }
-        let window = || {
-            let a = i.checked_div(n)?.checked_rem(Fraction::ONE)?;
-            let b = a.checked_add(Fraction::ONE.checked_div(n)?)?;
-            Some((a, b))
-        };
-        let Some((a, b)) = window() else {
-            return native_fraction_refusal("bite");
-        };
-        pat.zoom(a, b)
+        crate::register::timed("bite", || {
+            let i = crate::register::time(items.first())?;
+            let n = crate::register::time(items.get(1))?;
+            if n <= Fraction::ZERO {
+                return Ok(P::pat_query_error(
+                    "bite needs a slice count above 0".into(),
+                ));
+            }
+            let window = || {
+                let a = i.checked_div(n)?.checked_rem(Fraction::ONE)?;
+                let b = a.checked_add(Fraction::ONE.checked_div(n)?)?;
+                Some((a, b))
+            };
+            Ok(match window() {
+                Some((a, b)) => pat.zoom(a, b),
+                None => native_fraction_refusal("bite"),
+            })
+        })
     })
 }
 

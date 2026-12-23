@@ -4,7 +4,7 @@
 //! https://strudel.cc, where an entry carries upstream's words; entries this
 //! port wrote itself say so in their own words.
 
-use super::{Registry, add, arg_fraction, arg_number};
+use super::{Registry, add, arg_count, arg_number, arg_time, timed};
 use crate::Value;
 use crate::combinators as c;
 
@@ -174,12 +174,12 @@ pub(super) fn register(r: &mut Registry) {
         EUCLID,
         3,
         false,
-        crate::native_combinator!(|args, pat| c::euclid_with_steps(
+        crate::native_combinator!(|args, pat| timed("euclid", || Ok(c::euclid_with_steps(
             &pat,
-            arg_number(args, 0) as i32,
+            arg_count(args, 0)? as i32,
             arg_number(args, 1),
             0
-        )),
+        )))),
     );
 
     add(
@@ -188,12 +188,12 @@ pub(super) fn register(r: &mut Registry) {
         EUCLID_ROT,
         4,
         false,
-        crate::native_combinator!(|args, pat| c::euclid_with_steps(
+        crate::native_combinator!(|args, pat| timed("euclidRot", || Ok(c::euclid_with_steps(
             &pat,
-            arg_number(args, 0) as i32,
+            arg_count(args, 0)? as i32,
             arg_number(args, 1),
             arg_number(args, 2) as i32
-        )),
+        )))),
     );
 
     add(
@@ -202,10 +202,15 @@ pub(super) fn register(r: &mut Registry) {
         BJORK,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::bjork(
-            &pat,
-            args.first().unwrap_or(&Value::Undefined)
-        )),
+        crate::native_combinator!(|args, pat| timed("bjork", || {
+            let value = args.first().unwrap_or(&Value::Undefined);
+            if let Value::List(numbers) = value {
+                arg_count(numbers, 0)?;
+            } else {
+                arg_count(args, 0)?;
+            }
+            Ok(c::bjork(&pat, value))
+        })),
     );
 
     add(
@@ -214,12 +219,14 @@ pub(super) fn register(r: &mut Registry) {
         EUCLID_LEGATO,
         3,
         false,
-        crate::native_combinator!(|args, pat| c::euclid_with_steps(
-            &pat,
-            arg_number(args, 0) as i32,
-            -arg_number(args, 1),
-            0
-        )),
+        crate::native_combinator!(
+            |args, pat| timed("euclidLegato", || Ok(c::euclid_with_steps(
+                &pat,
+                arg_count(args, 0)? as i32,
+                -arg_number(args, 1),
+                0
+            )))
+        ),
     );
 
     add(
@@ -228,12 +235,14 @@ pub(super) fn register(r: &mut Registry) {
         EUCLID_LEGATO_ROT,
         4,
         false,
-        crate::native_combinator!(|args, pat| c::euclid_with_steps(
-            &pat,
-            arg_number(args, 0) as i32,
-            -arg_number(args, 1),
-            arg_number(args, 2) as i32
-        )),
+        crate::native_combinator!(|args, pat| timed("euclidLegatoRot", || Ok(
+            c::euclid_with_steps(
+                &pat,
+                arg_count(args, 0)? as i32,
+                -arg_number(args, 1),
+                arg_number(args, 2) as i32
+            )
+        ))),
     );
 
     add(
@@ -242,11 +251,11 @@ pub(super) fn register(r: &mut Registry) {
         EUCLIDISH,
         4,
         false,
-        crate::native_combinator!(|args, pat| c::euclidish(
+        crate::native_combinator!(|args, pat| timed("euclidish", || Ok(c::euclidish(
             &pat,
-            arg_number(args, 0) as i32,
-            arg_number(args, 1) as i32,
-            arg_fraction(args, 2)
-        )),
+            arg_count(args, 0)? as i32,
+            arg_count(args, 1)? as i32,
+            arg_time(args, 2)?
+        )))),
     );
 }

@@ -966,18 +966,14 @@ pub fn register_fast(reg: &mut Registry) {
             // this crate's `i128` rationals, and answering "the pattern,
             // unchanged" would be a silent wrong answer to a question that has
             // no answer. A number out of range is refused with a message.
-            // Any other value is silence, which is what `fast(0)` means.
             match args.first() {
                 None => pat,
-                Some(value) => match value_to_fraction(value) {
-                    Some(factor) => pat.fast_owned(factor),
-                    None if matches!(value, Value::F64(factor) if !factor.is_nan()) => {
-                        PatOps::pat_query_limit(crate::QueryLimit::NativeFraction {
-                            operation: "fast",
-                        })
-                    }
-                    None => PatOps::pat_silence(),
-                },
+                Some(Value::F64(factor))
+                    if !factor.is_nan() && Fraction::from_f64(*factor).is_none() =>
+                {
+                    PatOps::pat_query_limit(crate::QueryLimit::NativeFraction { operation: "fast" })
+                }
+                Some(_) => timed("fast", || Ok(pat.fast_owned(arg_time(args, 0)?))),
             }
         }),
     });
@@ -997,8 +993,15 @@ pub fn value_to_fraction(v: &Value) -> Option<Fraction> {
         Value::Str(s) => s.parse().ok(),
         Value::Bool(value) => Some(Fraction::int(i128::from(*value))),
         Value::Null => Some(Fraction::ZERO),
+        // `Fraction([n, d])`
+        Value::List(parts) => {
+            let numerator = value_to_fraction(parts.first()?)?;
+            match parts.get(1) {
+                Some(denominator) => numerator.checked_div(value_to_fraction(denominator)?),
+                None => Some(numerator),
+            }
+        }
         Value::Undefined
-        | Value::List(_)
         | Value::Object(_)
         | Value::Function(_)
         | Value::Pattern(_)
@@ -1191,19 +1194,39 @@ pub(super) fn add_unpatternified(
     });
 }
 
-/// Positional argument as a `Fraction`. A missing argument means the caller
-/// under-applied - NaN-arithmetic territory; zero is the closest total
-/// answer.
-pub(super) fn arg_fraction(args: &[Value], index: usize) -> Fraction {
-    args.get(index)
-        .and_then(value_to_fraction)
-        .unwrap_or(Fraction::ZERO)
+/// An argument that is a time. A missing or undefined one is zero.
+///
+/// # Errors
+/// Says why the value is no time. [`timed`] makes it the error of a function.
+pub fn time(value: Option<&Value>) -> Result<Fraction, String> {
+    match value {
+        None | Some(Value::Undefined) => Ok(Fraction::ZERO),
+        Some(value) => value_to_fraction(value).ok_or_else(|| match value {
+            Value::F64(number) if !number.is_nan() => format!("{value} is out of range"),
+            _ => format!("\"{value}\" is not a number"),
+        }),
+    }
 }
 
-/// Canonical shrink/grow cannot use `arg_fraction`'s total zero fallback:
-/// pinned amount zero deliberately repeats the whole receiver, so mapping
-/// Infinity, NaN, a pair/list, or an out-of-range number to zero turns a small
-/// conversion failure into the most expensive valid construction.
+/// Positional argument as a [`time`].
+pub(super) fn arg_time(args: &[Value], index: usize) -> Result<Fraction, String> {
+    time(args.get(index))
+}
+
+/// Positional argument as a whole count: a fraction loses its rest.
+pub(super) fn arg_count(args: &[Value], index: usize) -> Result<i64, String> {
+    arg_time(args, index)?;
+    Ok(arg_number(args, index) as i64)
+}
+
+/// The pattern that `body` makes. When a [`time`] in it is no number, the
+/// error of the function `name`.
+pub fn timed<P: PatOps>(name: &str, body: impl FnOnce() -> Result<P, String>) -> P {
+    body().unwrap_or_else(|message| P::pat_query_error(format!("{name}: {message}").into()))
+}
+
+/// The amount of shrink or grow. Zero repeats the whole receiver, so a pair or
+/// a number out of range must not turn into it.
 pub(super) fn stepwise_amount(args: &[Value], index: usize) -> Result<Fraction, &'static str> {
     let Some(value) = args.get(index) else {
         return Ok(Fraction::ZERO);
@@ -1302,7 +1325,7 @@ mod numeric_string_tests {
     use super::{default_registry, value_to_fraction};
     use crate::combinators::{MAX_ECHO_COPIES, MAX_ITER_PARTS};
     use crate::value::FunctionRef;
-    use crate::{QueryLimit, Value, pure};
+    use crate::{QueryLimit, State, TimeSpan, Value, pure};
     use rustel_fraction::{Fraction, MAX_FRACTION_SOURCE_BYTES};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1338,6 +1361,28 @@ mod numeric_string_tests {
             )),
             None
         );
+    }
+
+    #[test]
+    fn a_word_for_a_number_is_the_error_of_its_function() {
+        let registry = default_registry();
+        let word = pure(Value::Str("bogus".into()));
+        let cycle = State::new(TimeSpan::new(Fraction::ZERO, Fraction::ONE));
+        for name in [
+            "fast", "slow", "early", "zoom", "ply", "drop", "chop", "euclid", "bjork",
+        ] {
+            let _ = crate::take_query_error();
+            let function = registry
+                .get(name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let words = vec![word.clone(); function.arity - 1];
+            let pattern = function.call(&words, pure(Value::Str("a".into())));
+            assert!(pattern.query(&cycle).is_empty(), "{name}");
+            assert_eq!(
+                crate::take_query_error(),
+                Some(format!("{name}: \"bogus\" is not a number"))
+            );
+        }
     }
 
     #[test]

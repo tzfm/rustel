@@ -2,10 +2,11 @@ use rustel_core::combinators as c;
 use rustel_core::compose::ComposeOp;
 use rustel_core::ops::PatOps;
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
+use rustel_core::register::{time, timed};
 use rustel_core::{Pattern, Value};
 
 use super::ORIGIN;
-use super::shared::{apply_control, fraction, pattern_argument, pattern_binary};
+use super::shared::{apply_control, pattern_argument, pattern_binary};
 use crate::{CallableSurface, PatternCallable, PatternCallableBehavior};
 
 pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
@@ -35,9 +36,14 @@ fn apply(args: &[Pattern], receiver: Option<&Pattern>) -> Pattern {
     let cycles = pattern_argument(args, 0, Value::Undefined);
     let segments = pattern_argument(args, 1, Value::F64(16.0));
     let rate = pattern_binary(&cycles, &segments, ComposeOp::Mul);
-    let scrub = rate.inner_bind(|rate| c::segment(&rustel_core::signal::saw(), fraction(rate)));
+    let scrub = rate.inner_bind(|rate| {
+        timed("sf", || {
+            Ok(c::segment(&rustel_core::signal::saw(), time(Some(rate))?))
+        })
+    });
     let output = c::scrub(receiver, &scrub);
-    let output = cycles.inner_bind(move |cycles| output.slow(fraction(cycles)));
+    let output =
+        cycles.inner_bind(move |cycles| timed("sf", || Ok(output.slow(time(Some(cycles))?))));
     apply_control(&output, "sustain", rustel_core::pure(Value::F64(1.0)))
 }
 
