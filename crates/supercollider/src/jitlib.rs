@@ -8,7 +8,6 @@ use std::sync::Arc;
 use crate::dsp::PersistentNodeSpec;
 use crate::event_tree::EventPattern;
 use crate::lexer::{Diagnostic, Span};
-use crate::pattern::MaterializedEvent;
 use crate::ugen::SynthGraph;
 
 /// Maximum distinct `Ndef` proxies tracked per `.scd` score.
@@ -169,7 +168,6 @@ pub struct JitState {
     pub ndefs: HashMap<String, NdefEntry>,
     pub pdefs: HashMap<String, Arc<EventPattern>>,
     pub pdef_quants: HashMap<String, f64>,
-    pub tdefs: HashMap<String, Vec<MaterializedEvent>>,
     pub midi_defs: Vec<MidiDefSpec>,
     pub osc_defs: Vec<OscDefSpec>,
     next_order: i32,

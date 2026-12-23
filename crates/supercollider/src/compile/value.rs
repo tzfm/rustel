@@ -23,7 +23,13 @@ pub(super) enum TopVal {
     MidiOut(MidiOutHandle),
     EventPattern(Arc<EventPattern>),
     ValueStream(Box<ValueStream>),
-    RoutineEvents(Vec<MaterializedEvent>),
+    /// `Ndef(\name)`, or `~name` in a `ProxySpace`.
+    Proxy(String),
+    /// The player of a pattern, a routine or a `Tdef`: its place in the lanes of the score.
+    Lane {
+        index: usize,
+        name: String,
+    },
     Closure {
         params: Arc<[Param]>,
         body: Arc<[Stmt]>,
@@ -54,6 +60,15 @@ impl TopVal {
         match self {
             Self::Bool(b) => *b,
             Self::Num(n) => *n != 0.0,
+            _ => false,
+        }
+    }
+
+    /// True for what `set`, `stop` and the other methods of a player act on.
+    pub(super) fn is_player(&self) -> bool {
+        match self {
+            Self::Synth { .. } | Self::Group(_) | Self::Proxy(_) | Self::Lane { .. } => true,
+            Self::EventPattern(pattern) => matches!(**pattern, EventPattern::Named(_)),
             _ => false,
         }
     }
@@ -164,9 +179,13 @@ impl TopVal {
             Self::Tuning(t) => push_capped(out, &format!("Tuning.{}", t.name)),
             Self::NetAddr(a) => push_capped(out, &format!("a NetAddr({}, {})", a.host, a.port)),
             Self::MidiOut(m) => push_capped(out, &format!("a MIDIOut({})", m.port)),
-            Self::EventPattern(_) => push_capped(out, "a Pbind"),
+            Self::EventPattern(pattern) => match &**pattern {
+                EventPattern::Named(name) => push_capped(out, &format!("Pdef('{name}')")),
+                _ => push_capped(out, "a Pbind"),
+            },
             Self::ValueStream(_) => push_capped(out, "a Pattern"),
-            Self::RoutineEvents(_) => push_capped(out, "a Routine"),
+            Self::Proxy(name) => push_capped(out, &format!("Ndef('{name}')")),
+            Self::Lane { name, .. } => push_capped(out, name),
             Self::Closure { .. } => push_capped(out, "a Function"),
             Self::Composed(_, _) => push_capped(out, "a BinaryOpFunction"),
             Self::Expr(_) => push_capped(out, "a Function"),
@@ -383,7 +402,6 @@ fn top_val_weight_inner(val: &TopVal, depth: usize, limit: usize) -> usize {
         }
         TopVal::ValueStream(vs) => vs.node_count_capped(limit),
         TopVal::EventPattern(pattern) => pattern.node_count_capped(limit),
-        TopVal::RoutineEvents(evs) => 1usize.saturating_add(evs.len()).min(limit),
         TopVal::Scale(sc) => 1usize
             .saturating_add(sc.degrees.len())
             .saturating_add(sc.tuning.semitones.len())

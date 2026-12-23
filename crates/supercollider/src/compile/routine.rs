@@ -155,15 +155,8 @@ impl ProgramCompiler {
             match stmt {
                 Stmt::VarDecl { bindings, .. } => {
                     for (name, init) in bindings {
-                        if let Some(e) = init
-                            && let Some(ev_idx) = self.try_routine_synth_expr(e, *beat, events)?
-                        {
-                            self.vars
-                                .insert(name.clone(), TopVal::Sym(format!("__rs_{ev_idx}")));
-                            continue;
-                        }
                         let v = match init {
-                            Some(e) => self.eval_top_value(e)?,
+                            Some(e) => self.routine_value(e, beat, events, depth, span)?,
                             None => TopVal::Num(0.0),
                         };
                         self.vars.insert(name.clone(), v);
@@ -174,25 +167,15 @@ impl ProgramCompiler {
                         target: AssignTarget::Ident(name),
                         value,
                     } => {
-                        if let Some(ev_idx) = self.try_routine_synth_expr(value, *beat, events)? {
-                            self.vars
-                                .insert(name.clone(), TopVal::Sym(format!("__rs_{ev_idx}")));
-                        } else {
-                            let v = self.eval_top_value(value)?;
-                            self.vars.insert(name.clone(), v);
-                        }
+                        let v = self.routine_value(value, beat, events, depth, span)?;
+                        self.vars.insert(name.clone(), v);
                     }
                     ExprKind::Assign {
                         target: AssignTarget::EnvVar(name),
                         value,
                     } => {
-                        if let Some(ev_idx) = self.try_routine_synth_expr(value, *beat, events)? {
-                            self.env_vars
-                                .insert(name.clone(), TopVal::Sym(format!("__rs_{ev_idx}")));
-                        } else {
-                            let v = self.eval_top_value(value)?;
-                            self.env_vars.insert(name.clone(), v);
-                        }
+                        let v = self.routine_value(value, beat, events, depth, span)?;
+                        self.env_vars.insert(name.clone(), v);
                     }
                     ExprKind::Call { callee, args } => match ident_name(callee) {
                         Some("Synth") => {
@@ -291,11 +274,9 @@ impl ProgramCompiler {
                             *beat += dt;
                         }
                         "play" => {
-                            let starts_synth =
-                                matches!(self.play_synth(receiver, args, span), Ok(Some(_)));
-                            if !starts_synth
-                                && let TopVal::Event(map) = self.eval_top_value(receiver)?
-                            {
+                            if let Ok(Some(synth)) = self.play_synth(receiver, args, span) {
+                                last_val = synth;
+                            } else if let TopVal::Event(map) = self.eval_top_value(receiver)? {
                                 for mut ev in self.event_map_to_materialized_list(&map) {
                                     if events.len() >= MAX_ROUTINE_STEPS {
                                         break;
@@ -607,6 +588,26 @@ impl ProgramCompiler {
             }
         }
         Ok(last_val)
+    }
+
+    /// The value that a routine gives a variable. What it plays starts at the beat of the
+    /// routine.
+    fn routine_value(
+        &mut self,
+        expr: &Expr,
+        beat: &mut f64,
+        events: &mut Vec<MaterializedEvent>,
+        depth: usize,
+        span: Span,
+    ) -> Result<TopVal, Diagnostic> {
+        if let Some(index) = self.try_routine_synth_expr(expr, *beat, events)? {
+            return Ok(TopVal::Sym(format!("__rs_{index}")));
+        }
+        if matches!(&expr.kind, ExprKind::MethodCall { method, .. } if method == "play") {
+            let play = [Stmt::Expr(expr.clone())];
+            return self.exec_routine_stmts(&play, beat, events, depth + 1, span);
+        }
+        self.eval_top_value(expr)
     }
 
     pub(super) fn try_routine_synth_expr(

@@ -558,6 +558,33 @@ fn a_tdef_plays_its_last_task_until_it_stops() {
 }
 
 #[test]
+fn a_player_in_a_variable_stops_and_starts_again() {
+    let bind = "Pbind(\\degree, 4, \\dur, 4).play";
+    let routine = "r = Routine({ (degree: 4).play; 4.wait }); r.play;";
+    let cases: [(String, &[f64]); 8] = [
+        (format!("x = {bind};"), &[67.0]),
+        (format!("x = {bind}; x.stop;"), &[]),
+        (format!("x = {bind}; x.stop; x.play;"), &[67.0]),
+        (format!("f = {{ {bind} }}; x = f.value; x.stop;"), &[]),
+        (
+            format!("p = [{bind}, Pbind(\\degree, 2, \\dur, 4).play]; p[0].stop;"),
+            &[64.0],
+        ),
+        (routine.to_owned(), &[67.0]),
+        (format!("{routine} r.stop;"), &[]),
+        (
+            format!("x = Pdef(\\a, Pbind(\\degree, 4, \\dur, 4)).play; x.stop; {routine}"),
+            &[67.0],
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+    let later = "fork { 2.wait; x = Pbind(\\degree, 4, \\dur, 4).play; 2.wait };";
+    assert_eq!(timed(later, 1, "note"), [(2.0, 67.0)]);
+}
+
+#[test]
 fn a_pattern_without_a_length_plays_nothing() {
     for src in [
         r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",
@@ -1978,6 +2005,24 @@ fn play_starts_a_synth_def_or_a_function_with_its_arguments() {
             "{} is not {level}: {score}",
             l[255]
         );
+    }
+}
+
+#[test]
+fn a_method_in_a_chain_acts_on_what_plays() {
+    let sine = "{ SinOsc.ar(\\freq.kr(440)) * 0.1 }";
+    for src in [
+        format!("Ndef(\\a, {sine}).set(\\freq, 330).play;"),
+        format!("Ndef(\\a, {sine}).play.set(\\freq, 330);"),
+        format!("Ndef(\\a, {sine}).set(\\freq, 330); Ndef(\\a).play;"),
+        format!("Ndef(\\a).source = {sine}; Ndef(\\a).set(\\freq, 330).play;"),
+        format!("a = Ndef(\\a, {sine}).fadeTime_(2); a.play; a.set(\\freq, 330);"),
+        format!("{sine}.play.set(\\freq, 330);"),
+        format!("f = {sine}; x = f.play; x.set(\\freq, 330);"),
+    ] {
+        let (l, _) = render(&src, 48_000);
+        let rises = l.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        assert!((329..=331).contains(&rises), "{src}: {rises} Hz");
     }
 }
 

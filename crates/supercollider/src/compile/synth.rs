@@ -118,6 +118,39 @@ impl ProgramCompiler {
         TopVal::Synth { id, name }
     }
 
+    /// The graph of a function, which stands in `expr` or in a variable. `None` is another value.
+    pub(super) fn compile_function(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<Option<SynthGraph>, Diagnostic> {
+        let held = match &expr.kind {
+            ExprKind::Block { params, body } => {
+                let outer = self.export_imported_vars();
+                let (server, rng) = (&mut self.server, &mut self.rng);
+                return compile_ugen_block(params, body, expr.span, &outer, server, rng).map(Some);
+            }
+            ExprKind::Ident(name) => self.vars.get(name),
+            ExprKind::EnvVar(name) => self.env_vars.get(name),
+            _ => None,
+        };
+        let Some(TopVal::Closure { params, body, env }) = held else {
+            return Ok(None);
+        };
+        let (params, body, env) = (Arc::clone(params), Arc::clone(body), Arc::clone(env));
+        let mut outer = self.export_imported_vars();
+        let mut memo = HashMap::new();
+        for (name, value) in env.iter() {
+            // A variable that is gone keeps the value that the function saw.
+            if !outer.contains_key(name)
+                && let Some(value) = value.to_imported_memo(&mut memo)
+            {
+                outer.insert(name.clone(), value);
+            }
+        }
+        let (server, rng) = (&mut self.server, &mut self.rng);
+        compile_ugen_block(&params, &body, expr.span, &outer, server, rng).map(Some)
+    }
+
     /// Starts a function or a `SynthDef` as a synth, or gives `None` for another receiver.
     /// `aFunction.play(target, outbus, fadeTime, addAction, args)`
     /// `aSynthDef.play(target, args, addAction)`
@@ -127,16 +160,7 @@ impl ProgramCompiler {
         args: &[Arg],
         span: Span,
     ) -> Result<Option<TopVal>, Diagnostic> {
-        if let ExprKind::Block { params, body } = &receiver.kind {
-            let imported = self.export_imported_vars();
-            let mut graph = compile_ugen_block(
-                params,
-                body,
-                receiver.span,
-                &imported,
-                &mut self.server,
-                &mut self.rng,
-            )?;
+        if let Some(mut graph) = self.compile_function(receiver)? {
             let has_out = graph.writes_explicit_bus;
             if !has_out
                 && let Some(bus) = self.named_arg_num(args, 1, "outbus")
@@ -239,7 +263,7 @@ impl ProgramCompiler {
             }
             ExprKind::EnvVar(name)
                 if self.jit.proxy_space_active
-                    && !matches!(self.env_vars.get(name), Some(TopVal::RoutineEvents(_))) =>
+                    && !matches!(self.env_vars.get(name), Some(TopVal::Lane { .. })) =>
             {
                 Some(name.clone())
             }

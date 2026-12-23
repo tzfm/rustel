@@ -24,26 +24,16 @@ impl ProgramCompiler {
             "Tuning" => self.eval_tuning_new(args),
             "Group" => Ok(self.eval_group_ctor("new", args)),
             "Ndef" => {
-                if let Some(ndef_name) =
-                    find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                let Some(name) = find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                else {
+                    return Ok(TopVal::Nil);
+                };
+                if let Some(object) = find_arg(args, 1, "object")
+                    && let Some(graph) = self.compile_function(object)?
                 {
-                    if let Some(object) = find_arg(args, 1, "object")
-                        && let ExprKind::Block { params, body } = &object.kind
-                    {
-                        let imported = self.export_imported_vars();
-                        let graph = compile_ugen_block(
-                            params,
-                            body,
-                            object.span,
-                            &imported,
-                            &mut self.server,
-                            &mut self.rng,
-                        )?;
-                        self.set_ndef_graph(&ndef_name, graph, span)?;
-                    }
-                    return Ok(TopVal::Sym(ndef_name));
+                    self.set_ndef_graph(&name, graph, span)?;
                 }
-                Ok(TopVal::Nil)
+                Ok(TopVal::Proxy(name))
             }
             "Pdefn" => {
                 if let Some(name) = find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
@@ -56,55 +46,33 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             "Tdef" => {
-                if let Some(tdef_name) =
-                    find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
-                {
-                    if let Some(item) = find_arg(args, 1, "item")
-                        && let ExprKind::Block { body, .. } = &item.kind
-                    {
-                        let events = self.unroll_routine_block(body, span)?;
-                        self.insert_tdef(tdef_name.clone(), events.clone(), span)?;
-                        return Ok(TopVal::RoutineEvents(events));
+                let Some(name) = find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                else {
+                    return Ok(TopVal::Nil);
+                };
+                let task = match find_arg(args, 1, "item").map(|e| &e.kind) {
+                    Some(ExprKind::Block { body, .. }) => {
+                        Some(self.unroll_routine_block(body, span)?)
                     }
-                    if let Some(existing) = self.jit.tdefs.get(&tdef_name).cloned() {
-                        return Ok(TopVal::RoutineEvents(existing));
-                    }
-                }
-                Ok(TopVal::Nil)
+                    _ => None,
+                };
+                self.tdef(name, task, span)
             }
-            "Routine" | "Task" => {
-                if let Some(block_arg) = args.first()
-                    && let ExprKind::Block { body, .. } = &block_arg.value.kind
-                {
-                    let events = self.unroll_routine_block(body, span)?;
-                    return Ok(TopVal::RoutineEvents(events));
+            "Routine" | "Task" | "fork" => {
+                let body = match args.first().map(|a| &a.value.kind) {
+                    Some(ExprKind::Block { body, .. }) => &body[..],
+                    _ => &[],
+                };
+                if name == "fork" {
+                    self.fork(body, span)
+                } else {
+                    self.routine(name, body, span)
                 }
-                Ok(TopVal::RoutineEvents(Vec::new()))
             }
-            "play" => {
-                if let Some(target) = args.first() {
-                    self.emit_playable(&target.value, span, None)?;
-                }
-                Ok(TopVal::Nil)
-            }
-            "fork" => {
-                if let Some(block_arg) = args.first()
-                    && let ExprKind::Block { body, .. } = &block_arg.value.kind
-                {
-                    let events = self.unroll_routine_block(body, span)?;
-                    if !events.is_empty() {
-                        let loop_beats = events
-                            .iter()
-                            .map(|e| e.start_beat + e.dur_beats)
-                            .fold(4.0_f64, f64::max);
-                        let lane =
-                            self.materialized_events_to_pattern(events, loop_beats, 0.0, false);
-                        self.push_lane(lane, span)?;
-                        self.push_span(span);
-                    }
-                }
-                Ok(TopVal::Nil)
-            }
+            "play" => match args.first() {
+                Some(target) => self.play(&target.value, &[], span),
+                None => Ok(TopVal::Nil),
+            },
             "NetAddr" => {
                 let host = find_arg(args, 0, "hostname")
                     .and_then(|e| self.eval_sym_or_str(e))

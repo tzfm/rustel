@@ -33,12 +33,23 @@ impl ProgramCompiler {
         if let Some(val) = self.eval_class_method_opt(receiver, method, args, orig)? {
             return Ok((val, false));
         }
-        if method == "play"
-            && let Some(synth) = self.play_synth(receiver, args, orig.span)?
-        {
-            return Ok((synth, false));
+        if matches!(method, "play" | "start") {
+            return Ok((self.play(receiver, args, orig.span)?, false));
         }
-        let recv = self.eval_top_value(receiver)?;
+        if method == "fork"
+            && let ExprKind::Block { body, .. } = &receiver.kind
+        {
+            return Ok((self.fork(body, orig.span)?, false));
+        }
+        let recv = if is_player_method(method) {
+            self.eval_player(receiver)?
+        } else {
+            self.eval_top_value(receiver)?
+        };
+        if is_player_method(method) && recv.is_player() {
+            self.eval_player_method(&recv, method, args, orig.span)?;
+            return Ok((recv, false));
+        }
         let recv_is_value = matches!(
             recv,
             TopVal::Num(_) | TopVal::Bool(_) | TopVal::Str(_) | TopVal::Sym(_) | TopVal::Array(_)

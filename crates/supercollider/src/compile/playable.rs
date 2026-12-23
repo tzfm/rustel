@@ -1,105 +1,243 @@
 use super::*;
 
-impl ProgramCompiler {
-    pub(super) fn emit_playable(
-        &mut self,
-        receiver: &Expr,
-        span: Span,
-        tempo_bps: Option<f64>,
-    ) -> Result<(), Diagnostic> {
-        // `{ ... }.play` or `SynthDef(\name, { ... }).play` -> native persistent DspGraph node!
-        if self.play_synth(receiver, &[], span)?.is_some() {
-            return Ok(());
-        }
+/// A pattern, a routine or an event of the score, which sounds from `play` to `stop`.
+pub(super) struct Lane {
+    pub(super) source: LaneSource,
+    span: Span,
+    /// The tempo of the `TempoClock` that `play` got.
+    tempo_bps: Option<f64>,
+    playing: bool,
+}
 
-        // `Ndef(\name, { ... }).play` or `Ndef(\name).play` or `~proxy.play` in ProxySpace
-        if let Some(ndef_name) = self.extract_ndef_name(receiver) {
-            if let ExprKind::Call { args, .. } = &receiver.kind
-                && let Some(block_arg) = args.get(1)
-                && let ExprKind::Block { params, body } = &block_arg.value.kind
-            {
-                let imported = self.export_imported_vars();
-                let graph = compile_ugen_block(
-                    params,
-                    body,
-                    block_arg.value.span,
-                    &imported,
-                    &mut self.server,
-                    &mut self.rng,
-                )?;
-                self.set_ndef_graph(&ndef_name, graph, span)?;
-            }
-            self.jit.ensure_ndef(&ndef_name, span)?.playing = true;
-            self.post(format!("-> Ndef('{ndef_name}')"));
-            self.push_span(span);
-            return Ok(());
-        }
+pub(super) enum LaneSource {
+    Ready(Pattern),
+    /// A pattern that names a `Pdef`. A later line can still change the `Pdef`, so the
+    /// pattern unrolls at finalization.
+    Pattern(Arc<EventPattern>),
+    /// The events of a routine, or of the `Tdef` with this name.
+    Task(Option<String>, Vec<MaterializedEvent>),
+}
 
-        // `(freq: 440, dur: 0.5, amp: 0.2).play` or chord `(degree: [0, 2, 4], scale: Scale.dorian).play`
-        if let ExprKind::Event(_) = &receiver.kind
-            && let TopVal::Event(map) = self.eval_top_value(receiver)?
-        {
-            let evs = self.event_map_to_materialized_list(&map);
-            let loop_beats = evs
-                .iter()
-                .map(|e| e.start_beat + e.dur_beats)
-                .fold(1.0_f64, f64::max);
-            let lane = self.materialized_events_to_pattern(evs, loop_beats, 0.0, false);
-            self.push_lane(lane, span)?;
-            self.push_span(span);
-            return Ok(());
-        }
-
-        // `Tdef(\name, { ... }).play` / `Routine({ ... }).play` / `Task({ ... }).play`
-        if let ExprKind::Call { callee, args } = &receiver.kind
-            && matches!(
-                ident_name(callee),
-                Some("Routine") | Some("Task") | Some("Tdef")
-            )
-        {
-            let val = self.eval_top_call(callee, args, receiver.span)?;
-            if let Some(name) = self.tdef_name(receiver)
-                && (args.len() == 1 || matches!(val, TopVal::RoutineEvents(_)))
-            {
-                self.post(format!("-> Tdef('{name}')"));
-                self.playing_tdefs.insert(name, (span, tempo_bps));
-                return Ok(());
-            }
-            if let TopVal::RoutineEvents(evs) = val {
-                if !evs.is_empty() {
-                    let lane = self.routine_lane(evs, tempo_bps);
-                    self.push_lane(lane, span)?;
-                    self.push_span(span);
-                }
-                return Ok(());
-            }
-        }
-
-        // Every other pattern, or a variable that holds a `Routine`.
-        let held = match &receiver.kind {
-            ExprKind::Ident(name) => self.vars.get(name),
-            ExprKind::EnvVar(name) => self.env_vars.get(name),
-            _ => None,
-        };
-        if let Some(TopVal::RoutineEvents(events)) = held {
-            let events = events.clone();
-            let lane = self.routine_lane(events, tempo_bps);
-            self.push_lane(lane, span)?;
-            self.post("-> an EventStreamPlayer");
-            self.push_span(span);
-            return Ok(());
-        }
-        let pattern = self.compile_event_pattern(receiver, 0)?;
-        self.play_pattern(pattern, tempo_bps, span)
+impl Lane {
+    /// True for `Pdef(\name).play`. Other patterns with the name in them play on their own.
+    fn is_pdef(&self, name: &str) -> bool {
+        matches!(&self.source, LaneSource::Pattern(pattern)
+            if matches!(&**pattern, EventPattern::Named(n) if n == name))
     }
 
-    pub(super) fn tdef_name(&self, expr: &Expr) -> Option<String> {
-        match &expr.kind {
-            ExprKind::Call { callee, args } if ident_name(callee) == Some("Tdef") => {
-                self.eval_sym_or_str(&args.first()?.value)
-            }
-            _ => None,
+    fn is_tdef(&self, name: &str) -> bool {
+        matches!(&self.source, LaneSource::Task(Some(n), _) if n == name)
+    }
+}
+
+/// Methods that change or stop what plays, and give it back.
+pub(super) fn is_player_method(method: &str) -> bool {
+    matches!(
+        method,
+        "set"
+            | "setn"
+            | "xset"
+            | "stop"
+            | "clear"
+            | "end"
+            | "pause"
+            | "release"
+            | "free"
+            | "freeAll"
+            | "deepFree"
+            | "fadeTime_"
+            | "quant_"
+    )
+}
+
+impl ProgramCompiler {
+    /// Add a lane, which `start_lane` starts.
+    fn push_lane(&mut self, source: LaneSource, span: Span) -> Result<usize, Diagnostic> {
+        if self.lanes.len() >= MAX_LANES {
+            return Err(lane_limit_err(span));
         }
+        self.lanes.push(Lane {
+            source,
+            span,
+            tempo_bps: None,
+            playing: false,
+        });
+        Ok(self.lanes.len() - 1)
+    }
+
+    fn start_lane(&mut self, index: usize, tempo_bps: Option<f64>, span: Span) {
+        let lane = &mut self.lanes[index];
+        lane.playing = true;
+        lane.tempo_bps = tempo_bps;
+        lane.span = span;
+    }
+
+    /// Take the patterns of the lanes that play at the end of the score.
+    pub(super) fn playing_lanes(&mut self) -> Result<Vec<Pattern>, Diagnostic> {
+        let mut patterns = Vec::new();
+        for lane in std::mem::take(&mut self.lanes) {
+            let pattern = match lane.source {
+                _ if !lane.playing => continue,
+                LaneSource::Ready(pattern) => pattern,
+                LaneSource::Pattern(pattern) => {
+                    if matches!(&*pattern, EventPattern::Named(name) if !self.jit.pdefs.contains_key(name))
+                    {
+                        continue;
+                    }
+                    self.pattern_lane(&pattern, lane.span)?
+                }
+                LaneSource::Task(_, events) if events.is_empty() => continue,
+                LaneSource::Task(_, events) => self.routine_lane(events),
+            };
+            patterns.push(self.at_tempo(pattern, lane.tempo_bps));
+            self.push_span(lane.span);
+        }
+        Ok(patterns)
+    }
+
+    /// The lane of a routine, which `play` starts.
+    pub(super) fn routine(
+        &mut self,
+        class: &str,
+        body: &[Stmt],
+        span: Span,
+    ) -> Result<TopVal, Diagnostic> {
+        let events = self.unroll_routine_block(body, span)?;
+        Ok(TopVal::Lane {
+            index: self.push_lane(LaneSource::Task(None, events), span)?,
+            name: format!("a {class}"),
+        })
+    }
+
+    /// `fork { ... }` or `{ ... }.fork`: a routine that plays at once.
+    pub(super) fn fork(&mut self, body: &[Stmt], span: Span) -> Result<TopVal, Diagnostic> {
+        let routine = self.routine("Routine", body, span)?;
+        if let TopVal::Lane { index, .. } = routine {
+            self.start_lane(index, None, span);
+        }
+        Ok(routine)
+    }
+
+    /// The lane of `Tdef(\name)`. A task takes the place of the one that it has.
+    pub(super) fn tdef(
+        &mut self,
+        name: String,
+        task: Option<Vec<MaterializedEvent>>,
+        span: Span,
+    ) -> Result<TopVal, Diagnostic> {
+        let index = match self.lanes.iter().position(|lane| lane.is_tdef(&name)) {
+            Some(index) => index,
+            None => self.push_lane(LaneSource::Task(Some(name.clone()), Vec::new()), span)?,
+        };
+        if let Some(task) = task
+            && let LaneSource::Task(_, events) = &mut self.lanes[index].source
+        {
+            *events = task;
+        }
+        Ok(TopVal::Lane {
+            index,
+            name: format!("Tdef('{name}')"),
+        })
+    }
+
+    /// The value that a method of a player acts on. A variable of a `ProxySpace` is a proxy
+    /// there, unless it holds something that plays by itself.
+    pub(super) fn eval_player(&mut self, expr: &Expr) -> Result<TopVal, Diagnostic> {
+        match &expr.kind {
+            ExprKind::EnvVar(name)
+                if self.jit.proxy_space_active
+                    && !self.env_vars.get(name).is_some_and(TopVal::is_player) =>
+            {
+                Ok(TopVal::Proxy(name.clone()))
+            }
+            _ => self.eval_top_value(expr),
+        }
+    }
+
+    /// What `play` can start: a proxy, a lane, an event or an event pattern.
+    fn eval_playable(&mut self, expr: &Expr) -> Result<TopVal, Diagnostic> {
+        let is_task = |class: &Expr| {
+            matches!(
+                ident_name(class),
+                Some("Ndef" | "Tdef" | "Routine" | "Task")
+            )
+        };
+        let gives_value = match &expr.kind {
+            ExprKind::Group(stmts) if let [Stmt::Expr(inner)] = &stmts[..] => {
+                return self.eval_playable(inner);
+            }
+            ExprKind::Event(_)
+            | ExprKind::Ident(_)
+            | ExprKind::EnvVar(_)
+            | ExprKind::Index { .. } => true,
+            ExprKind::Call { callee, .. } => is_task(callee),
+            ExprKind::MethodCall {
+                receiver, method, ..
+            } => {
+                is_player_method(method) || method == "play" || method == "new" && is_task(receiver)
+            }
+            _ => false,
+        };
+        if gives_value {
+            let value = self.eval_player(expr)?;
+            if matches!(
+                value,
+                TopVal::Proxy(_) | TopVal::Lane { .. } | TopVal::Event(_) | TopVal::EventPattern(_)
+            ) {
+                return Ok(value);
+            }
+        }
+        self.compile_event_pattern(expr, 0)
+            .map(TopVal::EventPattern)
+    }
+
+    /// Start what `receiver` gives. The value that comes back is what `stop` ends.
+    pub(super) fn play(
+        &mut self,
+        receiver: &Expr,
+        args: &[Arg],
+        span: Span,
+    ) -> Result<TopVal, Diagnostic> {
+        // `SystemClock.play(aRoutine)`
+        if matches!(
+            ident_name(receiver),
+            Some("SystemClock" | "AppClock" | "TempoClock")
+        ) {
+            return match args.first() {
+                Some(task) => self.play(&task.value, &[], span),
+                None => Ok(TopVal::Nil),
+            };
+        }
+        if let Some(synth) = self.play_synth(receiver, args, span)? {
+            return Ok(synth);
+        }
+        let tempo_bps = args
+            .first()
+            .and_then(|a| self.extract_tempo_clock_bps(&a.value));
+        let player = match self.eval_playable(receiver)? {
+            TopVal::EventPattern(pattern) => self.play_pattern(pattern, tempo_bps, span)?,
+            TopVal::Event(map) => {
+                let events = self.event_map_to_materialized_list(&map);
+                let ends = events.iter().map(|e| e.start_beat + e.dur_beats);
+                let loop_beats = ends.fold(1.0_f64, f64::max);
+                let lane = self.materialized_events_to_pattern(events, loop_beats, 0.0, false);
+                let index = self.push_lane(LaneSource::Ready(lane), span)?;
+                self.start_lane(index, None, span);
+                return Ok(TopVal::Event(map));
+            }
+            TopVal::Lane { index, name } => {
+                self.start_lane(index, tempo_bps, span);
+                TopVal::Lane { index, name }
+            }
+            TopVal::Proxy(name) => {
+                self.jit.ensure_ndef(&name, span)?.playing = true;
+                self.push_span(span);
+                TopVal::Proxy(name)
+            }
+            other => return Ok(other),
+        };
+        self.post(format!("-> {}", player.format_post()));
+        Ok(player)
     }
 
     fn play_pattern(
@@ -107,38 +245,159 @@ impl ProgramCompiler {
         pattern: Arc<EventPattern>,
         tempo_bps: Option<f64>,
         span: Span,
-    ) -> Result<(), Diagnostic> {
-        let name = match &*pattern {
-            EventPattern::Named(name) => Some(name.clone()),
+    ) -> Result<TopVal, Diagnostic> {
+        // A `Pdef` has one player, however often it is played.
+        let pdef = match &*pattern {
+            EventPattern::Named(name) => self.lanes.iter().position(|lane| lane.is_pdef(name)),
             _ => None,
         };
-        if pattern.uses_names() {
-            let play = DeferredPlay {
-                pattern,
-                span,
-                tempo_bps,
-            };
-            // A `Pdef` has one player, however often it is played.
-            let old = name
-                .as_ref()
-                .and_then(|name| self.deferred_plays.iter_mut().find(|p| p.is_pdef(name)));
-            if let Some(old) = old {
-                *old = play;
-            } else if self.deferred_plays.len() < MAX_LANES {
-                self.deferred_plays.push(play);
-            } else {
-                return Err(lane_limit_err(span));
+        let index = match pdef {
+            Some(index) => index,
+            None => {
+                let source = if pattern.uses_names() {
+                    LaneSource::Pattern(Arc::clone(&pattern))
+                } else {
+                    LaneSource::Ready(self.pattern_lane(&pattern, span)?)
+                };
+                self.push_lane(source, span)?
             }
+        };
+        self.start_lane(index, tempo_bps, span);
+        Ok(if matches!(*pattern, EventPattern::Named(_)) {
+            TopVal::EventPattern(pattern)
         } else {
-            let lane = self.pattern_lane(&pattern, tempo_bps, span)?;
-            self.push_lane(lane, span)?;
-            self.push_span(span);
+            TopVal::Lane {
+                index,
+                name: "an EventStreamPlayer".to_owned(),
+            }
+        })
+    }
+
+    /// Run a method that changes or stops what plays.
+    pub(super) fn eval_player_method(
+        &mut self,
+        player: &TopVal,
+        method: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        match (method, player) {
+            ("set" | "setn" | "xset", TopVal::Proxy(name)) => {
+                let updates = self.parse_param_pairs(args)?;
+                self.jit.ensure_ndef(name, span)?.set_params(&updates);
+            }
+            (
+                "set" | "setn" | "xset",
+                TopVal::Synth { id, .. } | TopVal::Group(GroupHandle { id, .. }),
+            ) => {
+                let updates = self.parse_param_pairs(args)?;
+                self.server.set_synth_params(*id, &updates);
+            }
+            ("release", TopVal::Synth { id, .. } | TopVal::Group(GroupHandle { id, .. })) => {
+                self.server.release_synth(*id);
+            }
+            (
+                "free" | "freeAll" | "deepFree" | "stop" | "clear" | "end" | "pause",
+                TopVal::Synth { id, .. } | TopVal::Group(GroupHandle { id, .. }),
+            ) => self.server.free_synth(*id),
+            ("stop" | "clear" | "end" | "pause", _) => self.stop_player(player, method),
+            ("fadeTime_" | "quant_", _) => {
+                if let Some(value) = self.eval_arg_num(args, 0) {
+                    self.set_player_property(player, method.trim_end_matches('_'), value, span)?;
+                }
+            }
+            _ => {}
         }
-        self.post(match name {
-            Some(name) => format!("-> Pdef('{name}')"),
-            None => "-> an EventStreamPlayer".to_owned(),
-        });
         Ok(())
+    }
+
+    /// `Ndef(\x).fadeTime = 2` or `Pdef(\x).quant = 4`.
+    pub(super) fn set_player_property(
+        &mut self,
+        player: &TopVal,
+        property: &str,
+        value: f64,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        match (property, player) {
+            ("fadeTime", TopVal::Proxy(name)) => {
+                self.jit.ensure_ndef(name, span)?.fade_time_secs = value.max(0.0);
+            }
+            ("quant", TopVal::EventPattern(pattern)) => {
+                if let EventPattern::Named(name) = &**pattern {
+                    self.insert_pdef_quant(name.clone(), value.max(0.0), span)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// `Ndef(\x).source = { ... }` or `Pdef(\x).source = Pbind(...)`.
+    pub(super) fn set_player_source(
+        &mut self,
+        player: &TopVal,
+        source: &Expr,
+        value: TopVal,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        match player {
+            TopVal::Proxy(name) => {
+                if let Some(graph) = self.compile_function(source)? {
+                    self.set_ndef_graph(name, graph, span)?;
+                }
+            }
+            TopVal::EventPattern(pattern) => {
+                if let EventPattern::Named(name) = &**pattern
+                    && let Some(source) = self.event_pattern_of(Some(value), 0)?
+                {
+                    self.insert_pdef(name.clone(), source, span)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn stop_player(&mut self, player: &TopVal, method: &str) {
+        let clear = method == "clear";
+        match player {
+            TopVal::Proxy(name) => {
+                if let Some(proxy) = self.jit.ndefs.get_mut(name) {
+                    proxy.playing = false;
+                    if clear {
+                        proxy.graph = None;
+                        proxy.filters.clear();
+                        proxy.patterns.clear();
+                        proxy.routed_out_bus = None;
+                        proxy.routed_in_bus = None;
+                        proxy.params.clear();
+                    }
+                }
+                if clear && self.jit.proxy_space_active {
+                    self.env_vars.remove(name);
+                }
+            }
+            TopVal::EventPattern(pattern) => {
+                if let EventPattern::Named(name) = &**pattern {
+                    for lane in self.lanes.iter_mut().filter(|lane| lane.is_pdef(name)) {
+                        lane.playing = false;
+                    }
+                    if clear {
+                        self.jit.pdefs.remove(name);
+                    }
+                }
+            }
+            TopVal::Lane { index, .. } => {
+                let lane = &mut self.lanes[*index];
+                lane.playing = false;
+                if clear && let LaneSource::Task(Some(_), events) = &mut lane.source {
+                    events.clear();
+                }
+            }
+            _ => return,
+        }
+        self.post(format!("-> {} {method}", player.format_post()));
     }
 
     /// Play the patterns of the proxies. Each proxy plays what the score gave it last.
@@ -166,11 +425,8 @@ impl ProgramCompiler {
         }
         let source = self.env_vars.get(proxy).cloned();
         if let Ok(Some(pattern)) = self.event_pattern_of(source.clone(), 0) {
-            self.deferred_plays.push(DeferredPlay {
-                pattern,
-                span,
-                tempo_bps: None,
-            });
+            let index = self.push_lane(LaneSource::Pattern(pattern), span)?;
+            self.start_lane(index, None, span);
         } else if let Some(TopVal::Expr(other)) = source
             && let Some(other) = self.extract_ndef_name(&other)
         {
@@ -209,8 +465,9 @@ impl ProgramCompiler {
                 articulate: false,
             }));
             let pattern = Arc::new(EventPattern::Chain { over, base });
-            let lane = self.pattern_lane(&pattern, None, span)?;
-            self.push_lane(lane, span)?;
+            let lane = self.pattern_lane(&pattern, span)?;
+            let index = self.push_lane(LaneSource::Ready(lane), span)?;
+            self.start_lane(index, None, span);
         }
         for program in &mut self.programs {
             if program
@@ -225,10 +482,9 @@ impl ProgramCompiler {
     }
 
     /// The lane that plays an event pattern. Its names play what their `Pdef` holds now.
-    pub(super) fn pattern_lane(
+    fn pattern_lane(
         &mut self,
         pattern: &Arc<EventPattern>,
-        tempo_bps: Option<f64>,
         span: Span,
     ) -> Result<Pattern, Diagnostic> {
         let lanes =
@@ -249,18 +505,13 @@ impl ProgramCompiler {
                 !lane.loops,
             ));
         }
-        Ok(self.at_tempo(stack_parts(parts), tempo_bps))
+        Ok(stack_parts(parts))
     }
 
-    pub(super) fn routine_lane(
-        &mut self,
-        events: Vec<MaterializedEvent>,
-        tempo_bps: Option<f64>,
-    ) -> Pattern {
+    fn routine_lane(&mut self, events: Vec<MaterializedEvent>) -> Pattern {
         let ends = events.iter().map(|e| e.start_beat + e.dur_beats);
         let loop_beats = ends.fold(4.0_f64, f64::max);
-        let lane = self.materialized_events_to_pattern(events, loop_beats, 0.0, false);
-        self.at_tempo(lane, tempo_bps)
+        self.materialized_events_to_pattern(events, loop_beats, 0.0, false)
     }
 
     /// Play a lane on a `TempoClock` of its own.

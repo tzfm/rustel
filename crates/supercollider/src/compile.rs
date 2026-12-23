@@ -65,21 +65,6 @@ const MAX_ROUTINE_STEPS: usize = 256;
 /// Cap on lines emitted into the SuperCollider Post Window per compilation.
 const MAX_POST_LINES: usize = 256;
 
-/// A played pattern that names a `Pdef`. A later line can still change the `Pdef`, so the
-/// pattern unrolls at finalization.
-struct DeferredPlay {
-    pattern: Arc<EventPattern>,
-    span: Span,
-    tempo_bps: Option<f64>,
-}
-
-impl DeferredPlay {
-    /// True for `Pdef(\name).play`. Other patterns with the name in them play on their own.
-    fn is_pdef(&self, name: &str) -> bool {
-        matches!(&*self.pattern, EventPattern::Named(n) if n == name)
-    }
-}
-
 /// Complete output of compiling a `.scd` source document.
 #[derive(Clone)]
 pub struct CompiledProgram {
@@ -189,6 +174,7 @@ mod value;
 mod value_stream;
 
 use event_pattern::{is_event_class, is_list_class, layer_limit_err};
+use playable::{Lane, is_player_method};
 use routine::infer_callback_target;
 use routing::{NDEF_SYNTH, bus_set, parse_ndef_marker, program_reads};
 use synth::push_control_values;
@@ -212,9 +198,6 @@ struct ProgramCompiler {
     env_vars: HashMap<String, TopVal>,
     server: ServerState,
     jit: JitState,
-    deferred_plays: Vec<DeferredPlay>,
-    /// The span and the tempo of the `play` of each `Tdef` that plays.
-    playing_tdefs: BTreeMap<String, (Span, Option<f64>)>,
     /// Named value pattern proxies (`Pdefn(\key, stream)`).
     pdefns: HashMap<String, ValueStream>,
     /// Compiled `ScProgramSpec`s (indexed by `sc_synth` preset ID).
@@ -225,7 +208,7 @@ struct ProgramCompiler {
     program_cache: HashMap<(String, bool, bool), usize>,
     /// Explicit audio output buses targeted by polyphonic events for each `preset_id`.
     program_out_buses: HashMap<usize, HashSet<usize>>,
-    lanes: Vec<Pattern>,
+    lanes: Vec<Lane>,
     source_spans: Vec<(usize, usize)>,
     post_lines: Vec<String>,
     boot_posted: bool,
@@ -247,8 +230,6 @@ impl ProgramCompiler {
             env_vars: HashMap::new(),
             server: ServerState::default(),
             jit: JitState::default(),
-            deferred_plays: Vec::new(),
-            playing_tdefs: BTreeMap::new(),
             pdefns: HashMap::new(),
             programs: Vec::new(),
             program_names: Vec::new(),
@@ -417,22 +398,6 @@ impl ProgramCompiler {
         Ok(())
     }
 
-    fn insert_tdef(
-        &mut self,
-        name: String,
-        events: Vec<MaterializedEvent>,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        if !self.jit.tdefs.contains_key(&name) && self.jit.tdefs.len() >= MAX_JIT_ENTRIES {
-            return Err(Diagnostic {
-                message: format!("supercollider: exceeds {MAX_JIT_ENTRIES} Tdef limit"),
-                offset: Some(span.start),
-            });
-        }
-        self.jit.tdefs.insert(name, events);
-        Ok(())
-    }
-
     fn insert_pdef_quant(&mut self, name: String, q: f64, span: Span) -> Result<(), Diagnostic> {
         if !self.jit.pdef_quants.contains_key(&name)
             && self.jit.pdef_quants.len() >= MAX_JIT_ENTRIES
@@ -443,14 +408,6 @@ impl ProgramCompiler {
             });
         }
         self.jit.pdef_quants.insert(name, q);
-        Ok(())
-    }
-
-    fn push_lane(&mut self, lane: Pattern, span: Span) -> Result<(), Diagnostic> {
-        if self.lanes.len() >= MAX_LANES {
-            return Err(lane_limit_err(span));
-        }
-        self.lanes.push(lane);
         Ok(())
     }
 
@@ -676,30 +633,7 @@ impl ProgramCompiler {
 
     fn finalize(mut self) -> Result<CompiledProgram, Diagnostic> {
         self.play_proxies()?;
-        for DeferredPlay {
-            pattern,
-            span,
-            tempo_bps,
-        } in std::mem::take(&mut self.deferred_plays)
-        {
-            if matches!(&*pattern, EventPattern::Named(name) if !self.jit.pdefs.contains_key(name))
-            {
-                continue;
-            }
-            let lane = self.pattern_lane(&pattern, tempo_bps, span)?;
-            self.push_lane(lane, span)?;
-            self.push_span(span);
-        }
-
-        for (name, (span, tempo_bps)) in std::mem::take(&mut self.playing_tdefs) {
-            if let Some(events) = self.jit.tdefs.remove(&name)
-                && !events.is_empty()
-            {
-                let lane = self.routine_lane(events, tempo_bps);
-                self.push_lane(lane, span)?;
-                self.push_span(span);
-            }
-        }
+        let mut lanes = self.playing_lanes()?;
 
         // Apply Ndef `<>>` routing before collecting persistent nodes.
         self.apply_ndef_routing();
@@ -904,8 +838,7 @@ impl ProgramCompiler {
             map.insert("_sc_persistent".to_owned(), Value::F64(1.0));
             map.insert("_sc_fx_keepalive".to_owned(), Value::F64(1.0));
             map.insert("gain".to_owned(), Value::F64(1.0));
-            self.lanes
-                .push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
+            lanes.push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
         }
 
         // Emit a dedicated continuous lane for all remaining standalone persistent nodes
@@ -935,8 +868,7 @@ impl ProgramCompiler {
             map.insert("gain".to_owned(), Value::F64(1.0));
             // Ping 32x per cycle (~62.5 ms at 120 BPM) with exact slot duration so live `Ndef`
             // edits crossfade cleanly with zero dropout and `.stop`/`.clear` releases quickly.
-            self.lanes
-                .push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
+            lanes.push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
         }
 
         // Number the nodes of each program on their own, so that a live edit of the tree does
@@ -963,16 +895,16 @@ impl ProgramCompiler {
                 .map(|e| e.start_beat + e.dur_beats)
                 .fold(4.0_f64, f64::max);
             let lane = self.materialized_events_to_pattern(events, loop_beats, 0.0, false);
-            if self.lanes.len() < MAX_LANES {
-                self.lanes.push(lane);
+            if lanes.len() < MAX_LANES {
+                lanes.push(lane);
             }
         }
 
-        let has_pattern = !self.lanes.is_empty();
-        let pattern = match self.lanes.len() {
+        let has_pattern = !lanes.is_empty();
+        let pattern = match lanes.len() {
             0 => rustel_core::silence(),
-            1 => self.lanes.remove(0),
-            _ => rustel_core::stack(self.lanes),
+            1 => lanes.remove(0),
+            _ => rustel_core::stack(lanes),
         };
 
         // TempoClock.default.tempo is beats/sec; Rustel cps = beats/sec / 4.0 (4 beats/cycle).

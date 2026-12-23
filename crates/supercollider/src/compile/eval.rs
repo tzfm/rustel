@@ -634,22 +634,7 @@ impl ProgramCompiler {
                         res = self.eval_top_expr(e).map(|()| TopVal::Nil);
                     }
                     ExprKind::MethodCall { method, .. }
-                        if matches!(
-                            method.as_str(),
-                            "play"
-                                | "add"
-                                | "store"
-                                | "load"
-                                | "stop"
-                                | "clear"
-                                | "set"
-                                | "setn"
-                                | "xset"
-                                | "free"
-                                | "release"
-                                | "fork"
-                                | "do"
-                        ) =>
+                        if matches!(method.as_str(), "add" | "store" | "load" | "do") =>
                     {
                         res = self.eval_top_expr(e).map(|()| TopVal::Nil);
                     }
