@@ -50,64 +50,70 @@ const fn number(option: &'static str, default: f64, min: f64, max: f64) -> Termi
     }
 }
 
+/// What the terminal does with the options of the piano roll, in its three
+/// spellings.
+const ROLL_NOTES: &[(&str, &str)] = &[
+    (
+        "labels",
+        "the pattern's own label() wins, and activeLabel while it sounds",
+    ),
+    (
+        "overscan",
+        "ignored: the window is the one option pair, cycles and playhead",
+    ),
+    (
+        "hideNegative",
+        "ignored: the roll starts at the score's first cycle",
+    ),
+    ("smear", "ignored: a cell grid keeps no previous frame"),
+    (
+        "fill",
+        "ignored: a filled cell has no outline to leave instead",
+    ),
+    (
+        "fillActive",
+        "ignored: filled and stroked are the same cell here",
+    ),
+    (
+        "stroke",
+        "ignored: a filled cell has no outline to leave instead",
+    ),
+    (
+        "strokeActive",
+        "ignored: filled and stroked are the same cell here",
+    ),
+    (
+        "fontFamily",
+        "ignored: the terminal's font is the terminal's",
+    ),
+];
+
+/// Folded unless told not to: eight rows cannot spread 10..90. And the range
+/// follows the notes until it is pinned.
+const ROLL_NUMBERS: &[TerminalNumber] = &[
+    number("fold", 1.0, 0.0, 1.0),
+    number("autorange", 1.0, 0.0, 1.0),
+];
+
 /// Terminal behaviour of every painter that differs from the documentation.
 pub(crate) const PAINTER_TERMINAL: &[PainterTerminal] = &[
     PainterTerminal {
         painter: "pianoroll",
         entry: "In the terminal every option below is honoured except the ones marked. A silent note is a thin stroke through its lane and the sounding one fills it, with a gap after each hit; a plain pianoroll() paints on the stage behind the score, _pianoroll() in rows under its own line. Without fold the pitch range follows the notes on screen unless minMidi, maxMidi or autorange pins it: eight rows cannot spread 10..90. A note's gain fades its bar, as the browser's alpha does. A single lane uses left/right half-blocks for finer timing on basic terminals; hits too dense for a gap use thin ASCII ticks. Several hits can still share a cell.",
-        options: &[
-            (
-                "labels",
-                "the pattern's own label() wins, and activeLabel while it sounds",
-            ),
-            (
-                "overscan",
-                "ignored: the window is the one option pair, cycles and playhead",
-            ),
-            (
-                "hideNegative",
-                "ignored: the roll starts at the score's first cycle",
-            ),
-            ("smear", "ignored: a cell grid keeps no previous frame"),
-            (
-                "fill",
-                "ignored: a filled cell has no outline to leave instead",
-            ),
-            (
-                "fillActive",
-                "ignored: filled and stroked are the same cell here",
-            ),
-            (
-                "stroke",
-                "ignored: a filled cell has no outline to leave instead",
-            ),
-            (
-                "strokeActive",
-                "ignored: filled and stroked are the same cell here",
-            ),
-            (
-                "fontFamily",
-                "ignored: the terminal's font is the terminal's",
-            ),
-        ],
-        // Folded unless told not to: eight rows cannot spread 10..90. And
-        // the range follows the notes until it is pinned.
-        numbers: &[
-            number("fold", 1.0, 0.0, 1.0),
-            number("autorange", 1.0, 0.0, 1.0),
-        ],
+        options: ROLL_NOTES,
+        numbers: ROLL_NUMBERS,
     },
     PainterTerminal {
         painter: "punchcard",
-        entry: "The same painter as pianoroll here, fed by the highlighter: a plain punchcard() shows every event the highlighter sees, the whole stack, while _punchcard() is tagged to its own pattern. Every pianoroll option applies, with the same exceptions.",
-        options: &[],
-        numbers: &[],
+        entry: "The same painter as pianoroll here, fed by the highlighter: a plain punchcard() shows every event the highlighter sees, the whole stack, while _punchcard() is tagged to its own pattern.",
+        options: ROLL_NOTES,
+        numbers: ROLL_NUMBERS,
     },
     PainterTerminal {
         painter: "wordfall",
-        entry: "A punchcard on its side with labels on: time falls from the top, one lane per value across. Every pianoroll option applies, with the same exceptions.",
-        options: &[],
-        numbers: &[],
+        entry: "A punchcard on its side with labels on: time falls from the top, one lane per value across.",
+        options: ROLL_NOTES,
+        numbers: ROLL_NUMBERS,
     },
     PainterTerminal {
         painter: "spiral",
@@ -262,6 +268,150 @@ pub(crate) fn painter_terminal_number(
         .find(|number| number.option.eq_ignore_ascii_case(option))
 }
 
+const ROLL_PARAMS: &[ReferenceParam] = &roll_params(
+    "displays the roll vertically - 0 by default",
+    "displays labels on individual notes (see the label function) - 0 by default",
+    "hexadecimal or CSS color of the active notes - defaults to #FFCA28",
+    "active notes are filled with color - 0 by default",
+);
+
+/// The options of the piano roll. The arguments describe the four whose
+/// defaults `wordfall` changes.
+const fn roll_params(
+    vertical: &'static str,
+    labels: &'static str,
+    active: &'static str,
+    fill_active: &'static str,
+) -> [ReferenceParam; 25] {
+    [
+        ReferenceParam {
+            name: "options",
+            r#type: "Object",
+            description: "Object containing all the optional following parameters as key value pairs:",
+        },
+        ReferenceParam {
+            name: "cycles",
+            r#type: "integer",
+            description: "number of cycles to be displayed at the same time - defaults to 4",
+        },
+        ReferenceParam {
+            name: "playhead",
+            r#type: "number",
+            description: "location of the active notes on the time axis - 0 to 1, defaults to 0.5",
+        },
+        ReferenceParam {
+            name: "vertical",
+            r#type: "boolean",
+            description: vertical,
+        },
+        ReferenceParam {
+            name: "labels",
+            r#type: "boolean",
+            description: labels,
+        },
+        ReferenceParam {
+            name: "flipTime",
+            r#type: "boolean",
+            description: "reverse the direction of the roll - 0 by default",
+        },
+        ReferenceParam {
+            name: "flipValues",
+            r#type: "boolean",
+            description: "reverse the relative location of notes on the value axis - 0 by default",
+        },
+        ReferenceParam {
+            name: "overscan",
+            r#type: "number",
+            description: "lookup X cycles outside of the cycles window to display notes in advance - 1 by default",
+        },
+        ReferenceParam {
+            name: "hideNegative",
+            r#type: "boolean",
+            description: "hide notes with negative time (before starting playing the pattern) - 0 by default",
+        },
+        ReferenceParam {
+            name: "smear",
+            r#type: "boolean",
+            description: "notes leave a solid trace - 0 by default",
+        },
+        ReferenceParam {
+            name: "fold",
+            r#type: "boolean",
+            description: "notes takes the full value axis width - 0 by default",
+        },
+        ReferenceParam {
+            name: "active",
+            r#type: "string",
+            description: active,
+        },
+        ReferenceParam {
+            name: "inactive",
+            r#type: "string",
+            description: "hexadecimal or CSS color of the inactive notes - defaults to #7491D2",
+        },
+        ReferenceParam {
+            name: "background",
+            r#type: "string",
+            description: "hexadecimal or CSS color of the background - defaults to transparent",
+        },
+        ReferenceParam {
+            name: "playheadColor",
+            r#type: "string",
+            description: "hexadecimal or CSS color of the line representing the play head - defaults to white",
+        },
+        ReferenceParam {
+            name: "fill",
+            r#type: "boolean",
+            description: "notes are filled with color (otherwise only the label is displayed) - 0 by default",
+        },
+        ReferenceParam {
+            name: "fillActive",
+            r#type: "boolean",
+            description: fill_active,
+        },
+        ReferenceParam {
+            name: "stroke",
+            r#type: "boolean",
+            description: "notes are shown with colored borders - 0 by default",
+        },
+        ReferenceParam {
+            name: "strokeActive",
+            r#type: "boolean",
+            description: "active notes are shown with colored borders - 0 by default",
+        },
+        ReferenceParam {
+            name: "hideInactive",
+            r#type: "boolean",
+            description: "only active notes are shown - 0 by default",
+        },
+        ReferenceParam {
+            name: "colorizeInactive",
+            r#type: "boolean",
+            description: "use note color for inactive notes - 1 by default",
+        },
+        ReferenceParam {
+            name: "fontFamily",
+            r#type: "string",
+            description: "define the font used by notes labels - defaults to 'monospace'",
+        },
+        ReferenceParam {
+            name: "minMidi",
+            r#type: "integer",
+            description: "minimum note value to display on the value axis - defaults to 10",
+        },
+        ReferenceParam {
+            name: "maxMidi",
+            r#type: "integer",
+            description: "maximum note value to display on the value axis - defaults to 90",
+        },
+        ReferenceParam {
+            name: "autorange",
+            r#type: "boolean",
+            description: "automatically calculate the minMidi and maxMidi parameters - 0 by default",
+        },
+    ]
+}
+
 /// The painters' entries, in the order the renderer dispatches them.
 pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
@@ -300,133 +450,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Visualises a pattern as a scrolling 'pianoroll', displayed in the background of the editor.",
         description: "Visualises a pattern as a scrolling 'pianoroll', displayed in the background of the editor. To show a pianoroll for all running patterns, use `all(pianoroll)`. To have a pianoroll appear below\na pattern instead, prefix with `_`, e.g.: `sound(\"bd sd\")._pianoroll()`.",
-        params: &[
-            ReferenceParam {
-                name: "options",
-                r#type: "Object",
-                description: "Object containing all the optional following parameters as key value pairs:",
-            },
-            ReferenceParam {
-                name: "cycles",
-                r#type: "integer",
-                description: "number of cycles to be displayed at the same time - defaults to 4",
-            },
-            ReferenceParam {
-                name: "playhead",
-                r#type: "number",
-                description: "location of the active notes on the time axis - 0 to 1, defaults to 0.5",
-            },
-            ReferenceParam {
-                name: "vertical",
-                r#type: "boolean",
-                description: "displays the roll vertically - 0 by default",
-            },
-            ReferenceParam {
-                name: "labels",
-                r#type: "boolean",
-                description: "displays labels on individual notes (see the label function) - 0 by default",
-            },
-            ReferenceParam {
-                name: "flipTime",
-                r#type: "boolean",
-                description: "reverse the direction of the roll - 0 by default",
-            },
-            ReferenceParam {
-                name: "flipValues",
-                r#type: "boolean",
-                description: "reverse the relative location of notes on the value axis - 0 by default",
-            },
-            ReferenceParam {
-                name: "overscan",
-                r#type: "number",
-                description: "lookup X cycles outside of the cycles window to display notes in advance - 1 by default",
-            },
-            ReferenceParam {
-                name: "hideNegative",
-                r#type: "boolean",
-                description: "hide notes with negative time (before starting playing the pattern) - 0 by default",
-            },
-            ReferenceParam {
-                name: "smear",
-                r#type: "boolean",
-                description: "notes leave a solid trace - 0 by default",
-            },
-            ReferenceParam {
-                name: "fold",
-                r#type: "boolean",
-                description: "notes takes the full value axis width - 0 by default",
-            },
-            ReferenceParam {
-                name: "active",
-                r#type: "string",
-                description: "hexadecimal or CSS color of the active notes - defaults to #FFCA28",
-            },
-            ReferenceParam {
-                name: "inactive",
-                r#type: "string",
-                description: "hexadecimal or CSS color of the inactive notes - defaults to #7491D2",
-            },
-            ReferenceParam {
-                name: "background",
-                r#type: "string",
-                description: "hexadecimal or CSS color of the background - defaults to transparent",
-            },
-            ReferenceParam {
-                name: "playheadColor",
-                r#type: "string",
-                description: "hexadecimal or CSS color of the line representing the play head - defaults to white",
-            },
-            ReferenceParam {
-                name: "fill",
-                r#type: "boolean",
-                description: "notes are filled with color (otherwise only the label is displayed) - 0 by default",
-            },
-            ReferenceParam {
-                name: "fillActive",
-                r#type: "boolean",
-                description: "active notes are filled with color - 0 by default",
-            },
-            ReferenceParam {
-                name: "stroke",
-                r#type: "boolean",
-                description: "notes are shown with colored borders - 0 by default",
-            },
-            ReferenceParam {
-                name: "strokeActive",
-                r#type: "boolean",
-                description: "active notes are shown with colored borders - 0 by default",
-            },
-            ReferenceParam {
-                name: "hideInactive",
-                r#type: "boolean",
-                description: "only active notes are shown - 0 by default",
-            },
-            ReferenceParam {
-                name: "colorizeInactive",
-                r#type: "boolean",
-                description: "use note color for inactive notes - 1 by default",
-            },
-            ReferenceParam {
-                name: "fontFamily",
-                r#type: "string",
-                description: "define the font used by notes labels - defaults to 'monospace'",
-            },
-            ReferenceParam {
-                name: "minMidi",
-                r#type: "integer",
-                description: "minimum note value to display on the value axis - defaults to 10",
-            },
-            ReferenceParam {
-                name: "maxMidi",
-                r#type: "integer",
-                description: "maximum note value to display on the value axis - defaults to 90",
-            },
-            ReferenceParam {
-                name: "autorange",
-                r#type: "boolean",
-                description: "automatically calculate the minMidi and maxMidi parameters - 0 by default",
-            },
-        ],
+        params: ROLL_PARAMS,
         examples: &[
             "note(\"c2 a2 eb2\")\n.euclid(5,8)\n.s('sawtooth')\n.lpenv(4).lpf(300)\n.pianoroll({ labels: 1 })",
         ],
@@ -440,11 +464,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "A pianoroll fed by the highlighter's events: the whole stack for `punchcard()`, its own pattern for `_punchcard()`.",
         description: "Visualises a pattern as a scrolling 'pianoroll', displayed in the background of the editor. To show a pianoroll for all running patterns, use `all(pianoroll)`. To have a pianoroll appear below\na pattern instead, prefix with `_`, e.g.: `sound(\"bd sd\")._pianoroll()`.\n\nHere and everywhere else this language plays, `pianoroll` and `punchcard` are one renderer fed differently: a plain `punchcard()` shows every event the highlighter sees, the whole stack, while `_punchcard()` is tagged to its own pattern like `_pianoroll()`.",
-        params: &[ReferenceParam {
-            name: "options",
-            r#type: "Object",
-            description: "the same options as pianoroll",
-        }],
+        params: ROLL_PARAMS,
         examples: &[
             "note(\"c a f e\").color(\"white\").punchcard()",
             "note(\"c a f e\").color(\"white\")\n.punchcard()\n.color(\"cyan\")",
@@ -459,8 +479,13 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Displays a vertical pianoroll with event labels.",
         description: "Displays a vertical pianoroll with event labels.\nSupports all the same options as pianoroll.",
-        params: &[],
-        examples: &[],
+        params: &roll_params(
+            "displays the roll vertically - 1 by default",
+            "displays labels on individual notes (see the label function) - 1 by default",
+            "hexadecimal or CSS color of the active notes - defaults to white",
+            "active notes are filled with color - 1 by default",
+        ),
+        examples: &["note(\"c a f e\").color(\"cyan\").wordfall()"],
         tags: &["visualization"],
         no_autocomplete: false,
         deprecated: false,

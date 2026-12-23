@@ -4249,6 +4249,10 @@ mod tests {
         assert_eq!(find(&roll, "fold").default, Some(1.0), "the terminal folds");
         assert_eq!(find(&roll, "maxMidi").range, (0.0, 127.0, 1.0));
         assert!(find(&roll, "flipTime").names("fliptime"));
+        assert_eq!(keys(&options("_punchcard")), keys(&roll));
+        let fall = options("_wordfall");
+        assert_eq!(keys(&fall), keys(&roll));
+        assert_eq!(find(&fall, "vertical").default, Some(1.0));
         let lfo = options("lfo");
         assert_eq!(
             keys(&lfo),
