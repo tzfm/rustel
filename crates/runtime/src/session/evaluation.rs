@@ -2463,6 +2463,18 @@ impl Session {
         &mut self,
         clock: impl FnMut() -> f64,
     ) -> Result<RollbackAttempt, RuntimeError> {
+        let attempt = self.reinstall_previous_source(clock)?;
+        if attempt == RollbackAttempt::Applied {
+            self.replayed_generation = Some(self.generation());
+        }
+        Ok(attempt)
+    }
+
+    #[cfg(feature = "device-audio")]
+    fn reinstall_previous_source(
+        &mut self,
+        clock: impl FnMut() -> f64,
+    ) -> Result<RollbackAttempt, RuntimeError> {
         // A callback may finish while the failed candidate is evaluating or
         // converting. Drain here as well as at turn entry: that completion
         // belongs to its retained source, not to the Session now failing.

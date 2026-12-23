@@ -1211,11 +1211,11 @@ pub struct Session {
     /// the (takeover, cut) pair in the middle of a turn, before it knows
     /// whether the window holds, and the anchor must outlive that.
     requery_anchor_time: Option<f64>,
-    /// The generation that a re-query of the playing score made. Its first
-    /// window plays the score the device already plays, so a refused voice
-    /// is skipped and logged as in a steady window. No earlier score exists
-    /// to return to.
-    requeried_generation: Option<u64>,
+    /// The generation that plays again what the device played: a re-query of
+    /// the playing score, or the score that a rollback put back. A refused
+    /// voice in its first window is skipped and logged as in a steady window.
+    /// No earlier score exists to return to.
+    replayed_generation: Option<u64>,
     /// The next live reload takes over at this time rather than one
     /// continuity margin ahead: a launch quantised to a cycle line.
     takeover_override: Option<f64>,
@@ -1503,7 +1503,7 @@ impl Session {
             requery_takeover_time: None,
             requery_takeover_cut: TakeoverCut::None,
             requery_anchor_time: None,
-            requeried_generation: None,
+            replayed_generation: None,
             takeover_override: None,
             next_from_zero: false,
             next_origin: ScoreOrigin::Own,
