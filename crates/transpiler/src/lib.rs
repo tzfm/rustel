@@ -15,12 +15,13 @@ later version.
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrayExpressionElement, ArrowFunctionExpression,
-    AssignmentExpression, AwaitExpression, BindingPattern, CallExpression, ExportAllDeclaration,
-    ExportDeclaration, ExportDefaultDeclaration, ExportFromDeclaration, ExportNamedDeclaration,
-    Expression, ForOfStatement, ForStatementLeft, Function, IfStatement, ImportDeclaration,
-    ImportExpression, ImportMeta, JSXAttributeValue, JSXText, MemberExpression, NewExpression,
-    ObjectExpression, ObjectPropertyKind, Program, PropertyKey, RegExpLiteral, Statement,
-    TemplateLiteral, VariableDeclarationKind, VariableDeclarator,
+    AssignmentExpression, AssignmentTargetPropertyProperty, AwaitExpression, BindingPattern,
+    BindingProperty, CallExpression, ExportAllDeclaration, ExportDeclaration,
+    ExportDefaultDeclaration, ExportFromDeclaration, ExportNamedDeclaration, Expression,
+    ForOfStatement, ForStatementLeft, Function, IfStatement, ImportDeclaration, ImportExpression,
+    ImportMeta, JSXAttributeValue, JSXText, MemberExpression, MethodDefinition, NewExpression,
+    ObjectExpression, ObjectProperty, ObjectPropertyKind, Program, PropertyDefinition, PropertyKey,
+    RegExpLiteral, Statement, TemplateLiteral, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_codegen::{Codegen, CodegenOptions};
@@ -428,8 +429,9 @@ impl OrdinaryStringLiteralRanges {
             .iter()
             .chain(ERROR_MESSAGE_CALLS.iter())
             .map(|(name, _)| *name)
-            .chain(["initImage", "initVideo", "import", "talkit", "createParams"])
+            .chain(["initImage", "initVideo", "import", "createParams"])
             .any(|name| source.contains(name))
+            && !has_quoted_key(source)
         {
             return Self::default();
         }
@@ -580,42 +582,31 @@ impl HydraImageStringCollector {
                 }
             }
         }
-        // Plugin option keys name parameters. A preset value names a file.
+        // A plugin preset names a file.
         if matches!(name, "vst" | "vsti")
             && let Some(Argument::ObjectExpression(options)) = arguments.get(1)
         {
             for property in &options.properties {
                 if let ObjectPropertyKind::ObjectProperty(property) = property
                     && !property.computed
-                {
-                    if let PropertyKey::StringLiteral(literal) = &property.key {
-                        let span = literal.span();
-                        self.ranges.push((span.start as usize, span.end as usize));
-                    }
-                    if property.key.static_name().as_deref() == Some("preset")
-                        && let Expression::StringLiteral(literal) = &property.value
-                    {
-                        let span = literal.span();
-                        self.ranges.push((span.start as usize, span.end as usize));
-                    }
-                }
-            }
-        }
-        // Speech option keys name settings. A value stays mini-notation: a
-        // plain word such as `"sung"` is one event, so the call still reads
-        // it, and `"<natural sung>"` gives one quality to each event.
-        if name == "talkit"
-            && let Some(Argument::ObjectExpression(options)) = arguments.get(1)
-        {
-            for property in &options.properties {
-                if let ObjectPropertyKind::ObjectProperty(property) = property
-                    && !property.computed
-                    && let PropertyKey::StringLiteral(literal) = &property.key
+                    && property.key.static_name().as_deref() == Some("preset")
+                    && let Expression::StringLiteral(literal) = &property.value
                 {
                     let span = literal.span();
                     self.ranges.push((span.start as usize, span.end as usize));
                 }
             }
+        }
+    }
+
+    /// Exempt a quoted property key: it is the name of the property. A
+    /// computed key, as in `{ ["a"]: 1 }`, is an expression.
+    fn exempt_key(&mut self, key: &PropertyKey<'_>, computed: bool) {
+        if let PropertyKey::StringLiteral(literal) = key
+            && !computed
+        {
+            let span = literal.span();
+            self.ranges.push((span.start as usize, span.end as usize));
         }
     }
 }
@@ -671,6 +662,34 @@ impl<'a> Visit<'a> for HydraImageStringCollector {
         walk::walk_new_expression(self, new_expr);
     }
 
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        self.exempt_key(&property.key, property.computed);
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        self.exempt_key(&property.key, property.computed);
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.exempt_key(&property.name, property.computed);
+        walk::walk_assignment_target_property_property(self, property);
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        self.exempt_key(&method.key, method.computed);
+        walk::walk_method_definition(self, method);
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        self.exempt_key(&property.key, property.computed);
+        walk::walk_property_definition(self, property);
+    }
+
     // A script URL is not mini-notation.
     fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
         if import_specifier(expression).is_some() {
@@ -679,6 +698,18 @@ impl<'a> Visit<'a> for HydraImageStringCollector {
         }
         walk::walk_import_expression(self, expression);
     }
+}
+
+/// Whether source may hold a quoted property key: a double quote with `:`
+/// after it, as in `{ "-7b5": ["0 3 6 10"] }`, `(` as in a method, or `=` as
+/// in a class field. The parser tells a key from `on ? "0 1" : "2"`.
+fn has_quoted_key(source: &str) -> bool {
+    source.match_indices('"').any(|(at, quote)| {
+        matches!(
+            next_significant(source.as_bytes(), at + quote.len()),
+            Some(b':' | b'(' | b'=')
+        )
+    })
 }
 
 /// Whether source contains a slash that is not inside trivia or a quoted
@@ -5899,6 +5930,32 @@ mod tests {
             "{}",
             output.output
         );
+    }
+
+    /// A quoted property key names the property, wherever a key can stand.
+    #[test]
+    fn a_quoted_property_key_is_no_rhythm() {
+        for source in [
+            r#"defaultmidimap({ "lpf": 74 })"#,
+            r#"const { "a b": x, y = "0 1" } = z"#,
+            r#"({ "a b" : x } = z)"#,
+            r#"const z = { "a b"() { return "0 1" } }"#,
+            r#"class Z { "a b" = "0 1"; "c d"() {} }"#,
+        ] {
+            let output = transpile(source, &TranspileOptions::default());
+            assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+            assert_eq!(
+                output.output.matches("m('").count(),
+                source.matches("0 1").count(),
+                "{}",
+                output.output
+            );
+        }
+        let output = transpile(
+            r#"const on = x ? "0 1" : "2"; const z = { ["a"]: 1 }"#,
+            &TranspileOptions::default(),
+        );
+        assert_eq!(output.output.matches("m('").count(), 3, "{}", output.output);
     }
 
     #[test]
