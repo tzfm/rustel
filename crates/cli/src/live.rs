@@ -3137,7 +3137,11 @@ pub(super) fn play_live(
                     if let Some(recorder) = recorder.as_mut() {
                         recorder.record_log(device.clock_seconds(), &report.to_string());
                     }
-                    output.event(LiveDetail::Essential, report);
+                    // The session can have the line already.
+                    let mut reported = reported_session_diagnostics.iter();
+                    if !reported.any(|(_, reported)| *reported == message) {
+                        output.event(LiveDetail::Essential, report);
+                    }
                     last_step_error = Some(message);
                 }
                 std::thread::sleep(POLL);
