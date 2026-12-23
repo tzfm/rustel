@@ -1459,7 +1459,7 @@ In the session:
   `strudel` subset refuses Rustel-only calls and dims Rustel-only entries in
   the reference and suggestions, so the score stays playable in the browser.
 - Tempo in a shared session comes from the session's own score text. If the
-  score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays. If the score
+  score calls `setcps` or `setcpm`, that tempo plays. If the score
   sets no tempo, Studio plays it at 0.5 cps (120 bpm) instead of carrying
   over a faster or slower tempo from a local scene. Either way the tempo
   stays on your computer: it pushes no tempo change to Ableton Link. Local
