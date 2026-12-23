@@ -448,10 +448,10 @@ impl App {
     /// Apply the focused score without a keypress, once typing has paused.
     ///
     /// The launch row names the line the edit lands on, the same line an
-    /// update waits for. Only while the set plays: starting the transport
-    /// is a decision the studio does not make on its own. The
-    /// text owes everything an update owes - the check, the write - and a
-    /// refusal leaves the last good score playing, said in the footer the
+    /// update waits for. Only while the set plays, not a preview alone:
+    /// starting the set is a decision the studio does not make on its own.
+    /// The text owes everything an update owes - the check, the write - and
+    /// a refusal leaves the last good score playing, said in the footer the
     /// same way. What it never owes is the flash: that confirms a press,
     /// and nobody pressed anything.
     pub(super) fn auto_evaluate(&mut self) {
@@ -469,10 +469,14 @@ impl App {
     /// set to play, a watched file does not.
     fn apply_paused_edit(&mut self, external: bool) {
         let formatted = self.formatted.take();
+        let set_plays = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.playing && !snapshot.preview_alone);
         // The snapshot trails a Stop press by up to 100 ms, so the local
         // flag holds the apply until it catches up.
         if (!external && !self.ui_settings.auto_evaluate)
-            || (!external && !self.is_playing())
+            || (!external && !set_plays)
             || self.is_stopping()
             || self.stop_requested
             || self.current_prebake().is_some()
@@ -2301,19 +2305,26 @@ mod tests {
             );
         }
 
-        /// A stopped set is not started by typing. Update is how playback
-        /// starts, and the studio does not make that decision alone.
+        /// A stopped set is not started by typing, also while a preview
+        /// sounds. Update is how playback starts, and the studio does not make
+        /// that decision alone.
         #[test]
         fn a_paused_edit_does_not_start_a_stopped_set() {
             let directory = tempfile::tempdir().expect("temp dir");
             let (mut app, scene) = plain_app(directory.path(), "$: s(\"bd\")\n");
             app.ui_settings.auto_evaluate = true;
-            app.snapshot = None;
-            app.auto_evaluate();
-            assert!(
-                queued_by(&app, scene).is_empty(),
-                "a stopped set stays put until update starts it"
-            );
+            let preview = crate::engine::StudioSnapshot {
+                preview_alone: true,
+                ..sounding(true, false)
+            };
+            for snapshot in [None, Some(preview)] {
+                app.snapshot = snapshot;
+                app.auto_evaluate();
+                assert!(
+                    queued_by(&app, scene).is_empty(),
+                    "a stopped set stays put until update starts it"
+                );
+            }
         }
 
         /// A pause that ends just after Stop must not start the set again.

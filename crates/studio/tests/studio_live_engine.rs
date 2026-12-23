@@ -2917,9 +2917,11 @@ fn a_score_after_a_take_or_a_preview_starts_from_the_top() {
         .audition_notes(&[60.0], "triangle", 1.0)
         .expect("a preview");
     tick_for(&mut engine, Duration::from_millis(300), &mut || {});
+    assert!(engine.snapshot().preview_alone, "no set plays");
     let line = engine.arm_launch(SCORE, Language::Strudel, 8.0, false);
     assert!(line.expect("a launch").is_none(), "no set keeps a line");
     play_a_cycle_from_stopped(&mut engine, SCORE).assert_on_time("over a preview");
+    assert!(!engine.snapshot().preview_alone, "the set plays");
 }
 
 /// A kit reached through a helper: no text names a drum, so only what

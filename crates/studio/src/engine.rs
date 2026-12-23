@@ -639,6 +639,8 @@ pub struct StudioSnapshot {
     /// Accepted orchestra sources and URL cache for an isolated export.
     pub csound: rustel_runtime::CsoundSnapshot,
     pub playing: bool,
+    /// A preview is all that plays: no score has started the transport.
+    pub preview_alone: bool,
     /// A Stop has been requested and the last voices are ringing out; the
     /// device is still open and `playing` remains true until they have.
     pub stopping: bool,
@@ -2221,6 +2223,7 @@ impl StudioEngine {
         StudioSnapshot {
             csound: self.session.csound_snapshot(),
             playing: self.live.is_some(),
+            preview_alone: self.live.is_some() && self.awaiting_score,
             stopping: self.is_stopping(),
             session_generation: self.session.generation(),
             audible_generation: self.live.as_ref().map(|live| live.device.generation()),
