@@ -2698,6 +2698,100 @@ fn bytebeat_start_time_presence_resets_the_counter() {
     );
 }
 
+/// An `.FX()` stage that changes nothing.
+fn neutral_stage() -> rustel_audio::FxStage {
+    rustel_audio::FxStage {
+        kabel: None,
+        stretch: None,
+        transient: None,
+        gain: 1.0,
+        filters: FilterControls::default(),
+        vowel: None,
+        coarse: None,
+        crush: None,
+        shape: None,
+        distort: None,
+        tremolo: None,
+        compressor: None,
+        pan_x: None,
+        phaser: None,
+        delay: None,
+        dry: 1.0,
+        room: None,
+    }
+}
+
+/// A modulator moves a shaper of an `.FX()` stage as it moves the same one of
+/// the main chain.
+#[test]
+fn a_modulator_moves_the_shapers_of_a_stage_as_on_the_main_chain() {
+    use rustel_audio::{DistortControls, LfoMod, ModTarget, ShapeControls};
+    for (target, param_base, depth) in [
+        (ModTarget::Coarse, 3.0, 4.0),
+        (ModTarget::Crush, 4.0, 4.0),
+        (ModTarget::Shape, 0.4, 0.6),
+        (ModTarget::ShapeVol, 0.6, 0.6),
+        (ModTarget::Distort, 1.5, 2.0),
+        (ModTarget::DistortVol, 0.6, 0.6),
+    ] {
+        let render = |staged: bool, depth: f32| {
+            let stage = rustel_audio::FxStage {
+                coarse: Some(3.0),
+                crush: Some(4.0),
+                shape: Some(ShapeControls {
+                    shape: 0.4,
+                    postgain: 0.6,
+                }),
+                distort: Some(DistortControls {
+                    amount: 1.5,
+                    postgain: 0.6,
+                    algorithm: 4,
+                }),
+                ..neutral_stage()
+            };
+            let mut c = controls(Waveform::Sawtooth, None);
+            if staged {
+                c.fx_stages[0] = Some(stage);
+            } else {
+                c.coarse = stage.coarse;
+                c.crush = stage.crush;
+                c.shape = stage.shape;
+                c.distort = stage.distort;
+            }
+            c.lfos[0] = Some(LfoMod {
+                fxi: staged.then_some(0),
+                target,
+                frequency_hz: 3.0,
+                phase0: 0.0,
+                depth,
+                dcoffset: -0.5,
+                skew: 0.5,
+                curve: 1.0,
+                shape: 0,
+                min: -20_000.0,
+                max: 20_000.0,
+                param_base,
+                filter: None,
+                id: None,
+            });
+            // The gain of the note comes after the stages.
+            let event = OnsetEvent::new(0, 110.0, 1.0, 0.5).with_controls(c);
+            render_pcm(&mut ScalarBackend::new(), 48_000, 24_000, &[event]).expect("render")
+        };
+        let apart = |a: &[f32], b: &[f32]| {
+            let sum: f32 = a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum();
+            sum / a.len() as f32
+        };
+        let stage = render(true, depth);
+        let moved = apart(&stage, &render(true, 0.0));
+        let other = apart(&stage, &render(false, depth));
+        assert!(
+            moved > 100.0 * other && moved > 1e-3,
+            "{target:?}: {moved} {other}"
+        );
+    }
+}
+
 /// `fxi` aims a modulator at one `.FX()` stage instead of the main chain.
 /// Two stages with different cutoffs make the routing observable: modulating
 /// stage 0 and modulating stage 1 must both change the sound, and differently
@@ -2709,10 +2803,6 @@ fn fxi_aims_a_modulator_at_one_stage_and_not_another() {
     let render = |fxi: Option<u8>| {
         let mut c = controls(Waveform::Sawtooth, None);
         let stage = |cutoff: f32| rustel_audio::FxStage {
-            kabel: None,
-            stretch: None,
-            transient: None,
-            gain: 1.0,
             filters: FilterControls {
                 lowpass: Some(rustel_audio::StaticBiquad {
                     frequency_hz: cutoff,
@@ -2720,18 +2810,7 @@ fn fxi_aims_a_modulator_at_one_stage_and_not_another() {
                 }),
                 ..FilterControls::default()
             },
-            vowel: None,
-            coarse: None,
-            crush: None,
-            shape: None,
-            distort: None,
-            tremolo: None,
-            compressor: None,
-            pan_x: None,
-            phaser: None,
-            delay: None,
-            dry: 1.0,
-            room: None,
+            ..neutral_stage()
         };
         c.fx_stages[0] = Some(stage(700.0));
         c.fx_stages[1] = Some(stage(2400.0));

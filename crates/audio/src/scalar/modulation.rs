@@ -277,7 +277,36 @@ impl InstrumentMove {
     }
 }
 
+impl crate::backend::ModTarget {
+    /// True when a modulator that names an `.FX()` stage can move this
+    /// parameter there.
+    pub fn moves_fx_stage(self) -> bool {
+        FxStageAdds::default().sum(self).is_some()
+    }
+}
+
 impl FxStageAdds {
+    /// The sum for `target`, or `None` when a stage takes no modulator on it.
+    fn sum(&mut self, target: crate::backend::ModTarget) -> Option<&mut f32> {
+        use crate::backend::ModTarget;
+        Some(match target {
+            ModTarget::LowpassFreq => &mut self.lowpass_hz,
+            ModTarget::HighpassFreq => &mut self.highpass_hz,
+            ModTarget::BandFreq => &mut self.bandpass_hz,
+            ModTarget::LowpassQ => &mut self.lowpass_q,
+            ModTarget::HighpassQ => &mut self.highpass_q,
+            ModTarget::BandQ => &mut self.band_q,
+            ModTarget::Gain => &mut self.gain,
+            ModTarget::Coarse => &mut self.hold.coarse,
+            ModTarget::Crush => &mut self.hold.crush,
+            ModTarget::Shape => &mut self.hold.shape,
+            ModTarget::ShapeVol => &mut self.hold.shape_vol,
+            ModTarget::Distort => &mut self.distort,
+            ModTarget::DistortVol => &mut self.distort_vol,
+            _ => return None,
+        })
+    }
+
     /// `gain` is relative to the value the modulator was built against, the
     /// same ratio the main chain uses.
     pub(super) fn gain_factor(&self) -> f32 {
@@ -335,9 +364,10 @@ impl ModAdds {
     /// `.FX()` stage it named.
     ///
     /// A stage is a fixed chain rather than the full param surface, so a
-    /// target it cannot build is dropped here rather than silently landing on
+    /// target it does not take is dropped here rather than silently landing on
     /// the main chain's bucket of the same name - which would modulate a
-    /// different filter than the score asked for.
+    /// different filter than the score asked for. The score hears of it from
+    /// [`crate::backend::ModTarget::moves_fx_stage`].
     pub(super) fn bucket_at(
         &mut self,
         fxi: Option<u8>,
@@ -352,18 +382,11 @@ impl ModAdds {
         let Some(adds) = self.fx_stage.get_mut(usize::from(stage)) else {
             return;
         };
-        match target {
-            ModTarget::LowpassFreq => adds.lowpass_hz += value,
-            ModTarget::HighpassFreq => adds.highpass_hz += value,
-            ModTarget::BandFreq => adds.bandpass_hz += value,
-            ModTarget::LowpassQ => adds.lowpass_q += value,
-            ModTarget::HighpassQ => adds.highpass_q += value,
-            ModTarget::BandQ => adds.band_q += value,
-            ModTarget::Gain => {
-                adds.gain += value;
-                adds.gain_base = base;
-            }
-            _ => {}
+        if let Some(sum) = adds.sum(target) {
+            *sum += value;
+        }
+        if target == ModTarget::Gain {
+            adds.gain_base = base;
         }
     }
 
