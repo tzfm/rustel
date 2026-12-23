@@ -140,9 +140,10 @@ fn a_method_only_function_is_piped_in_mondo() {
 }
 
 /// A function a prebake registers is a Mondo name like any other: piped,
-/// chosen from a pattern of functions, and over a built-in it replaces.
+/// chosen from a pattern of functions, and over a built-in it replaces. It is
+/// a Tidal name too.
 #[test]
-fn a_registered_function_is_a_mondo_name() {
+fn a_registered_function_is_a_mondo_and_tidal_name() {
     let mut session = Session::new().expect("session");
     session
         .evaluate_prebake(
@@ -168,6 +169,8 @@ fn a_registered_function_is_a_mondo_name() {
             "mondo`note [0 4] # <twice fast> 2`",
         ),
         (r#"note("0 4").ply(2)"#, "mondo`note [0 4] # ply 2`"),
+        (r#"note("0 4").twice(2)"#, r#"tidal`twice 2 $ note "0 4"`"#),
+        (r#"note("0 4").twice(2)"#, r#"tidal`note "0 4" # twice 2`"#),
     ] {
         let expected = first_cycle(strudel);
         assert_eq!(first_cycle(mondo), expected, "{mondo}");

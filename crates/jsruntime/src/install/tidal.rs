@@ -95,7 +95,7 @@ pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = 
         name: "initTidal",
         synonyms: &[],
         summary: "Installs `d1`..`d16` Tidal lane helpers on the score scope.",
-        description: "Returns a resolved promise and exposes `d1` through `d16` (`pat => pat.p('dN')`) globally. Inside ``tidal`...` ``, `d1`..`d16` and `p` are also available without calling `initTidal()` first.",
+        description: "Returns a resolved promise and exposes `d1` through `d16` (`pat => pat.p('dN')`) globally. Later scores keep the names, as they keep a new name from `register()`. Inside ``tidal`...` ``, `d1`..`d16` and `p` are also available without calling `initTidal()` first.",
         params: &[],
         examples: &["await initTidal()\ntidal`d1 $ s \"bd sd\"`"],
         tags: &["notation", "core"],
@@ -977,7 +977,10 @@ fn eval_get<'js>(
         return Ok(builtin);
     }
     let library_name = rustel_transpiler::tidal_library_name(name);
-    let value: rquickjs::Value = ctx.globals().get(library_name)?;
+    let mut value: rquickjs::Value = ctx.globals().get(library_name)?;
+    if value.is_undefined() {
+        value = crate::surface::registered_function(ctx, name)?;
+    }
     if value.is_undefined() {
         return library_method(ctx, library_name)?.ok_or_else(|| {
             rquickjs::Exception::throw_reference(ctx, &format!("tidal: unknown identifier {name}"))

@@ -1438,7 +1438,7 @@ impl JsRuntime {
         // scope, and both outlive the evaluation that wrote them. Give the
         // names back before the NEXT score runs, so deleting a `register`
         // line and playing again means what it says: the engine's name
-        // answers again, and a name of the score's own goes away with it.
+        // answers again. A name of the score's own stays for later scores.
         // A runtime with no realm ran no score, so no score wrote a name.
         if allow_score_effects && self.realm.get().is_some() {
             with_ctx(self, |ctx| restore_registration_surface(&ctx))
