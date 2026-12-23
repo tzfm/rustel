@@ -811,17 +811,6 @@ impl App {
     pub(super) fn toggle_zen(&mut self) {
         self.ui_settings.zen = !self.ui_settings.zen;
         self.apply_zen();
-        // F11/^K can be pressed from a panel. The stage that appears holds
-        // only the editor, so the caret takes the keyboard here; otherwise
-        // only the mouse could give it back to the score.
-        //
-        // Except from the settings sheet, which is modal and keeps its
-        // keys: taking them here would leave the sheet open with nothing
-        // answering it, which is the whole thing its hold exists to stop.
-        // Esc is how that sheet is left, in zen as anywhere else.
-        if self.ui_settings.zen && !self.settings_hold_the_keys() {
-            self.focus = Focus::Editor;
-        }
     }
 
     /// The line numbers on or off, for every scene: a setting, remembered
@@ -1118,6 +1107,10 @@ impl App {
 
     /// Redraw for whatever zen is now, wherever it was changed - the F11 key
     /// or the settings sheet.
+    ///
+    /// Zen lays the reference, the set panel, the mixer and every sheet over
+    /// the score. One that has the keyboard keeps it: its keys must not edit
+    /// the score behind it, and Esc closes it.
     pub(super) fn apply_zen(&mut self) {
         if self.ui_settings.zen {
             // The visuals docks are refused outright once zen is on - see
@@ -1129,6 +1122,13 @@ impl App {
                 if self.viz_docks[index].is_some() {
                     self.close_viz_dock(index);
                 }
+            }
+            // The columns beside the score stay open and off the screen
+            // until zen ends, so the keyboard cannot stay on one.
+            if let Focus::Panel(PanelKind::Knobs | PanelKind::Outline | PanelKind::Collab) =
+                self.focus
+            {
+                self.focus = Focus::Editor;
             }
         }
         self.invalidate_maps();
@@ -2618,35 +2618,65 @@ mod tests {
             assert!(grid.width < 59, "the gutter is back: {}", grid.width);
         }
 
-        /// Turning zen on from a focused panel focuses the editor.
+        /// A panel that zen draws over the score keeps the keyboard, so a key
+        /// for it does not edit the score behind it. A column that zen takes
+        /// off the screen gives the keyboard back.
         #[test]
-        fn turning_zen_on_focuses_the_editor() {
+        fn zen_leaves_the_keyboard_on_what_stays_on_screen() {
+            const PLAIN: KeyModifiers = KeyModifiers::NONE;
+            const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+            const CTRL_SHIFT: KeyModifiers = CTRL.union(KeyModifiers::SHIFT);
             let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = crate::app::tests::support::app_over(directory.path());
-            app.frame = Rect::new(0, 0, 120, 40);
-            // Devices, not settings: the settings sheet is deliberately modal
-            // (`settle_focus` reclaims it on every key for as long as it is
-            // open, which this fix must not undo) and so proves nothing about
-            // an ordinary panel giving the keyboard up.
-            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
-            assert_eq!(app.focus, Focus::Panel(PanelKind::Devices));
-            press(&mut app, KeyCode::F(11), KeyModifiers::NONE);
-            assert!(app.ui_settings.zen);
-            assert_eq!(
-                app.focus,
-                Focus::Editor,
-                "zen turned on with the devices panel still holding the keyboard"
-            );
-            // Off again is not this rule's business, but the caret keeping
-            // the keyboard is the least it should do.
-            press(&mut app, KeyCode::F(11), KeyModifiers::NONE);
-            assert!(!app.ui_settings.zen);
-            assert_eq!(app.focus, Focus::Editor);
+            for (code, modifiers, kind, stays) in [
+                (KeyCode::Char('p'), CTRL, PanelKind::Devices, true),
+                (KeyCode::Char('f'), CTRL, PanelKind::Reference, true),
+                (KeyCode::Char('b'), CTRL, PanelKind::Set, true),
+                (KeyCode::Char('t'), CTRL, PanelKind::Theme, true),
+                (KeyCode::Char('x'), CTRL_SHIFT, PanelKind::Export, true),
+                (KeyCode::F(4), PLAIN, PanelKind::Mixer, true),
+                (KeyCode::F(9), PLAIN, PanelKind::Log, true),
+                (KeyCode::F(9), KeyModifiers::SHIFT, PanelKind::Log, true),
+                (KeyCode::Char('k'), CTRL_SHIFT, PanelKind::Knobs, false),
+                (KeyCode::F(1), KeyModifiers::SHIFT, PanelKind::Viz, false),
+            ] {
+                for vim in [false, true] {
+                    let mut app = crate::app::tests::support::app_over(directory.path());
+                    if vim {
+                        app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+                        app.sync_editor_keybindings();
+                    }
+                    let screen = ratatui::backend::TestBackend::new(120, 40);
+                    let mut screen = ratatui::Terminal::new(screen).expect("test terminal");
+                    let mut paint = |app: &mut App| {
+                        screen
+                            .draw(|frame| app.paint_into(frame, Instant::now()).expect("paints"))
+                            .expect("draw");
+                    };
+                    paint(&mut app);
+                    press(&mut app, code, modifiers);
+                    paint(&mut app);
+                    assert_eq!(app.focus, Focus::Panel(kind), "vim {vim}");
+
+                    press(&mut app, KeyCode::F(11), PLAIN);
+                    let focus = if stays {
+                        Focus::Panel(kind)
+                    } else {
+                        Focus::Editor
+                    };
+                    assert_eq!(app.focus, focus, "vim {vim}: {kind:?}");
+                    paint(&mut app);
+                    assert_eq!(app.focus, focus, "vim {vim}: {kind:?} after the frame");
+                    if stays {
+                        let score = app.editor().source();
+                        press(&mut app, KeyCode::Char('z'), PLAIN);
+                        assert_eq!(app.editor().source(), score, "vim {vim}: {kind:?}");
+                    }
+                }
+            }
         }
 
         /// The settings sheet is modal and keeps the keyboard while it is open.
-        /// Turning zen on does not move the focus off it: `toggle_zen` skips
-        /// the focus change when `settings_hold_the_keys` is true.
+        /// Turning zen on does not move the focus off it.
         #[test]
         fn turning_zen_on_over_the_settings_sheet_does_not_undo_its_modal_hold() {
             let directory = tempfile::tempdir().expect("temp dir");
@@ -2656,8 +2686,6 @@ mod tests {
             assert_eq!(app.focus, Focus::Panel(PanelKind::Settings));
             press(&mut app, KeyCode::F(11), KeyModifiers::NONE);
             assert!(app.ui_settings.zen, "zen still turns on");
-            // Zen hands the keys to the score from an ordinary panel, but the
-            // modal sheet keeps the keyboard.
             assert_eq!(
                 app.focus,
                 Focus::Panel(PanelKind::Settings),

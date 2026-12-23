@@ -18,7 +18,8 @@ const ROUND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FLOOR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "floor",
@@ -31,7 +32,8 @@ const FLOOR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CEIL: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ceil",
@@ -44,7 +46,8 @@ const CEIL: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const LOG2: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "log2",
@@ -57,7 +60,8 @@ const LOG2: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const TO_BIPOLAR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "toBipolar",
@@ -70,7 +74,8 @@ const TO_BIPOLAR: crate::reference::ReferenceEntry = crate::reference::Reference
     no_autocomplete: true,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FROM_BIPOLAR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "fromBipolar",
@@ -83,7 +88,8 @@ const FROM_BIPOLAR: crate::reference::ReferenceEntry = crate::reference::Referen
     no_autocomplete: true,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const RATIO: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ratio",
@@ -96,7 +102,8 @@ const RATIO: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const INVERT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "invert",
@@ -109,7 +116,8 @@ const INVERT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const RANGE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "range",
@@ -133,7 +141,8 @@ const RANGE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const RANGEX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "rangex",
@@ -157,7 +166,8 @@ const RANGEX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const RANGE2: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "range2",
@@ -181,7 +191,8 @@ const RANGE2: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // -- math ---------------------------------------------------------------

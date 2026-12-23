@@ -30,6 +30,7 @@ macro_rules! simple_reference {
             deprecated: false,
             origin: "switch angel",
         }
+        .linked()
     };
 }
 

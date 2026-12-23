@@ -88,18 +88,14 @@ fn raw_signal_quartet_keeps_rng_lazy_callbacks_steps_tags_and_throw_cutoff() {
     assert_clean(&throwing, "raw signal first-throw cutoff");
     throwing.clear_active();
 
-    // Explicitly pin, rather than hide, the remaining public-helper gap:
-    // pinned Node constructs lazily for `_often(17)` and queryArc yields zero
-    // after `func is not a function`; native `sometimesBy` currently maps a
-    // non-callable FunctionRef to the identity and therefore emits the source.
+    // As in pinned Node, `_often(17)` builds, and its query yields nothing.
     let invalid = semantic_runtime("pure('invalid').fast(4)._often(17)");
     let invalid_haps = query_active(&invalid, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(invalid_haps.len(), 4, "invalid-callback residual drifted");
     assert!(
-        invalid_haps.iter().all(|hap| hap.value.show() == "invalid"),
-        "invalid-callback residual stopped selecting the source"
+        invalid_haps.is_empty(),
+        "a callback that is no function selected the source"
     );
-    assert_clean(&invalid, "raw signal invalid-callback residual");
+    assert_clean(&invalid, "raw signal invalid callback");
     invalid.clear_active();
 }
 

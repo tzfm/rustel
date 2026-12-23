@@ -28,7 +28,8 @@ const TAKE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const DROP: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "drop",
@@ -50,7 +51,8 @@ const DROP: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EXPAND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "expand",
@@ -67,7 +69,8 @@ const EXPAND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EXTEND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "extend",
@@ -84,7 +87,8 @@ const EXTEND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const REPLICATE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "replicate",
@@ -103,7 +107,8 @@ const REPLICATE: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CONTRACT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "contract",
@@ -122,7 +127,8 @@ const CONTRACT: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SHRINK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "shrink",
@@ -144,7 +150,8 @@ const SHRINK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const GROW: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "grow",
@@ -166,7 +173,8 @@ const GROW: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // -- stepwise (_steps) ---------------------------------------------------

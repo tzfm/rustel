@@ -140,12 +140,20 @@ paint order, back to front, is:
 ### 2.1 Zen mode
 
 `^K` or `F11` turns zen on for the current session. Zen removes the menu
-bar, the header, the strip, the footer, the minimap, the set panel column,
-the knobs column and the outline column. The panes take the whole frame.
+bar, the header, the strip, the footer and the minimap. The panes take the
+whole frame. An open panel stays over the score or leaves the screen, and the
+keyboard goes with it:
 
-- The reference lies over the right side of the score.
-- The mixer opens as a band over the score.
-- The set panel opens as a sheet.
+| Panel | When zen starts | Its keyboard |
+| --- | --- | --- |
+| reference | lies over the right side of the score | stays |
+| mixer, memory breakdown | a band over the score | stays |
+| set panel, docked log | a sheet over the score | stays |
+| every sheet | does not change | stays |
+| knobs, outline and collab columns | off the screen until zen ends | goes to the score |
+| visuals docks | close | goes to the score |
+
+- Zen refuses to open a panel that it takes off the screen.
 - Piano mode uses the last row of the frame.
 - `Esc` closes a band or a sheet that zen lays over the score.
 
@@ -322,8 +330,11 @@ wide character takes two cells.
 | Keep the first and last path segments | `app/sets.rs` `elided_path` | paths in the status line |
 | Keep whole segments | `view::draw_hint_line` | hint lines |
 | Keep graphemes, end with `…`, pad to the column | `set_panel.rs` `fit_tape_label` | tape names in the set panel |
+| Go on in the next row, break at a space | `view::wrap_text` | explanations, summaries and key lists in a sheet |
+| Go on in the next row, break at any character | `view::wrap_cells` | links, lines of another program |
 
-`ellipsize` and `ellipsize_front` return an empty string for zero cells.
+`ellipsize` and `ellipsize_front` return an empty string for zero cells. Wrap
+a text that the user can read nowhere else.
 
 ### 3.7 Motion
 
@@ -645,12 +656,15 @@ $: s("bd").lpf(─────█──────────────(800,
   precision popup (`h` and `l` step there too, and `T` switches Hz travel
   between linear and log), `Esc` lets go. A held key's step doubles every
   three repeats, up to eight times. In Vim's Normal an armed slider takes
-  every plain key, so no motion runs under it.
+  the letters, so no command runs under it. A caret move lets go in each key
+  mode: `Home`, `End`, `PageUp`, `PageDown`, `Select all` and every chord
+  that moves the caret.
 - Status: with the caret on a slider, the footer names `Alt+Up/Down` and the
   arm key. Armed, it shows the value and the keys, spelt for the mode: `0.5
   · h/l adjust · H/L 0.01 · k/j other sliders · Enter opens popup · Esc lets
   go`. During a drag it shows the value, the mouse resolution and the fine
-  drag state instead.
+  drag state instead. `App::footer_status` puts them in front of the status
+  for as long as the slider is armed, so a later one does not hide them.
 - Mouse: a press moves the knob there and arms the slider. Drag moves it.
   Shift or Alt drag, or the fine lock, moves it at 0.1 speed. The wheel
   moves one notch.
@@ -753,19 +767,28 @@ Owner: `help.rs` `HelpView`. State: `App.help` (`help::HelpState`), context
 from `App::help_context` (`help::HelpContext`).
 
 ```text
-╭─ keyboard help ─────────────────────────────── editor ─╮
-│ F1 / Esc                close help and return exactly where you were
-│ NOW  Type normally; this is a modeless source editor.
-│ ^Enter / F5             save and play the current scene
-│ ─ all studio shortcuts ───────────────────────────────
-│ F1                      open the menu bar
-│ Up/Down · PgUp/PgDn · Home/End · wheel          1-14 / 75
-╰────────────────────────────────────────────────────────╯
+╭─ keyboard help ────────────────────────────────────── visuals panel ─╮
+│ F1 / Esc               close help and return exactly where you were  │
+│ ^Enter/F5 · ^./F8      update and stop stay live while help is open  │
+│ NOW  Widgets that move with the music, in two docks - a column down  │
+│      a side or a band across the top or the bottom, each - kept wi…  │
+│ Tab · Up/Down · ←/→ ·  choose a widget / its kind / its style / its  │
+│ Space                  colour                                        │
+│ ─ all studio shortcuts ───────────────────────────────────────────── │
+│ F1                     open the menu bar; Help opens keyboard        │
+│                        reference                                     │
+│ Up/Down · PgUp/PgDn · Home/End · wheel                      1-2 / 91 │
+╰──────────────────────────────────────────────────────────────────────╯
 ```
 
 - Centred, at most 96 by 30, at least 28 by 11.
 - The top card is the context of the surface that had the keyboard. The
   list under the rule holds every studio shortcut, read from `Keybinds`.
+- The keys take a third of the width, 10 to 24 cells. Keys, actions and the
+  summary wrap in their columns with `view::wrap_text`. `HelpLayout` holds
+  the drawn rows, and the list scrolls by row.
+- The list keeps 3 rows. A short sheet first cuts the summary with
+  `ellipsize`, then gives each binding of the card one row.
 - Keys: `Esc` or `F1` closes. `Up`, `Down`, `PgUp`, `PgDn`, `Home`, `End` and the wheel
   scroll. Update and stop keep working.
 
@@ -777,12 +800,12 @@ in `App.settings_sheet`, keys in `app/settings_sheet.rs`.
 ```text
 ╭─general─appearance─sliders─keybinds─samples─vst─reference─permissions─about╮
 │ ┌─ Playback ─────────────────────────────────────────────────────────────┐ │
-│ │▸ launch on                off · immediate        every play waits for t│ │
-│ │  master limiter           ○ off                  a brickwall on new set│ │
+│ │▸ launch on                off · immediate        every play waits for …│ │
+│ │  master limiter           ○ off                  a brickwall on new se…│ │
 │                                                                            │
-│ ├─ Live coding ──────────────────────────────────────────────────────────┤ │
-│ │  auto evaluate            ○ off                  a paused edit applies │ │
-│ │  typing pause             500 ms                 how long typing rests │ │
+│ ├─ Audio out ────────────────────────────────────────────────────────────┤ │
+│ │  audio out latency        automatic · 128 frames · 2.7 ms  raise it if…│ │
+│ │  max polyphony            128 (default)          default; scores may o…│ │
 │                                                                            │
 │ every play waits for this line · off plays now                             │
 │                                                                            │
@@ -794,10 +817,12 @@ in `App.settings_sheet`, keys in `app/settings_sheet.rs`.
   are `muted`. A tab that does not fit is dropped.
 - Group box: `draw_group_border` with `┌┐`, `├┤`, `└┘` in `muted` and the
   group title in `accent`.
-- Setting row: marker, label, value in a 22-cell column cut with
-  `ellipsize`, then the explanation in `muted`. When the row has no room for
-  the whole explanation, the explanation of the selected row shows above the
-  hint line.
+- Setting row: marker, label, value in a 22-cell column, then the explanation
+  in `muted`, cut with `ellipsize`. When the row has no room for the whole
+  explanation, the explanation of the selected row shows above the hint line.
+- A value wider than its column takes room from the explanation of its own
+  row. The other rows keep their columns. A value wider than the row is cut,
+  a folder with `ellipsize_front`.
 - A blank row with no side bars separates two groups.
 - Pages with their own layout:
 
@@ -1056,7 +1081,8 @@ Enter · 1-9 open · / filter · n new   │
 ```
 
 - Docked as a column on the left or the right, on `background`. In zen, or
-  when the frame is narrow, it opens as a sheet at the bottom right.
+  when the frame is narrow, it opens as a sheet at the bottom right. When the
+  frame is too short for the sheet, the keyboard goes to the score.
 - Rows: `{n} {name}{ ●}`. The current file is `accent` BOLD. An open file is
   `foreground`. A file not on the strip is `muted` with `·`. The selected row
   is `selection_text` on `selection`, BOLD, also without the keyboard.
@@ -1463,6 +1489,8 @@ Every feature works with Vim editor keys on. Follow these rules:
   follows a rebinding and returns an empty string for an unbound action.
 - Use `App::shortcut_or_menu(action, menu)` when an action can be unbound.
   It names the menu path instead.
+- A learnt chord belongs to its action everywhere. A focused panel never
+  reads it as a key of its own, also when the action has nothing to do there.
 - Spell modifiers as `^` for Ctrl and `⇧` for Shift. `keybinds::shortcut_label`
   converts `Ctrl+`, `Shift+` and `Alt+`.
 - Spell arrows as `↑ ↓ ← →`, and pairs as `↑/↓` or `↑↓`.
@@ -1558,12 +1586,13 @@ code. Do not add another copy.
 | Sheet clear | `devices::draw_border` cleared the area again after `clear_overlay`. The theme editor cleared to `surface` before the overlay fill. The popups used ratatui `Clear` and `cover_images`. The set panel sheet used `clear_surface` | `view::draw_sheet` | Done |
 | Sheet title | `set_stringn(x + 2, y, " title ", width - 4, accent BOLD)` in 11 files | `view::draw_sheet_title` | Done |
 | Hint line fit | `reference/view.rs` `render_footer` (drop whole segments), and a cut in the middle of a word in the export, jobs, devices, file picker, remote, visuals add, Settings, theme editor, mixer, log, set panel, outline and knobs hints | `view::draw_hint_line` | Done |
-| Hint line fit, open sites | export render face, theme picker rows, Settings vst, keybinds and permissions footers, memory band, help footer, visuals dock (`fit_hints`, flows over rows), replay `TimelineShortcuts` | `view::draw_hint_line` | Open |
+| Hint line fit, open sites | export render face, theme picker rows, Settings vst, keybinds and permissions footers, memory band, visuals dock (`fit_hints`, flows over rows), replay `TimelineShortcuts` | `view::draw_hint_line` | Open |
 | Hint row position | most sheets `bottom - 2`, jobs and memory band on the bottom border, visuals add sheet at the top | 3.4 | Open |
 | Ellipsis at the end | `settings/view.rs` (two copies, `char` count), `app/remote_panel.rs` `token_label`, `view/header.rs` `launch_chip` | `view::ellipsize` | Done |
 | Ellipsis at the front | `export.rs` `tail`, `file_picker.rs` heading (`char` count) | `view::ellipsize_front` | Done |
+| Wrap to a width | `collab_panel.rs` `wrap_text` and `wrap_url`, `settings/model.rs` `wrap_words` (`char` count), `reference/text.rs` `wrap`, `viz_panel/events.rs` `wrap_display_width` | `view::wrap_text`, `view::wrap_cells` | Done |
 | Hard cuts with no ellipsis | pane title, menu rows, mixer labels, set panel names, file picker rows, events widget, mapping slots, header right block | `view::ellipsize` | Open |
-| Widths in `char` or byte counts | `file_picker.rs` row room uses `marker.len()` in bytes, so the selected row's detail moves 2 cells, Settings label width, `meter.rs`, `knobs_panel.rs`, `reference/audition.rs`, `reference/panel.rs` `search_cursor` | `unicode_width` | Open |
+| Widths in `char` or byte counts | `file_picker.rs` row room uses `marker.len()` in bytes, so the selected row's detail moves 2 cells, `meter.rs`, `knobs_panel.rs`, `reference/audition.rs`, `reference/panel.rs` `search_cursor` | `unicode_width` | Open |
 | Selected row style | `selection_text` on `selection` BOLD (set panel, file picker, mixer, visuals), the same without BOLD (knobs add list), `fill_text()` on `accent` (reference names and banks), `selection` ground only (snippets, outline), `accent` BOLD (jobs, Settings rows), BOLD only (knobs) | 4.1 Selected row | Open |
 | Selection marker | `▸ ` 2 cells (jobs, visuals, file picker, Settings), `▸` 1 cell (set panel, visuals mixer), none (reference, knobs, outline, mixer). `▸` means the active device in the devices sheet. `app/remote_panel.rs` and `menu.rs` write `▸` without `terminal::symbol` | 4.1 Selected row | Open |
 | Scrollbars | `view/source.rs` `Scrollbar`, `minimap.rs` large-file column (`accent` handle), `view/source.rs` `HorizontalScrollbar`, `replay.rs` bar, `reference/view.rs` code scrollbar. The vertical click map is not the inverse of the handle | one scrollbar in `view/source.rs` | Open |

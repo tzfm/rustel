@@ -1020,11 +1020,16 @@ impl App {
         // Copy key in the log must copy the log, never the hidden score.
         if let Some(action) = self.keybinds.override_action_for(key)
             && !Self::contextual_editor_binding(action)
-            // An action with nothing to do here leaves the key alone, but
-            // the panel that the key once closed stays open.
-            && (self.dispatch_bind_action(action, alt)? || self.was_panel_toggle(key))
         {
-            return Ok(true);
+            if self.dispatch_bind_action(action, alt)? {
+                return Ok(true);
+            }
+            // An action with nothing to do here leaves the key to the score.
+            // A panel would read the chord as its own old command instead.
+            if !alt && let Focus::Panel(kind) = self.focus {
+                self.keep_from_score(kind);
+                return Ok(true);
+            }
         }
         let context_primary = contextual
             .modifiers
@@ -1121,12 +1126,18 @@ impl App {
         {
             return false;
         }
+        self.keep_from_score(kind);
+        true
+    }
+
+    /// Say why a key did nothing: the panel holds the keyboard and has no
+    /// use for it.
+    fn keep_from_score(&mut self, kind: PanelKind) {
         self.status = format!(
             "the {} has the keyboard - Esc gives it back to the score",
             kind.label()
         );
         self.dirty_frame = true;
-        true
     }
 
     /// Update and stop, and ^⇧S's rewinding update, in every spelling:
@@ -1288,11 +1299,7 @@ impl App {
                 && !matches!(key.code, KeyCode::F(_))
                 && (indents || !passes)
             {
-                self.status = format!(
-                    "the {} has the keyboard - Esc gives it back to the score",
-                    kind.label()
-                );
-                self.dirty_frame = true;
+                self.keep_from_score(kind);
                 return Ok(true);
             }
         }
@@ -1737,9 +1744,11 @@ impl App {
             {
                 return Ok(true);
             }
+            // A chord acted on its press. Ctrl with Alt is AltGr, which types.
+            let chord = primary && !alt && matches!(key.code, KeyCode::Char(_));
             if self.generator_control_repeats(kind, key.code)
                 || panel_repeat_is_safe(kind, key.code)
-                || (text_key(key.code) && self.panel_is_typing(kind))
+                || (text_key(key.code) && !chord && self.panel_is_typing(kind))
             {
                 self.dispatch_panel_key(kind, key.code, primary, shift, alt)?;
             } else if super::vim::panel_takes_list_navigation(self, kind)
@@ -1828,9 +1837,6 @@ impl App {
                     self.sync_settings_webcam_preview();
                     self.disarm_slider();
                     self.drop_pane_selection();
-                } else if matches!(command, Command::Move { .. } | Command::SelectAll) {
-                    // The caret left the slider, so the arrows are its again.
-                    self.disarm_slider();
                 }
                 if self.delete_slider_call(&command)? {
                     return Ok(());

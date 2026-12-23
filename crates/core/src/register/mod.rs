@@ -335,12 +335,62 @@ pub struct Registration {
 pub enum FunctionArgument {
     /// The body takes no function.
     None,
-    /// A pattern transformer, as in `every(4, rev)`. The body applies it to
-    /// patterns, through its pure view when the body runs in its own.
+    /// A pattern transformer, as in `every(4, rev)`: the last argument before
+    /// the pattern. The body applies it to patterns, through its pure view
+    /// when the body runs in its own.
     Transformer,
     /// A predicate the body asks about each hap or time, as in `filter`. A
     /// predicate has no pure view, so the body's pure view cannot run it.
     Predicate,
+}
+
+/// The place of a registration's transformer among its leading arguments, and
+/// what its reference says about the call.
+#[derive(Clone, Copy)]
+struct TransformerPlace {
+    index: usize,
+    name: &'static str,
+    synonyms: &'static [&'static str],
+    params: &'static [crate::reference::ReferenceParam],
+}
+
+impl TransformerPlace {
+    /// Refuses a value that can never be a function. The pattern unchanged
+    /// would hide the wrong argument. A missing argument stays the identity.
+    fn refusal(self, args: &[Value]) -> Option<Pattern> {
+        match args.get(self.index) {
+            None | Some(Value::Undefined | Value::Function(_)) => None,
+            Some(_) => Some(crate::query_error_pattern(self.message())),
+        }
+    }
+
+    /// How to write the call, with each alias that is more than another case:
+    /// `firstOf (every) takes a function, as .firstOf(n, x => x.fast(2))`.
+    fn message(self) -> String {
+        let mut names = vec![self.name];
+        for alias in self.synonyms {
+            if !names.iter().any(|name| name.eq_ignore_ascii_case(alias)) {
+                names.push(alias);
+            }
+        }
+        let aliases = match &names[1..] {
+            [] => String::new(),
+            aliases => format!(" ({})", aliases.join(", ")),
+        };
+        let name = self.name;
+        let call = match self.params.get(..self.index) {
+            Some(before) => {
+                let before: String = before
+                    .iter()
+                    .map(|param| format!("{}, ", param.name))
+                    .collect();
+                format!(".{name}({before}x => x.fast(2))")
+            }
+            // An entry without its parameters cannot show the call.
+            None => "x => x.fast(2)".to_owned(),
+        };
+        format!("{name}{aliases} takes a function, as {call}")
+    }
 }
 
 /// Whether one argument value may enter a native body's pure view.
@@ -428,6 +478,23 @@ impl Registration {
             .all(|value| admits_pure_view(self.function_argument, value))
     }
 
+    /// The place of the transformer, for a body that takes one.
+    fn transformer(&self) -> Option<TransformerPlace> {
+        (self.function_argument == FunctionArgument::Transformer).then(|| TransformerPlace {
+            index: self.arity.saturating_sub(2),
+            name: self.reference.name,
+            synonyms: self.reference.synonyms,
+            params: self.reference.params,
+        })
+    }
+
+    /// Applies the body to argument values.
+    fn apply(&self, args: &[Value], pat: Pattern) -> Pattern {
+        self.transformer()
+            .and_then(|place| place.refusal(args))
+            .unwrap_or_else(|| self.func.apply(args, pat, self.admits_pure_view(args)))
+    }
+
     /// Whether [`Self::call`] with these leading arguments keeps a pure
     /// operand pure.
     ///
@@ -463,7 +530,7 @@ impl Registration {
         let result = if let CombinatorFn::NativePatterned(body) = &self.func {
             body.apply(args, pat)
         } else if self.arity == 1 || args.is_empty() {
-            self.func.apply(&[], pat, true)
+            self.apply(&[], pat)
         } else if !self.patternify {
             // Non-patternified: leading args must be pure values. A non-pure
             // one keeps its position as Null. Dropping it would shift every
@@ -476,16 +543,13 @@ impl Registration {
                         *slot = v;
                     }
                 }
-                let slice = &vals[..args.len()];
-                let pure_view = self.admits_pure_view(slice);
-                self.func.apply(slice, pat, pure_view)
+                self.apply(&vals[..args.len()], pat)
             } else {
                 let vals: Vec<Value> = args
                     .iter()
                     .map(|p| p.as_pure().unwrap_or(Value::Null))
                     .collect();
-                let pure_view = self.admits_pure_view(&vals);
-                self.func.apply(&vals, pat, pure_view)
+                self.apply(&vals, pat)
             }
         } else if args.len() > self.arity.saturating_sub(1) {
             // Over-applied call: with more leading arguments than the arity
@@ -519,9 +583,7 @@ impl Registration {
                 }
             }
             if all_pure_small {
-                let pures_slice = &pures[..args.len()];
-                let pure_view = self.admits_pure_view(pures_slice);
-                let out = self.func.apply(pures_slice, pat, pure_view);
+                let out = self.apply(&pures[..args.len()], pat);
                 if locs_len == 0 {
                     out
                 } else {
@@ -537,8 +599,7 @@ impl Registration {
             // context.
             let locs: Vec<(usize, usize)> =
                 args.iter().flat_map(|p| p.pure_loc().into_iter()).collect();
-            let pure_view = self.admits_pure_view(&pures);
-            let out = self.func.apply(&pures, pat, pure_view);
+            let out = self.apply(&pures, pat);
             if locs.is_empty() {
                 out
             } else {
@@ -566,6 +627,7 @@ impl Registration {
         let func = self.func.clone();
         let pat_for_fn = pat.clone();
         let function_argument = self.function_argument;
+        let transformer = self.transformer();
 
         // A constant function argument rides outside the chain:
         // collecting it per whole only duplicates one value, and the
@@ -617,13 +679,16 @@ impl Registration {
         // Which constructor is used is decided by the combinator's TYPE,
         // not by a flag. A `Native` body applied to a pure operand is
         // provably pure, so purity can be inherited soundly; anything else
-        // goes through the dynamic constructor and is impure.
+        // goes through the dynamic constructor and is impure. A transformer
+        // that rides the chain goes there too, where each value is checked.
         let pure_view = !self.takes_function()
             || (constants
                 .iter()
                 .flatten()
                 .all(|constant| admits_pure_view(function_argument, constant))
-                && chain.iter().all(crate::sequence::is_data));
+                && chain.iter().all(crate::sequence::is_data)
+                && transformer
+                    .is_none_or(|place| !matches!(constants.get(place.index), Some(None))));
         let build_collected = || {
             let mut acc: Pattern = chain[0].fmap_collect();
             for a in &chain[1..] {
@@ -667,6 +732,9 @@ impl Registration {
             // Anything else is an opaque closure -> always impure.
             _ => build_collected().fmap_to_pattern(move |riding: &Value| {
                 let values = argument_values(riding, n_chain, &constants);
+                if let Some(refused) = transformer.and_then(|place| place.refusal(&values)) {
+                    return refused;
+                }
                 let pure_view = values
                     .iter()
                     .all(|value| admits_pure_view(function_argument, value));
@@ -685,7 +753,7 @@ impl Registration {
     /// The unpatternified `_name` form, calling `func` directly.
     pub fn call_unpatternified(&self, args: &[Value], pat: Pattern) -> Pattern {
         let preserved_steps = self.preserve_steps.then(|| pat.steps()).flatten();
-        let result = self.func.apply(args, pat, self.admits_pure_view(args));
+        let result = self.apply(args, pat);
         if self.preserve_steps {
             result.with_steps(preserved_steps)
         } else {
@@ -863,7 +931,8 @@ pub fn registration(
 /// https://strudel.cc.
 const FAST: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "fast",
-    synonyms: &["density"],
+    // Not `density`: the control of that name shadows this registration.
+    synonyms: &[],
     summary: "Speed up a pattern by the given factor.",
     description: "Speed up a pattern by the given factor. Used by \"*\" in mini notation.",
     params: &[crate::reference::ReferenceParam {
@@ -876,7 +945,8 @@ const FAST: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 /// `fast`/`density` - the first registered combinator; step-preserving.
 pub fn register_fast(reg: &mut Registry) {
@@ -1575,6 +1645,57 @@ mod purity_rule_tests {
     }
 }
 
+#[cfg(test)]
+mod transformer_tests {
+    use super::{FunctionArgument, Registration, default_registry};
+    use crate::{Pattern, QueryArcOutcome, State, TimeSpan, Value, fastcat, pure};
+    use rustel_fraction::Fraction;
+
+    /// The number of haps in a cycle of a call with `transformer` last and a
+    /// 2 in each other place, or the error of the query.
+    fn ask(registration: &Registration, transformer: Pattern) -> Result<usize, String> {
+        let mut args = vec![pure(Value::F64(2.0)); registration.arity - 2];
+        args.push(transformer);
+        let cycle = State::new(TimeSpan::new(Fraction::ZERO, Fraction::ONE));
+        match registration
+            .call(&args, pure(Value::Str("a".into())))
+            .query_arc_outcome(&cycle)
+            .expect("no resource refusal")
+        {
+            QueryArcOutcome::Haps(haps) => Ok(haps.len()),
+            QueryArcOutcome::Thrown(message) => Err(message),
+        }
+    }
+
+    #[test]
+    fn a_transformer_that_is_no_function_is_refused_by_the_name_of_the_call() {
+        let registry = default_registry();
+        let word = || pure(Value::Str("rev".into()));
+        for registration in &registry.entries {
+            if registration.function_argument != FunctionArgument::Transformer {
+                continue;
+            }
+            let name = registration.reference.name;
+            for wrong in [
+                pure(Value::F64(123.0)),
+                word(),
+                fastcat(vec![word(), pure(Value::Null)]),
+            ] {
+                let error = ask(registration, wrong).expect_err(name);
+                assert!(
+                    error.starts_with(name) && error.contains("takes a function"),
+                    "{name}: {error}"
+                );
+            }
+        }
+        // `every` is an alias, and the message says it too.
+        let every = registry.get("every").expect("registered every");
+        assert!(ask(every, word()).is_err_and(|error| error.contains("every")));
+        // A missing transformer leaves the pattern as it is.
+        assert_eq!(ask(every, pure(Value::Undefined)), Ok(1));
+    }
+}
+
 /// The reference a musician reads must match the registration a score calls.
 #[cfg(test)]
 mod reference_honesty_tests {
@@ -1648,6 +1769,7 @@ mod reference_honesty_tests {
         }
     }
 
+    #[cfg(feature = "reference-text")]
     #[test]
     fn keyboard_calls_are_documented() {
         let registry = default_registry();

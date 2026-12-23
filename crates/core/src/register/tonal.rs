@@ -25,7 +25,8 @@ const TRANSPOSE: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SCALE_TRANSPOSE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "scaleTranspose",
@@ -44,7 +45,8 @@ const SCALE_TRANSPOSE: crate::reference::ReferenceEntry = crate::reference::Refe
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const VOICING: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "voicing",
@@ -57,7 +59,8 @@ const VOICING: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const VOICINGS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "voicings",
@@ -74,7 +77,8 @@ const VOICINGS: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ROOT_NOTES: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "rootNotes",
@@ -91,7 +95,8 @@ const ROOT_NOTES: crate::reference::ReferenceEntry = crate::reference::Reference
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SCALE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "scale",
@@ -115,7 +120,8 @@ const SCALE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // The tonal layer - see crate::tonaljs. `scale` is registered

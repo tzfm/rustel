@@ -495,7 +495,7 @@ pub(super) fn guess_range(value: f64) -> (f64, f64, f64) {
 }
 
 /// Whether a byte range is text rather than code: inside a string, or
-/// inside a comment.
+/// inside a comment. `code` is the score as the checker blanks it.
 ///
 /// Both are places a `slider(…)` cannot become a control. In a pattern
 /// string it is mini-notation and the parser rejects it; in a comment it
@@ -503,11 +503,6 @@ pub(super) fn guess_range(value: f64) -> (f64, f64, f64) {
 /// appear to work and no fader would ever appear. The checker's own
 /// blanking is the authority for what is code here, so the two agree
 /// about `//` inside a string and a quote inside a comment.
-fn is_text(source: &str, range: std::ops::Range<usize>) -> bool {
-    is_blank(&rustel_runtime::lint::code_only(source), range)
-}
-
-/// [`is_text`] against a score the checker has already blanked.
 fn is_blank(code: &str, range: std::ops::Range<usize>) -> bool {
     let end = range.end.max(range.start + 1).min(code.len());
     code.as_bytes()[range.start.min(code.len())..end]
@@ -746,15 +741,14 @@ impl App {
             selection.anchor.0.max(selection.head.0),
         );
         if self.holds_strudel() {
-            // One blanking pass answers both halves: whether the number is
-            // code, and whether the caret is in a `slider(` that is code.
+            // One blanking pass answers it all: whether the number is code,
+            // whether the caret is in a `slider(` that is code, and whether
+            // either is in a graph, which takes no fader.
             let code = rustel_runtime::lint::code_only(&source);
-            if let Some(range) = number_meant(&source, from, to, caret)
-                && !is_blank(&code, range)
-            {
-                return true;
-            }
-            if in_slider_call(&code, caret)
+            let fader = number_meant(&source, from, to, caret)
+                .is_some_and(|range| !is_blank(&code, range))
+                || in_slider_call(&code, caret);
+            if (fader && !super::completion::ends_in_graph(&code[..caret]))
                 || rustel_runtime::has_lane_stack_action(&source, from..to)
             {
                 return true;
@@ -807,6 +801,7 @@ impl App {
             number_meant(&source, from, to, caret)
         };
         let on_number = number.is_some();
+        let code = rustel_runtime::lint::code_only(&source);
         let target = if !strudel {
             Target::Nothing("faders are only supported in Strudel scenes")
         } else if stacking_selection {
@@ -822,6 +817,13 @@ impl App {
                 max: widget.slider.max,
                 step: widget.slider.step,
             }
+        } else if super::completion::ends_in_graph(&code[..caret]) {
+            // The transpiler gives a `slider(…)` in a graph no id. One
+            // written bare breaks the score, and one lifted in with `S(…)`
+            // plays its number but never becomes a control.
+            Target::Nothing(
+                "that is in a KabelSalat graph - a fader there would never become a control",
+            )
         } else if let Some(empty) = empty_call_at(&source, caret) {
             match empty {
                 // A fader with nothing in it yet: the form opens on the same
@@ -839,7 +841,7 @@ impl App {
                 EmptyCall::Refused(why) => Target::Nothing(why),
             }
         } else if let Some(range) = number {
-            if is_text(&source, range.clone()) {
+            if is_blank(&code, range.clone()) {
                 Target::Nothing(refusal(&source, range.start))
             } else {
                 Target::Number(range)
@@ -2002,6 +2004,53 @@ mod tests {
             // And the same both ways round: a quote inside a comment is a comment.
             let quoted = refusal_at(&mut app, "// a \"pattern\" of 800\n$: s(\"bd\")\n", "800");
             assert!(quoted.contains("in a comment"), "{quoted}");
+        }
+
+        /// A fader in a KabelSalat graph breaks the score or never becomes a
+        /// control. `^J` and the menu row offer none there, in both key modes,
+        /// while the numbers around the graph stay live.
+        #[test]
+        fn ctrl_j_offers_no_fader_in_a_kabelsalat_graph() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            for (marked, offered) in [
+                ("$: note(\"c3\").K(sine(sFreq).mul(0.|24).out())\n", false),
+                ("$: K(sine(S(cosine.range(2|00, 400))).out())\n", false),
+                (
+                    "$: note(\"c3\").K(sine(sFreq).mul(slider(|)).out())\n",
+                    false,
+                ),
+                // Still being typed: the brackets around the caret are open.
+                ("$: note(\"c3\").K(sine(sFreq).mul(0.|24\n", false),
+                ("$: note(\"c3\").K(saw(sFreq).out()).lpf(8|00)\n", true),
+                ("$: note(\"c3\").lpf(8|00).K(saw(sFreq).out())\n", true),
+            ] {
+                let caret = ByteOffset(marked.find('|').expect("caret"));
+                let source = marked.replace('|', "");
+                for vim in [false, true] {
+                    let (mut app, _scene) = plain_app(directory.path(), &source);
+                    if vim {
+                        app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+                        app.sync_editor_keybindings();
+                    }
+                    app.editor_mut()
+                        .set_selection(Selection::caret(caret))
+                        .expect("caret");
+                    assert_eq!(app.smart_action_offers(), offered, "vim {vim}: {marked}");
+                    precision_key(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+                    assert_eq!(
+                        app.smart_action_view().is_some(),
+                        offered,
+                        "vim {vim}: {marked}: {}",
+                        app.status
+                    );
+                    assert_eq!(
+                        app.status.contains("in a KabelSalat graph"),
+                        !offered,
+                        "vim {vim}: {marked}: {}",
+                        app.status
+                    );
+                }
+            }
         }
 
         /// The Edit menu's Quick action row is grey where the action has nothing

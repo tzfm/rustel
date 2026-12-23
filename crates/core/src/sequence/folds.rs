@@ -3424,6 +3424,11 @@ pub(super) fn stacked_iter<'a>(
         }
         total += layers(pattern)?.len();
     }
+    // The stack keeps a copy of each layer, so a pattern stacked on itself
+    // doubles its memory each time, before a query can count a hap.
+    if let Some(refused) = crate::combinators::refuse_oversized_parts("stack", total as u64) {
+        return Some(refused);
+    }
     if total <= 8 {
         let mut buf: [Option<Layer>; 8] = Default::default();
         let mut len = 0usize;

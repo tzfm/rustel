@@ -87,6 +87,18 @@ fn every_compose_operator_has_a_global_and_raw_method_form() {
         eval_and_show(&runtime, "timeline(1, s('bd'))"),
         eval_and_show(&runtime, "s('bd').timeline(1)")
     );
+    for source in [
+        "dough(s('bd'))",
+        "markcss('color:red', s('bd'))",
+        "mondo`s bd # dough # markcss \"color:red\"`",
+        "tidal`dough $ markcss \"color:red\" $ s \"bd\"`",
+    ] {
+        assert_eq!(
+            eval_and_show(&runtime, source),
+            eval_and_show(&runtime, "s('bd')"),
+            "{source}"
+        );
+    }
     runtime
         .evaluate_score(
             "globalThis.__drawMatch = Number(s('bd').drawLine(10) === drawLine(s('bd'), 10) && s('bd').drawLine(10).includes('bd')); silence",
@@ -129,6 +141,17 @@ fn every_listed_strudel_global_and_method_is_installed() {
         .expect("surface inventory check");
     assert_eq!(runtime.get_number("__missingGlobalsCount"), Some(0.0));
     assert_eq!(runtime.get_number("__missingMethodsCount"), Some(0.0));
+
+    // The method of a stand-in's name is a stand-in too, which says so when a
+    // score calls it: no stand-in hides a native method.
+    let _ = runtime.take_logs();
+    for name in runtime.compat_standin_names() {
+        let called = eval_and_show(
+            &runtime,
+            &format!("Object.hasOwn(Pattern.prototype, '{name}') ? pure(1).{name}() : silence"),
+        );
+        assert_eq!(called.len(), runtime.take_logs().len(), "{name}");
+    }
 
     // K() is KabelSalat and stays out of stand-ins.
     assert!(!runtime.compat_standin_names().contains(&"K"));

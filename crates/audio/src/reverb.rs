@@ -37,12 +37,10 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
-use rustfft::Fft;
 #[cfg(not(target_arch = "wasm32"))]
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
-#[cfg(target_arch = "wasm32")]
-use rustfft::{FftDirection, algorithm::Radix4};
+use rustfft::{Fft, FftDirection};
 
 use crate::DspDispatch;
 use crate::convolution_kernel::{ConvolutionKernel, split_row_stride};
@@ -90,7 +88,7 @@ impl FftPlanSource {
                 return Arc::clone(&plans.stage_fwd[idx]);
             }
         }
-        FftPlanner::new().plan_fft_forward(len)
+        crate::fft::plan(len, FftDirection::Forward)
     }
 
     fn inverse(&mut self, len: usize) -> Arc<dyn Fft<f32>> {
@@ -103,7 +101,7 @@ impl FftPlanSource {
                 return Arc::clone(&plans.stage_inv[idx]);
             }
         }
-        FftPlanner::new().plan_fft_inverse(len)
+        crate::fft::plan(len, FftDirection::Inverse)
     }
 }
 
@@ -117,11 +115,11 @@ impl FftPlanSource {
     }
 
     fn forward(&mut self, len: usize) -> Arc<dyn Fft<f32>> {
-        Arc::new(Radix4::new(len, FftDirection::Forward))
+        crate::fft::plan(len, FftDirection::Forward)
     }
 
     fn inverse(&mut self, len: usize) -> Arc<dyn Fft<f32>> {
-        Arc::new(Radix4::new(len, FftDirection::Inverse))
+        crate::fft::plan(len, FftDirection::Inverse)
     }
 }
 

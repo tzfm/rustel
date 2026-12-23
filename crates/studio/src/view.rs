@@ -1916,6 +1916,53 @@ pub(super) fn ellipsize_front(text: &str, max_width: u16) -> String {
     format!("…{}", &text[start..])
 }
 
+/// Splits `text` into lines of at most `width` cells, at its spaces. A word
+/// wider than a line goes on in the next one, so no character is lost.
+pub(super) fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut room = 0;
+    for word in text.split_whitespace() {
+        let wide = UnicodeWidthStr::width(word);
+        if let Some(line) = lines.last_mut()
+            && wide < room
+        {
+            line.push(' ');
+            line.push_str(word);
+            room -= wide + 1;
+            continue;
+        }
+        lines.extend(wrap_cells(word, width));
+        room = lines.last().map_or(0, |line| {
+            width.saturating_sub(UnicodeWidthStr::width(line.as_str()))
+        });
+    }
+    lines
+}
+
+/// Splits `text` into lines of at most `width` cells at any character, for
+/// text with no spaces to split at, such as a URL.
+pub(super) fn wrap_cells(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let cells = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cells > width && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        line.push(ch);
+        used += cells;
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::layout::PANE_MIN_WIDTH_BESIDE_REFERENCE;

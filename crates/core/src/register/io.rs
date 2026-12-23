@@ -41,7 +41,8 @@ const SERIAL: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const MIDI: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "midi",
@@ -68,7 +69,8 @@ const MIDI: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const OSC: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "osc",
@@ -85,7 +87,8 @@ const OSC: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SUPERDIRT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "superdirt",
@@ -109,7 +112,8 @@ const SUPERDIRT: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SDBUS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "sdbus",
@@ -140,7 +144,8 @@ const SDBUS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SYSEX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "sysex",
@@ -164,7 +169,8 @@ const SYSEX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CSOUND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "csound",
@@ -181,7 +187,8 @@ const CSOUND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CSOUNDM: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "csoundm",
@@ -200,7 +207,8 @@ const CSOUNDM: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SCSYNTH: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "scsynth",
@@ -219,7 +227,8 @@ const SCSYNTH: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     add(

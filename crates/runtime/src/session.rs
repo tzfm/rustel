@@ -830,9 +830,11 @@ impl RuntimeError {
     }
 }
 
+/// A render gives an `io::Result`, so a failure of another kind travels
+/// inside the `io::Error`. It comes out here with its kind.
 impl From<std::io::Error> for RuntimeError {
     fn from(value: std::io::Error) -> Self {
-        Self::Io(value)
+        value.downcast().unwrap_or_else(Self::Io)
     }
 }
 
@@ -1313,7 +1315,7 @@ fn render_error(error: std::io::Error) -> RuntimeError {
     }
     match error.kind() {
         std::io::ErrorKind::InvalidInput => RuntimeError::Message(format!("scalar audio: {error}")),
-        _ => RuntimeError::Io(error),
+        _ => error.into(),
     }
 }
 

@@ -19,7 +19,8 @@ pub(super) const REFERENCE: ReferenceEntry = ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "switch angel",
-};
+}
+.linked();
 
 fn targets(arg: Option<&Value>) -> Vec<f64> {
     let items: Vec<&Value> = match arg {

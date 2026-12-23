@@ -73,7 +73,7 @@ pub use text::entry_body;
 use text::render_code_span;
 use text::{elide, render_code_line, render_inline_line, strip_inline_ticks};
 #[cfg(feature = "hydra")]
-use text::{paint_mark, wrap, wrap_code_spans};
+use text::{paint_mark, wrap_code_spans};
 #[cfg(test)]
 use text::{parse_inline, wrap_code, wrap_inline};
 #[cfg(feature = "hydra")]
@@ -1617,6 +1617,22 @@ mod tests {
                     "sound {sound} is missing from the panel"
                 );
             }
+            // `sine` is a signal too, and `sus` and `o` are controls.
+            for word in rustel_voice::SOUND_REFERENCE
+                .iter()
+                .chain(rustel_core::voicings::CHORD_REFERENCE)
+                .chain(rustel_core::tonaljs_scales::SCALE_REFERENCE)
+            {
+                assert!(
+                    reference
+                        .entries()
+                        .iter()
+                        .any(|entry| entry.name == word.name && entry.tags == word.tags),
+                    "{} {} has no entry",
+                    word.tags[0],
+                    word.name
+                );
+            }
         }
 
         /// The aliases shown are the other NAMES a thing answers to, not the
@@ -2676,8 +2692,17 @@ mod tests {
             assert_eq!(panel.confirm(&reference), PanelAction::Insert("C^".into()));
 
             // ← folds the quality from inside it and leaves the reader on it.
+            panel.move_by(3);
             assert!(panel.collapse());
             assert_eq!(panel.chord_rows().len(), qualities.len());
+            assert_eq!(panel.chord_selected, 0);
+
+            // Mini-notation has no `+`, so that chord goes in as `aug`.
+            let plus = qualities.iter().position(|quality| quality.symbol == "+");
+            assert_eq!(
+                panel.chord_of(ChordRow::Quality(plus.expect("augmented"))),
+                Some("Caug".into())
+            );
 
             // The search finds a quality by name, by symbol, or by a whole
             // chord written as a score writes it.

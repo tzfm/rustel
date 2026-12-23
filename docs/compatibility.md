@@ -34,7 +34,7 @@ These names remain available, but the named feature is inactive.
 
 | Names | Native behavior |
 | --- | --- |
-| `.dough()` | Returns the pattern unchanged. It does not switch to the dough synth engine. |
+| `dough` | Returns the pattern unchanged, as `.dough()` and as `dough(pattern)`. It does not switch to the dough synth engine. |
 | `addEventListener`, `removeEventListener` | Accept the call. Rustel has no browser events, and the listener is never called. |
 | `fontFamily`, `fontSize` | Do not change Studio's appearance. |
 | Hydra browser features | Screen, stream and canvas sources and custom GLSL functions do nothing. `setResolution()` and `update` / `afterUpdate` render-loop hooks run natively. See [Visuals](hydra.md#what-a-score-cannot-do-here). |

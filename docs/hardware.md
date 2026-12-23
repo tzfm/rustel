@@ -61,6 +61,9 @@ byte. Each byte is from 0 to 127. The NRPN goes out as CC 99 and 98 with the
 parameter, CC 6 with the value, CC 38 with the fine byte when there is one,
 then CC 101 and 100 at 127, which deselect the parameter.
 
+A `ccn`, `progNum`, `nrpnn` or `nrpv` value that fits no MIDI message is not
+sent. The note still plays. `rustel check` and a MIDI export name the value.
+
 ### Publishing a virtual output
 
 On macOS and Linux:
@@ -292,8 +295,9 @@ $: s("sawtooth")
 ```
 
 `.sdbus()` assigns the named control to SuperCollider control bus `c<busid>`
-in `/dirt/play` and attaches the bus value pattern. `.superdirt()` sends
-`/dirt/play` only when a note starts (port 57120 by default) and sends
+in `/dirt/play` and attaches the bus value pattern. The bus is a whole number
+from 0. A note with any other bus is an error and is not sent. `.superdirt()`
+sends `/dirt/play` only when a note starts (port 57120 by default) and sends
 `/c_set` updates to scsynth (port 57110 by default, or the optional second
 argument of `.superdirt(port, busPort)`) on note onset and whenever the bus
 value changes during the note. Both ports share the same host policy as

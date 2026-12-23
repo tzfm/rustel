@@ -609,23 +609,13 @@ impl ReferencePanel {
         let Some(name) = names.get(index).cloned() else {
             return false;
         };
-        let standing_on = self.selected_scale();
         if self.open_scale.as_deref() == Some(name.as_str()) {
             self.open_scale = None;
         } else {
             self.open_scale = Some(name);
         }
-        if let Some(scale) = standing_on
-            && let Some(row) = self
-                .scale_rows()
-                .iter()
-                .position(|row| self.scale_of(*row).as_deref() == Some(scale.as_str()))
-        {
-            self.scale_selected = row;
-        }
-        self.scale_selected = self
-            .scale_selected
-            .min(self.scale_rows().len().saturating_sub(1));
+        // No other scale is open, so the row of the scale is its index.
+        self.scale_selected = index;
         true
     }
 
@@ -647,15 +637,16 @@ impl ReferencePanel {
 
     /// The chord a row names, as a score writes it: `C-7`, `Ab^9`.
     pub fn chord_of(&self, row: ChordRow) -> Option<String> {
-        let qualities = self.chord_qualities();
-        match row {
-            ChordRow::Quality(index) => qualities
-                .get(index)
-                .map(|quality| format!("{}{}", CHORD_ROOTS[0], quality.symbol)),
-            ChordRow::Chord(index, root) => qualities
-                .get(index)
-                .map(|quality| format!("{}{}", CHORD_ROOTS[root], quality.symbol)),
-        }
+        let (index, root) = match row {
+            ChordRow::Quality(index) => (index, 0),
+            ChordRow::Chord(index, root) => (index, root),
+        };
+        let symbol = match self.chord_qualities().get(index)?.symbol {
+            // Mini-notation has no `+`. `aug` is the same chord.
+            "+" => "aug",
+            symbol => symbol,
+        };
+        Some(format!("{}{symbol}", CHORD_ROOTS[root]))
     }
 
     /// The chord under the cursor, if the chords tab is the one showing.
@@ -684,24 +675,13 @@ impl ReferencePanel {
         let Some(quality) = self.chord_qualities().get(index).copied() else {
             return false;
         };
-        let standing_on = self.selected_chord();
         if self.open_quality.as_deref() == Some(quality.symbol) {
             self.open_quality = None;
         } else {
             self.open_quality = Some(quality.symbol.to_owned());
         }
-        // Stay on the row that was pressed, whatever opened or closed.
-        if let Some(chord) = standing_on
-            && let Some(row) = self
-                .chord_rows()
-                .iter()
-                .position(|row| self.chord_of(*row).as_deref() == Some(chord.as_str()))
-        {
-            self.chord_selected = row;
-        }
-        self.chord_selected = self
-            .chord_selected
-            .min(self.chord_rows().len().saturating_sub(1));
+        // No other quality is open, so the row of the quality is its index.
+        self.chord_selected = index;
         true
     }
 }

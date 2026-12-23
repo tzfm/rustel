@@ -65,15 +65,10 @@ fn build<'js>(
             Value::Object(controls) => controls.clone(),
             _ => rustel_core::OrderedMap::new(),
         };
-        let mut inputs = match controls.get("workletInputs").cloned() {
-            Some(Value::List(inputs)) => inputs.to_vec(),
-            _ => Vec::new(),
-        };
-        if let Value::List(values) = rustel_core::materialize_js_value(input) {
-            inputs.extend_from_slice(&values);
-        }
+        // A graph counts its inputs from `pat[0]`, so they replace those of
+        // the graph before it.
         controls.insert("workletSrc".into(), Value::Str(source.as_str().into()));
-        controls.insert("workletInputs".into(), Value::list(inputs));
+        controls.insert("workletInputs".into(), input.clone());
         Value::Object(controls)
     });
     // Keep graph compilation on the bounded score thread, after later controls.

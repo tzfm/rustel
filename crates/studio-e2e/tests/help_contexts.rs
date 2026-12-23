@@ -275,7 +275,7 @@ fn help_names_an_armed_slider() {
     assert_help_page(
         &mut studio,
         "live slider",
-        "An armed slider owns the arrows, and in Vim's Normal every plain key, until Esc.",
+        "An armed slider owns the arrows, and in Vim's Normal the letters, until Esc.",
     );
 }
 

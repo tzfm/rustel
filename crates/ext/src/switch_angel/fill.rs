@@ -21,7 +21,8 @@ pub(super) const REFERENCE: ReferenceEntry = ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "switch angel",
-};
+}
+.linked();
 
 /// The most answered queries one `fill` keeps.
 ///

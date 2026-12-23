@@ -23,9 +23,9 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::Language;
 use crate::product;
 use crate::ui_events::source_revision;
+use crate::{Language, RuntimeError};
 
 /// How much of a set to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,16 +78,24 @@ pub const STOP_SOURCE: &str = "silence";
 // untrusted, newline-free tape to grow a line buffer without bound.
 const MAX_SESSION_LINE_BYTES: usize = 32 * 1024 * 1024;
 
+/// A failure to read the tape at `path`, with the path in it.
+fn cannot_read(path: &Path, error: std::io::Error) -> RuntimeError {
+    RuntimeError::Io(std::io::Error::new(
+        error.kind(),
+        format!("cannot read {}: {error}", path.display()),
+    ))
+}
+
 fn read_session_line(
     reader: &mut impl BufRead,
     path: &Path,
     line_number: usize,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, RuntimeError> {
     let mut bytes = Vec::new();
     reader
         .take((MAX_SESSION_LINE_BYTES + 2) as u64)
         .read_until(b'\n', &mut bytes)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        .map_err(|error| cannot_read(path, error))?;
     if bytes.is_empty() {
         return Ok(None);
     }
@@ -98,15 +106,15 @@ fn read_session_line(
         }
     }
     if bytes.len() > MAX_SESSION_LINE_BYTES {
-        return Err(format!(
+        return Err(RuntimeError::ResourceLimit(format!(
             "{} line {line_number} exceeds the {} byte session line limit",
             path.display(),
             MAX_SESSION_LINE_BYTES
-        ));
+        )));
     }
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))
+        .map_err(|error| cannot_read(path, std::io::Error::new(ErrorKind::InvalidData, error)))
 }
 
 /// Appends a set to disk as it is performed.
@@ -443,24 +451,28 @@ impl TapeControl {
 }
 
 impl SessionScript {
-    pub fn load(path: &Path) -> Result<Self, String> {
+    pub fn load(path: &Path) -> Result<Self, RuntimeError> {
         Self::load_with_empty(path, false)
     }
 
     /// The Studio can open an empty tape to add its first block. Playback
     /// callers retain `load`, which still requires something to replay.
     pub fn load_for_editing(path: &Path) -> Result<Self, String> {
-        Self::load_with_empty(path, true)
+        Self::load_with_empty(path, true).map_err(|error| match error {
+            // The words name the file, so the kind adds nothing for a reader.
+            RuntimeError::Io(error) => error.to_string(),
+            error => error.to_string(),
+        })
     }
 
-    fn load_with_empty(path: &Path, allow_empty: bool) -> Result<Self, String> {
-        let file =
-            File::open(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    fn load_with_empty(path: &Path, allow_empty: bool) -> Result<Self, RuntimeError> {
+        let no_tape = |why: String| RuntimeError::Message(format!("{} {why}", path.display()));
+        let file = File::open(path).map_err(|error| cannot_read(path, error))?;
         let mut reader = BufReader::new(file);
-        let header = read_session_line(&mut reader, path, 1)?
-            .ok_or_else(|| format!("{} is empty", path.display()))?;
+        let header =
+            read_session_line(&mut reader, path, 1)?.ok_or_else(|| no_tape("is empty".into()))?;
         let header: serde_json::Value = serde_json::from_str(&header)
-            .map_err(|error| format!("{} has no session header: {error}", path.display()))?;
+            .map_err(|error| no_tape(format!("has no session header: {error}")))?;
         // A version number is the whole check: a file that opens with a JSON
         // object carrying one is a session, and anything else says so plainly
         // rather than failing later on a missing field. Earlier headers are
@@ -471,11 +483,7 @@ impl SessionScript {
             || header.get("strudel_session").is_some()
             || matches!(legacy_format, Some("strudel-session" | "rustel-session"));
         if !recognised {
-            return Err(format!(
-                "{} is not a {} session file",
-                path.display(),
-                product::NAME
-            ));
+            return Err(no_tape(format!("is not a {} session file", product::NAME)));
         }
 
         let mut saves = Vec::new();
@@ -502,11 +510,9 @@ impl SessionScript {
                         // the tape and shares its body; a dangling one is a
                         // corrupt line.
                         let Some(earlier) = saves.get(reference as usize) else {
-                            return Err(format!(
-                                "{} line {}: ref {reference} points past the saves before it",
-                                path.display(),
-                                line_number
-                            ));
+                            return Err(no_tape(format!(
+                                "line {line_number}: ref {reference} points past the saves before it"
+                            )));
                         };
                         let earlier: &SessionSave = earlier;
                         Arc::clone(&earlier.source)
@@ -514,15 +520,10 @@ impl SessionScript {
                         let Some(source) = record.get("source").and_then(|s| s.as_str()) else {
                             continue;
                         };
-                        let decoded = decode_base64(source).map_err(|error| {
-                            format!("{} line {}: {error}", path.display(), line_number)
-                        })?;
+                        let decoded = decode_base64(source)
+                            .map_err(|error| no_tape(format!("line {line_number}: {error}")))?;
                         let decoded = String::from_utf8(decoded).map_err(|_| {
-                            format!(
-                                "{} line {}: source is not UTF-8",
-                                path.display(),
-                                line_number
-                            )
+                            no_tape(format!("line {line_number}: source is not UTF-8"))
                         })?;
                         Arc::from(decoded)
                     };
@@ -563,7 +564,7 @@ impl SessionScript {
             }
         }
         if saves.is_empty() && !allow_empty {
-            return Err(format!("{} holds no saves to replay", path.display()));
+            return Err(no_tape("holds no saves to replay".into()));
         }
         Ok(Self {
             keeps: header
@@ -581,9 +582,9 @@ impl SessionScript {
                 .or_else(|| header.get("cps"))
                 .and_then(|c| c.as_f64()),
             language: match header.get("language").and_then(|name| name.as_str()) {
-                Some(name) => name
-                    .parse()
-                    .map_err(|error| format!("{}: {error}", path.display()))?,
+                Some(name) => name.parse().map_err(|error| {
+                    RuntimeError::Message(format!("{}: {error}", path.display()))
+                })?,
                 None => Language::Strudel,
             },
             saves,
@@ -1062,7 +1063,7 @@ mod tests {
             file.write_all(b"x").unwrap();
             drop(file);
 
-            let error = SessionScript::load(&path).unwrap_err();
+            let error = SessionScript::load(&path).unwrap_err().to_string();
             assert!(error.contains("line 3"), "{error}");
             assert!(
                 error.contains("33554432 byte session line limit"),
@@ -1486,7 +1487,9 @@ mod tests {
 
         let foreign = dir.join("foreign.session");
         std::fs::write(&foreign, "{}\n").expect("foreign tape");
-        let error = SessionScript::load(&foreign).expect_err("foreign header must be refused");
+        let error = SessionScript::load(&foreign)
+            .expect_err("foreign header must be refused")
+            .to_string();
         let suffix = format!(" is not a {} session file", product::NAME);
         assert!(error.ends_with(&suffix), "{error}");
         let _ = std::fs::remove_dir_all(&dir);

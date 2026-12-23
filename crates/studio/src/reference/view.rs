@@ -321,7 +321,8 @@ impl ReferenceView<'_> {
                 (true, None, true) => ("", theme.muted),
             };
             if !caption.is_empty() && preview.height >= 3 && preview.width > 8 {
-                for (line, text) in wrap(caption, usize::from(preview.width.saturating_sub(2)))
+                let width = usize::from(preview.width.saturating_sub(2));
+                for (line, text) in super::super::view::wrap_text(caption, width)
                     .into_iter()
                     .take(usize::from(preview.height).saturating_sub(1))
                     .enumerate()
@@ -330,7 +331,7 @@ impl ReferenceView<'_> {
                         preview.x + 1,
                         preview.y + 1 + line as u16,
                         text,
-                        usize::from(preview.width.saturating_sub(2)),
+                        width,
                         Style::default().fg(colour),
                     );
                 }

@@ -495,6 +495,56 @@ fn is_truthy<'js>(ctx: &Ctx<'js>, value: &rquickjs::Value<'js>) -> rquickjs::Res
     Ok(rquickjs::Coerced::<bool>::from_js(ctx, value.clone())?.0)
 }
 
+/// An operator without its bars, and the alignment that they name. A bar
+/// marks the side the structure comes from: `|+` the left, `+|` the right,
+/// `|+|` both, and `||+` the left with the right squeezed in.
+fn split_bars(sym: &str) -> (&str, Option<&'static str>) {
+    if let Some(core) = sym.strip_prefix("||") {
+        (core, Some("squeeze"))
+    } else if let Some(core) = sym
+        .strip_prefix('|')
+        .and_then(|rest| rest.strip_suffix('|'))
+    {
+        (core, Some("mix"))
+    } else if let Some(core) = sym.strip_prefix('|') {
+        (core, Some("in"))
+    } else if let Some(core) = sym.strip_suffix('|') {
+        (core, Some("out"))
+    } else {
+        (sym, None)
+    }
+}
+
+/// Whether an operator with this core takes its values from the right: `#`
+/// is a spelling of `|>`.
+fn takes_right(core: &str) -> bool {
+    matches!(core, "#" | ">")
+}
+
+/// `left` with `right` applied by a composition method such as `set`, in the
+/// structure that `align` names.
+fn compose_with<'js>(
+    ctx: &Ctx<'js>,
+    method: &str,
+    align: Option<&str>,
+    left: rquickjs::Value<'js>,
+    right: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let lhs = reify_value(ctx, left)?;
+    let rhs = reify_value(ctx, right)?;
+    let target: rquickjs::Object = lhs.get(method)?;
+    if let Some(align_name) = align {
+        let aligned: Function = target.get(align_name)?;
+        aligned.call((This(target), rhs))
+    } else {
+        let func: Function = target
+            .into_value()
+            .into_function()
+            .ok_or_else(|| throw_type_error(ctx, &format!("tidal: {method} is not callable")))?;
+        func.call((This(lhs), rhs))
+    }
+}
+
 fn eval_op<'js>(
     ctx: &Ctx<'js>,
     sym: &str,
@@ -602,22 +652,7 @@ fn eval_op<'js>(
         _ => {}
     }
 
-    // A bar marks the side the structure comes from: `|+` the left, `+|`
-    // the right, `|+|` both, and `||+` the left with the right squeezed in.
-    let (core, align) = if let Some(core) = sym.strip_prefix("||") {
-        (core, Some("squeeze"))
-    } else if let Some(core) = sym
-        .strip_prefix('|')
-        .and_then(|rest| rest.strip_suffix('|'))
-    {
-        (core, Some("mix"))
-    } else if let Some(core) = sym.strip_prefix('|') {
-        (core, Some("in"))
-    } else if let Some(core) = sym.strip_suffix('|') {
-        (core, Some("out"))
-    } else {
-        (sym, None)
-    };
+    let (core, align) = split_bars(sym);
     // Haskell's `%` makes a ratio, so `1%8` is an eighth. With a bar it is
     // Tidal's modulo.
     let core = if align.is_none() && core == "%" {
@@ -643,25 +678,14 @@ fn eval_op<'js>(
         }
     }
 
-    if matches!(core, "#" | ">")
+    if takes_right(core)
         && let Some((themes, _)) = tidal_theme(&right)
     {
         return apply_tidal_theme(ctx, left, themes);
     }
 
     if let Some(method) = base_op_method(core) {
-        let lhs = reify_value(ctx, left)?;
-        let rhs = reify_value(ctx, right)?;
-        let target: rquickjs::Object = lhs.get(method)?;
-        return if let Some(align_name) = align {
-            let aligned: Function = target.get(align_name)?;
-            aligned.call((This(target), rhs))
-        } else {
-            let func: Function = target.into_value().into_function().ok_or_else(|| {
-                throw_type_error(ctx, &format!("tidal: {method} is not callable"))
-            })?;
-            func.call((This(lhs), rhs))
-        };
+        return compose_with(ctx, method, align, left, right);
     }
 
     Err(rquickjs::Exception::throw_message(
@@ -952,8 +976,8 @@ fn eval_expr<'js>(
         }
         TidalExpr::Var(name) => eval_get(ctx, name, env),
         TidalExpr::Apply(func, arg) => {
-            if let Some(plugin) = eval_plugin(ctx, expr, env, base_offset, next, None)? {
-                return Ok(plugin);
+            if let Some(call) = plugin_call(expr, env)? {
+                return eval_plugin(ctx, call, expr, env, base_offset, next, None);
             }
             // `p` takes a lane name as raw text so spaces or punctuation are not
             // parsed as mini-notation.
@@ -991,11 +1015,20 @@ fn eval_expr<'js>(
         TidalExpr::Infix { op, left, right } => {
             let l = eval_expr(ctx, left, env, base_offset, next)?;
             // `# vst "comp"` adds the effect to the chain of the pattern, as
-            // `.vst("comp")` does, where `#` would replace the chain.
-            if op == "#"
-                && let Some(plugin) = eval_plugin(ctx, right, env, base_offset, next, Some(&l))?
+            // `.vst("comp")` does, where a union would replace the chain.
+            let (core, align) = split_bars(op);
+            if takes_right(core)
+                && let Some(call) = plugin_call(right, env)?
             {
-                return Ok(plugin);
+                // The call has one event for each cycle, which is the
+                // structure that `>|` and `|>|` take from the right.
+                let onto = if matches!(align, Some("out" | "mix")) {
+                    let cycle = rquickjs::Value::new_bool(ctx.clone(), true);
+                    compose_with(ctx, "keepif", align, l, cycle)?
+                } else {
+                    l
+                };
+                return eval_plugin(ctx, call, right, env, base_offset, next, Some(&onto));
             }
             let r = eval_expr(ctx, right, env, base_offset, next)?;
             eval_op(ctx, op, l, r)
@@ -1026,7 +1059,7 @@ fn eval_expr<'js>(
             // on the chain of the pattern it is given. No Tidal name has a
             // `#`, so the parameter shadows nothing. The section is built
             // once, so its copy of the call costs nothing per note.
-            if op == "#" && plugin_call(right, env)?.is_some() {
+            if takes_right(split_bars(op).0) && plugin_call(right, env)?.is_some() {
                 let onto = "#onto".to_owned();
                 let body = TidalExpr::Infix {
                     op: op.clone(),
@@ -1120,18 +1153,17 @@ fn plugin_call<'js>(
 /// `vst "ott" "depth" 0.6` is one call, as Tidal has no object to hold
 /// the parameters: the name, then a key and a value for each one. The
 /// name, the keys and a preset are text, not mini-notation, so "serum 2"
-/// stays one name. The plugin goes on `onto`, or starts a line.
+/// stays one name. The plugin goes on `onto`, or starts a line. `call` is
+/// what [`plugin_call`] finds in `expr`.
 fn eval_plugin<'js>(
     ctx: &Ctx<'js>,
+    (call, count): (&'static str, usize),
     expr: &TidalExpr,
     env: &rquickjs::Object<'js>,
     base_offset: Option<usize>,
     depth: usize,
     onto: Option<&rquickjs::Value<'js>>,
-) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
-    let Some((call, count)) = plugin_call(expr, env)? else {
-        return Ok(None);
-    };
+) -> rquickjs::Result<rquickjs::Value<'js>> {
     let mut args = Vec::with_capacity(count);
     let mut spine = expr;
     while let TidalExpr::Apply(func, arg) = spine {
@@ -1173,7 +1205,7 @@ fn eval_plugin<'js>(
         })
         .transpose()?;
     let plugin = plugin_from_words(ctx.clone(), call, "tidal", words, onto)?;
-    Ok(Some(plugin.into_value()))
+    Ok(plugin.into_value())
 }
 
 /// A string as one text, marked at its place in the score.

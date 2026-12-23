@@ -13,10 +13,11 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::Widget,
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::collab::{CollabDialect, CollabStatus};
 use super::theme::Theme;
+use super::view::{wrap_cells, wrap_text};
 
 /// Preferred width of the docked session column (rule and margins included).
 pub const COLLAB_PANEL_WIDTH: u16 = 38;
@@ -161,7 +162,7 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
     }
     let url_width = width.saturating_sub(1).max(1);
     let link_start_y = y;
-    let link_lines = wrap_url(data.link, url_width).len().max(1);
+    let link_lines = wrap_cells(data.link, url_width).len().max(1);
     y = y.saturating_add(link_lines as u16).min(bottom);
     let link = Rect::new(
         body.x,
@@ -246,7 +247,7 @@ pub fn link_at(area: Rect, data: &CollabPanelData<'_>, x: u16, y: u16) -> bool {
         return false;
     }
     let row = usize::from(y.saturating_sub(p.link.y));
-    let chunks = wrap_url(data.link, usize::from(p.link.width).max(1));
+    let chunks = wrap_cells(data.link, usize::from(p.link.width).max(1));
     let Some(chunk) = chunks.get(row) else {
         return false;
     };
@@ -359,7 +360,7 @@ impl Widget for CollabPanelView<'_> {
         } else {
             Style::default().fg(theme.accent)
         };
-        for chunk in wrap_url(self.data.link, url_width) {
+        for chunk in wrap_cells(self.data.link, url_width) {
             if y >= bottom {
                 break;
             }
@@ -604,88 +605,6 @@ fn draw_section_rule(buffer: &mut Buffer, x: u16, y: u16, width: u16, label: &st
     let tail = "─".repeat(w.saturating_sub(used));
     let full = format!("{header}{tail}");
     buffer.set_stringn(x, y, &full, w, Style::default().fg(theme.muted));
-}
-
-/// Hard-wrap a URL across lines of at most `width` display columns so no
-/// character of the room address is lost.
-fn wrap_url(url: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return Vec::new();
-    }
-    if url.is_empty() {
-        return vec![String::new()];
-    }
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut current_w = 0usize;
-    for ch in url.chars() {
-        let ch_w = ch.width().unwrap_or(0);
-        if current_w + ch_w > width && !current.is_empty() {
-            lines.push(std::mem::take(&mut current));
-            current_w = 0;
-        }
-        current.push(ch);
-        current_w += ch_w;
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
-}
-
-/// Word-wrap `text` into lines of at most `width` display columns, falling back
-/// to hard-wrapping words longer than `width`.
-fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut current_w = 0usize;
-    for word in text.split_whitespace() {
-        let word_w = word.width();
-        if current.is_empty() {
-            if word_w <= width {
-                current.push_str(word);
-                current_w = word_w;
-            } else {
-                let mut chunks = wrap_url(word, width).into_iter().peekable();
-                while let Some(chunk) = chunks.next() {
-                    if chunks.peek().is_some() {
-                        lines.push(chunk);
-                    } else {
-                        current_w = chunk.width();
-                        current = chunk;
-                    }
-                }
-            }
-        } else if current_w + 1 + word_w <= width {
-            current.push(' ');
-            current.push_str(word);
-            current_w += 1 + word_w;
-        } else {
-            lines.push(std::mem::take(&mut current));
-            current_w = 0;
-            if word_w <= width {
-                current.push_str(word);
-                current_w = word_w;
-            } else {
-                let mut chunks = wrap_url(word, width).into_iter().peekable();
-                while let Some(chunk) = chunks.next() {
-                    if chunks.peek().is_some() {
-                        lines.push(chunk);
-                    } else {
-                        current_w = chunk.width();
-                        current = chunk;
-                    }
-                }
-            }
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
 }
 
 /// The local wall-clock time as `HH:MM`, for the activity feed.

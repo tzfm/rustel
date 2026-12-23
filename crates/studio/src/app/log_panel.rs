@@ -292,18 +292,20 @@ impl App {
             self.dirty_frame = true;
             return true;
         }
-        if panel.sticky && matches!(code, KeyCode::Char('e' | 'E')) && !primary {
-            self.move_log_dock();
-            return true;
-        }
-        // Zen draws a sticky log as a sheet, which has no band to size.
-        if panel.sticky
-            && !self.ui_settings.zen
-            && matches!(code, KeyCode::Char('-' | '+' | '='))
-            && !primary
-        {
-            self.resize_log_dock(code != KeyCode::Char('-'));
-            return true;
+        // Zen draws a sticky log as a sheet, which has no band to move or to
+        // size.
+        if panel.sticky && !self.ui_settings.zen && !primary {
+            match code {
+                KeyCode::Char('e' | 'E') => {
+                    self.move_log_dock();
+                    return true;
+                }
+                KeyCode::Char('-' | '+' | '=') => {
+                    self.resize_log_dock(code != KeyCode::Char('-'));
+                    return true;
+                }
+                _ => {}
+            }
         }
         match code {
             KeyCode::Esc => {
@@ -473,6 +475,10 @@ mod tests {
             app.toggle_log_sticky();
             assert!(app.log_panel.is_some());
             assert_eq!(app.focus, Focus::Panel(PanelKind::Log));
+            // A sheet has no edge to move to, so `e` keeps the docked one.
+            let edge = app.prefs.log_edge;
+            press(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+            assert_eq!(app.prefs.log_edge, edge);
 
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
             assert!(

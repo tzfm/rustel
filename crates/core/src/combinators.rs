@@ -133,8 +133,16 @@ fn checked_cycle_map(
     }
 }
 
+/// How many repeats of an event a `ply` by `factor` makes, the cut one too.
+fn repeats(factor: Fraction) -> u64 {
+    factor.to_f64().max(0.0).ceil() as u64
+}
+
 /// Repeats each event `factor` times within its span; steps scale to match.
 pub fn ply<P: PatOps>(pat: &P, factor: Fraction) -> P {
+    if let Some(refused) = refuse_oversized_parts("ply", repeats(factor)) {
+        return refused;
+    }
     // Step metadata can overflow at construction; event-time scaling must
     // also be checked when the pattern is queried.
     let steps = match scaled_steps(pat, factor, "ply") {
@@ -155,7 +163,7 @@ pub fn ply<P: PatOps>(pat: &P, factor: Fraction) -> P {
 /// [`ply`] whose `i`th repeat of each event has `function` applied `i`
 /// times; steps scale by `factor`.
 pub fn ply_with<P: PatOps>(pat: &P, factor: Fraction, function: Option<&FunctionRef>) -> P {
-    let count = factor.to_f64().max(0.0).ceil() as u64;
+    let count = repeats(factor);
     if let Some(refused) = refuse_oversized_parts("plyWith", count) {
         return refused;
     }
@@ -169,6 +177,11 @@ pub fn ply_with<P: PatOps>(pat: &P, factor: Fraction, function: Option<&Function
         for index in 0..count {
             let mut part = P::pat_pure(value.clone());
             for _ in 0..index {
+                // The calls grow with the square of the count, so a stopped
+                // query must not wait for the rest of them.
+                if crate::query_stop_requested() {
+                    return P::pat_silence();
+                }
                 part = call(&part, function.as_ref());
             }
             parts.push(part);
@@ -181,7 +194,7 @@ pub fn ply_with<P: PatOps>(pat: &P, factor: Fraction, function: Option<&Function
 /// [`ply`] whose repeats after the first are `function` called with the
 /// event and the repeat's index; steps scale by `factor`.
 pub fn ply_for_each<P: PatOps>(pat: &P, factor: Fraction, function: Option<&FunctionRef>) -> P {
-    let count = factor.to_f64().max(0.0).ceil() as u64;
+    let count = repeats(factor);
     if let Some(refused) = refuse_oversized_parts("plyForEach", count) {
         return refused;
     }
@@ -624,8 +637,8 @@ pub fn range2<P: PatOps>(pat: &P, min: f64, max: f64) -> P {
 
 // -- combinators that take a pattern TRANSFORMER -----------------------------
 //
-// The transformer arrives inside a [`Value`]; a missing or non-function
-// argument is the identity.
+// A missing transformer is the identity. The registration refuses a value
+// that is no function before a body runs.
 
 use crate::value::FunctionRef;
 
@@ -651,9 +664,8 @@ pub fn when<P: PatOps>(pat: &P, on: bool, f: Option<&FunctionRef>) -> P {
     if on { call(pat, f) } else { pat.clone() }
 }
 
-/// Applies `f` to the pattern. A value that is not a function is refused,
-/// named by the `operation` the score called: the pattern unchanged would
-/// hide the wrong argument.
+/// Applies `f` to the pattern. A missing function is refused, named by the
+/// `operation` the score called: the pattern unchanged would hide it.
 pub fn apply<P: PatOps>(pat: &P, f: Option<&FunctionRef>, operation: &str) -> P {
     match f {
         Some(f) => pat.apply_fn(f),
@@ -902,8 +914,9 @@ fn with_pan(value: &Value, delta: f64) -> Value {
 /// the numeric cast into an `i64::MAX` host loop.
 pub const MAX_ECHO_COPIES: u64 = 16_384;
 
-/// How many rotated copies `iter`/`chunk` may materialise. Same reasoning
-/// and value as [`MAX_ECHO_COPIES`]. strudel.cc refuses this ground too
+/// How many parts one combinator may make: the rotated copies of `iter` and
+/// `chunk`, the repeats of `ply`, the layers of a stack. Same reasoning and
+/// value as [`MAX_ECHO_COPIES`]. strudel.cc refuses this ground too
 /// (`RangeError: Invalid array length`), so refusing is compatible behaviour,
 /// not a native-only restriction.
 pub const MAX_ITER_PARTS: u64 = 16_384;
@@ -913,10 +926,10 @@ fn count_below_one<P: PatOps>(operation: &str) -> P {
     P::pat_query_error(format!("{operation} needs a count of 1 or more").into())
 }
 
-/// Guard for combinators that materialise one pattern per part from a
-/// caller-supplied count. Returns the refusal when `parts` is above
-/// [`MAX_ITER_PARTS`], and `None` otherwise.
-fn refuse_oversized_parts<P: PatOps>(operation: &'static str, parts: u64) -> Option<P> {
+/// Guard for combinators that materialise one pattern per part, or repeat
+/// each event once per part, from a caller-supplied count. Returns the refusal
+/// when `parts` is above [`MAX_ITER_PARTS`], and `None` otherwise.
+pub(crate) fn refuse_oversized_parts<P: PatOps>(operation: &'static str, parts: u64) -> Option<P> {
     (parts > MAX_ITER_PARTS).then(|| {
         P::pat_query_limit(crate::QueryLimit::IterParts {
             operation,
@@ -2298,25 +2311,43 @@ pub fn superdirt<P: PatOps>(pat: &P, port: f64, bus_port: Option<f64>) -> P {
 
 /// `.sdbus(busid, control_name, busval)` - bind a SuperDirt control to a
 /// SuperCollider control bus so it can change while a note is sounding.
+///
+/// SuperCollider numbers its control buses from 0. A bus, a name or a value
+/// that no message can carry is refused here, because the note would sound
+/// without the control and nothing would say why.
 pub fn sdbus<P: PatOps>(pat: &P, bus_id: &Value, control_name: &Value, bus_val: &Value) -> P {
-    let raw_name = match control_name {
-        Value::Str(s) => s.as_ref().trim(),
-        _ => return pat.clone(),
+    let refused = |needs: &str, got: &Value| {
+        let got = match got {
+            Value::Str(text) => format!("\"{}\"", text.as_ref()),
+            got => got.show(),
+        };
+        P::pat_query_error(format!("sdbus needs {needs}, not {got}").into())
     };
-    if raw_name.is_empty() {
-        return pat.clone();
+    let number = |value: &Value| match value {
+        Value::F64(number) => Some(*number),
+        Value::Str(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    let buses = 0.0..=f64::from(i32::MAX);
+    let Some(bus) = number(bus_id).filter(|bus| bus.fract() == 0.0 && buses.contains(bus)) else {
+        return refused("a whole bus number from 0", bus_id);
+    };
+    let Some(raw_name) = control_name
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return refused("a control name in quotes", control_name);
+    };
+    let sendable = |value: f64| (value as f32).is_finite();
+    if !matches!(bus_val, Value::Bool(_)) && !number(bus_val).is_some_and(sendable) {
+        return refused("a number for the bus value", bus_val);
     }
     let canonical = crate::controls::default_control_registry()
         .get(raw_name)
         .and_then(|spec| spec.names.first().map(std::sync::Arc::as_ref))
         .unwrap_or(raw_name);
-    let bus_suffix = match bus_id {
-        Value::F64(n) if n.is_finite() && n.fract() == 0.0 => format!("{}", *n as i64),
-        Value::F64(n) => format!("{n}"),
-        Value::Str(s) => s.to_string(),
-        other => other.show(),
-    };
-    let bus_ref = Value::Str(format!("c{bus_suffix}").into());
+    let bus_ref = Value::Str(format!("c{}", bus as i32).into());
     let control_key = canonical.to_owned();
     let bus_key = format!("^{canonical}");
     let bus_pair = Value::list(vec![bus_id.clone(), bus_val.clone()]);
@@ -3068,9 +3099,12 @@ mod degrade_tests {
 
 #[cfg(test)]
 mod iter_chunk_limit_tests {
-    use super::{MAX_ITER_PARTS, apply_n, chunk, first_of, iter, last_of};
-    use crate::{QueryLimit, Value, pure};
+    use super::{MAX_ITER_PARTS, apply_n, chunk, first_of, iter, last_of, ply, ply_with};
+    use crate::value::FunctionRef;
+    use crate::{QueryLimit, Value, pure, stack, with_cancellation};
     use rustel_fraction::Fraction;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// The CLI covers the refusal; this covers the BOUNDARY, which the CLI
     /// cannot: one cycle of `chunk` at the limit is ~4.9 MB of haps, enough to
@@ -3092,6 +3126,8 @@ mod iter_chunk_limit_tests {
                 (first_of(&pat, n, None), "firstOf"),
                 (last_of(&pat, n, None), "lastOf"),
                 (apply_n(&pat, n, None), "applyN"),
+                (ply(&pat, Fraction::int(i128::from(n))), "ply"),
+                (stack(vec![pat.clone(); parts as usize]), "stack"),
             ] {
                 let got = built
                     .try_query_arc_sorted(Fraction::ZERO, Fraction::ONE)
@@ -3103,6 +3139,31 @@ mod iter_chunk_limit_tests {
                 );
             }
         }
+    }
+
+    /// The last repeat of a count at the limit has as many calls as the count,
+    /// so all of them take far longer than a query may.
+    #[test]
+    fn a_stopped_query_ends_the_calls_of_ply_with() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let function = FunctionRef::registered(
+            "stop",
+            Arc::new({
+                let (stop, calls) = (stop.clone(), calls.clone());
+                move |pattern| {
+                    stop.store(true, Ordering::Relaxed);
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    pattern
+                }
+            }),
+            true,
+        );
+        let plied = ply_with(&pure(Value::F64(1.0)), Fraction::int(100), Some(&function));
+        with_cancellation(&stop, || {
+            let _ = plied.try_query_arc_sorted(Fraction::ZERO, Fraction::ONE);
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }
 
@@ -3196,7 +3257,6 @@ mod step_scaling_overflow_tests {
             (expand(&pat, factor), "expand"),
             (extend(&pat, factor), "extend"),
             (replicate(&pat, factor), "replicate"),
-            (ply(&pat, factor), "ply"),
         ] {
             assert_eq!(
                 refusal(&built),
@@ -3352,10 +3412,12 @@ mod step_scaling_overflow_tests {
 
     #[test]
     fn ply_refuses_late_cycles_instead_of_panicking_in_fast() {
-        // The step product fits for a one-step receiver; each event's
-        // `fast(1e38)` overflows once cycle 2 is queried.
-        let plied = ply(&one_step(), overflowing_factor());
-        assert_eq!(plied.steps(), Some(overflowing_factor()));
+        // A legal count, a little below 128, whose product with a one-step
+        // receiver fits. Each event's `fast` overflows once cycle 2 is
+        // queried.
+        let factor = Fraction::new(i128::MAX, (1 << 120) + 1);
+        let plied = ply(&one_step(), factor);
+        assert_eq!(plied.steps(), Some(factor));
         assert_eq!(refusal_in_cycle(&plied, 2), native_fraction("ply"));
     }
 

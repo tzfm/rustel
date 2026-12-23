@@ -462,6 +462,96 @@ fn the_sheet_is_no_taller_than_what_it_has_to_say() {
     assert_eq!(capped.y, 12, "top 30% stays clear for the score");
 }
 
+/// A value wider than its column shows whole at the usual widths, a path
+/// keeps its end, and only the explanation of the same row moves over.
+#[test]
+fn a_value_wider_than_its_column_is_not_cut() {
+    let device = device_with_buffer(128);
+    let (settings, features) = (UiSettings::default(), TerminalFeatures::default());
+    let theme = Theme::default();
+    for width in [80, 150] {
+        let area = Rect::new(0, 0, width, 60);
+        let mut buffer = Buffer::empty(area);
+        SettingsSheetView {
+            device: Some(&device),
+            sets_folder: "~/Music/a folder with a long name/and one more inside it/my sets".into(),
+            ..SettingsSheetView::test_default(
+                SettingsSheet::default(),
+                &settings,
+                &features,
+                &theme,
+            )
+        }
+        .render(area, &mut buffer);
+        let lines = buffer_lines(&buffer, area);
+        let line = |label: &str| {
+            let found = lines.iter().find(|line| line.contains(label));
+            found.unwrap_or_else(|| panic!("no {label} at {width}: {}", lines.join("\n")))
+        };
+        let latency = line("audio out latency");
+        assert!(
+            latency.contains("automatic · 128 frames · 2.7 ms  raise it"),
+            "{width}: {latency}"
+        );
+        let folder = line("sets folder");
+        assert!(folder.contains("inside it/my sets"), "{width}: {folder}");
+        let column = |label: &str, explain: &str| {
+            let line = line(label);
+            let at = line
+                .find(explain)
+                .unwrap_or_else(|| panic!("{width}: {line}"));
+            line[..at].chars().count()
+        };
+        assert_eq!(
+            column("load mode", "wait: plays"),
+            column("max polyphony", "default;"),
+            "{width}: the rows around a long value keep their columns"
+        );
+    }
+}
+
+/// On 80 columns the row of a samples control has no room for its
+/// explanation, so the sheet says it whole under the list.
+#[test]
+fn the_samples_page_explains_the_selected_control_in_full() {
+    for (selected, row) in SOURCES_CONTROLS.iter().enumerate() {
+        let text = sheet_text(
+            SettingsSheet {
+                page: SettingsPage::Sources,
+                selected,
+                ..SettingsSheet::default()
+            },
+            &UiSettings::default(),
+            &TerminalFeatures::default(),
+            Rect::new(0, 0, 80, 24),
+        );
+        assert!(text.contains(row.explain()), "{}: {text}", row.label());
+    }
+}
+
+/// An open 48 kHz stream whose host grants `frames` for each callback.
+fn device_with_buffer(frames: u32) -> StudioDeviceInfo {
+    StudioDeviceInfo {
+        stream_id: 7,
+        registry: std::sync::Arc::new(rustel_runtime::capability_registry_for_dispatch(
+            rustel_audio::DspDispatch::portable(),
+        )),
+        audio: rustel_runtime::AudioStreamFacts::new(
+            rustel_runtime::AudioOutputFacts::new(
+                rustel_runtime::AudioHost::cpal("alsa"),
+                "test output",
+                48_000,
+                2,
+                Some(rustel_runtime::AudioSampleFormat::F32),
+                128,
+                Some(frames),
+            ),
+            None,
+        ),
+        allocator_tripwire_armed: true,
+    }
+}
+
 fn buffer_lines(buffer: &Buffer, area: Rect) -> Vec<String> {
     (0..area.height)
         .map(|y| {
@@ -2632,25 +2722,7 @@ fn about_renders_cached_capability_audio_and_safety_facts() {
     let settings = UiSettings::default();
     let features = TerminalFeatures::default();
     let theme = Theme::default();
-    let device = StudioDeviceInfo {
-        stream_id: 7,
-        registry: std::sync::Arc::new(rustel_runtime::capability_registry_for_dispatch(
-            rustel_audio::DspDispatch::portable(),
-        )),
-        audio: rustel_runtime::AudioStreamFacts::new(
-            rustel_runtime::AudioOutputFacts::new(
-                rustel_runtime::AudioHost::cpal("alsa"),
-                "test output",
-                48_000,
-                2,
-                Some(rustel_runtime::AudioSampleFormat::F32),
-                128,
-                Some(256),
-            ),
-            None,
-        ),
-        allocator_tripwire_armed: true,
-    };
+    let device = device_with_buffer(256);
     let mut pressure = EnginePressureSnapshot::default();
     pressure.device.callback_allocations = 3;
     let mut view = SettingsSheetView {

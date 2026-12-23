@@ -3272,6 +3272,37 @@ fn export_preserves_structured_failure_exit_classes() {
     assert_eq!(limit.status.code(), Some(3));
     assert_error_kind(&limit.stderr, "resource-limit");
 
+    // The length fits no WAV file.
+    let long = run(&[
+        "export",
+        score_text,
+        "--json",
+        "-o",
+        unused_output_text,
+        "--duration",
+        "2",
+        "--sample-rate",
+        "4000000000",
+    ]);
+    assert_eq!(long.status.code(), Some(1));
+    assert_error_kind(&long.stderr, "invalid-argument");
+
+    // More KabelSalat notes sound at one time than the store has graphs for.
+    let graphs = "stack(...Array.from({ length: 140 }, \
+                  () => note(60).K(sine(sFreq).out()).sustain(2)))";
+    std::fs::write(&score, graphs).expect("write a score of many graphs");
+    let graphs = run(&[
+        "export",
+        score_text,
+        "--json",
+        "-o",
+        unused_output_text,
+        "--cycles",
+        "1",
+    ]);
+    assert_eq!(graphs.status.code(), Some(3));
+    assert_error_kind(&graphs.stderr, "resource-limit");
+
     let _ = std::fs::remove_file(score);
     let _ = std::fs::remove_file(unused_output);
 }
@@ -4011,6 +4042,13 @@ fn every_command_reports_failures_in_the_same_structured_shape() {
     // only the command's own JSON, so each stream parses independently.
     let render_output = scratch("structured-error.json");
     let render_output = render_output.to_str().expect("UTF-8 output");
+    let tape = installed_tape("structured-error.rustel-session", &[(0.0, "silence")]);
+    let tape = tape.to_str().expect("UTF-8 tape");
+    let no_folder = scratch("missing-parent").join("replay.strudel");
+    let no_folder = no_folder.to_str().expect("UTF-8 output");
+    let no_tape = scratch("structured-error.txt");
+    std::fs::write(&no_tape, "{}\n").expect("write a file that is no tape");
+    let no_tape = no_tape.to_str().expect("UTF-8 file");
     for (args, kind, code) in [
         (vec!["query", "--json", "-e", "s(\"bd\""], "evaluation", 1),
         (
@@ -4045,6 +4083,15 @@ fn every_command_reports_failures_in_the_same_structured_shape() {
             3,
         ),
         (vec!["query", "--json", "/nonexistent-source.js"], "io", 4),
+        (vec!["replay", "--json", "/nonexistent.session"], "io", 4),
+        (
+            vec![
+                "replay", "--json", tape, "--output", "silent", "--out", no_folder,
+            ],
+            "io",
+            4,
+        ),
+        (vec!["replay", "--json", no_tape], "invalid-argument", 1),
     ] {
         let (json, actual) = error_envelope(&args);
         assert_eq!(
@@ -4063,7 +4110,9 @@ fn every_command_reports_failures_in_the_same_structured_shape() {
             "{args:?} exited {actual:?}, not the {code} its kind maps to"
         );
     }
-    let _ = std::fs::remove_file(render_output);
+    for path in [render_output, tape, no_tape] {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 // -- signalled cancellation -------------------------------------------------

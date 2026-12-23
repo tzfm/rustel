@@ -40,7 +40,8 @@ const ADSR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const AD: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ad",
@@ -57,7 +58,8 @@ const AD: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const DS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ds",
@@ -74,7 +76,8 @@ const DS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const AR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ar",
@@ -91,7 +94,8 @@ const AR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // -- envelope shorthands ------------------------------------------------

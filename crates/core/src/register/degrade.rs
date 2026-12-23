@@ -30,7 +30,8 @@ const DEGRADE_BY_WITH: crate::reference::ReferenceEntry = crate::reference::Refe
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const DEGRADE_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "degradeBy",
@@ -51,7 +52,8 @@ const DEGRADE_BY: crate::reference::ReferenceEntry = crate::reference::Reference
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const DEGRADE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "degrade",
@@ -64,7 +66,8 @@ const DEGRADE: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const UNDEGRADE_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "undegradeBy",
@@ -84,7 +87,8 @@ const UNDEGRADE_BY: crate::reference::ReferenceEntry = crate::reference::Referen
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const UNDEGRADE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "undegrade",
@@ -100,7 +104,8 @@ const UNDEGRADE: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SOMETIMES_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "sometimesBy",
@@ -124,7 +129,8 @@ const SOMETIMES_BY: crate::reference::ReferenceEntry = crate::reference::Referen
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SOME_CYCLES_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "someCyclesBy",
@@ -148,7 +154,8 @@ const SOME_CYCLES_BY: crate::reference::ReferenceEntry = crate::reference::Refer
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SOME_CYCLES: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "someCycles",
@@ -165,7 +172,8 @@ const SOME_CYCLES: crate::reference::ReferenceEntry = crate::reference::Referenc
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SOMETIMES: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "sometimes",
@@ -182,7 +190,8 @@ const SOMETIMES: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const OFTEN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "often",
@@ -199,7 +208,8 @@ const OFTEN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const RARELY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "rarely",
@@ -216,7 +226,8 @@ const RARELY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ALMOST_NEVER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "almostNever",
@@ -233,7 +244,8 @@ const ALMOST_NEVER: crate::reference::ReferenceEntry = crate::reference::Referen
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ALMOST_ALWAYS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "almostAlways",
@@ -250,7 +262,8 @@ const ALMOST_ALWAYS: crate::reference::ReferenceEntry = crate::reference::Refere
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const NEVER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "never",
@@ -267,7 +280,8 @@ const NEVER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ALWAYS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "always",
@@ -284,7 +298,8 @@ const ALWAYS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // -- the degrade / sometimes family -------------------------------------

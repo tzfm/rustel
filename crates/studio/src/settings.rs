@@ -32,6 +32,7 @@ use super::prebake::{PrebakeRow, PrebakeScope};
 use super::reference::Category;
 use super::terminal::TerminalFeatures;
 use super::theme::Theme;
+use super::view::{ellipsize, ellipsize_front, wrap_text};
 
 #[cfg(feature = "vst")]
 pub(super) use model::plugins_found;
@@ -43,8 +44,9 @@ pub use model::{
     format_cache_bytes, source_cache_state,
 };
 use model::{
-    GroupRule, SLOT_HEIGHT, SourceLine, SourceSection, about_content_height, about_report,
-    collab_lines, keybinds_footer_hint, source_lines, terminal_checklist, wrap_words,
+    GroupRule, SLOT_HEIGHT, SourceLine, SourceSection, VALUE_COLUMN, about_content_height,
+    about_report, collab_lines, keybinds_footer_hint, label_column, source_lines,
+    terminal_checklist,
 };
 #[cfg(feature = "vst")]
 pub use model::{VstFilter, VstFilterState, VstFolder, VstPage, VstScanned};
@@ -697,7 +699,7 @@ impl Row {
                 "full: immediate, double on failure · on success: successes only · off: no flashes"
             }
             Self::MetricDetail => "header counters · advanced adds the machine's CPU",
-            Self::OutputLatency => "frames \u{b7} raise it if audio crackles; adds latency",
+            Self::OutputLatency => "raise it if audio crackles; adds latency",
             Self::MasterLimiter => "a brickwall on new sets \u{b7} the mixer changes this set",
             Self::MasterLimiterCharacter => "how a limiter added from here works",
             Self::MasterLimiterCeiling => "how far under full scale a new one holds",

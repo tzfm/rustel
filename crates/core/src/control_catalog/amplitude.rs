@@ -356,7 +356,7 @@ pub(super) const DURATION: ControlRow = ControlRow {
         description: "Defaults to the event’s natural span. One cycle lasts 1/cps seconds; clip multiplies this duration afterward. Synth envelopes and already-gated samples follow it. On a non-looping recorded sample or `gm_*` zone, duration alone does not switch from whole-file/slice playback to event gating: add clip(1), release, or a loop setting. sbd uses its own decay/stop rule, and a raw zzfx array sets the generator’s own durations.",
         params: &[
             ReferenceParam {
-                name: "seconds",
+                name: "cycles",
                 r#type: "number | Pattern",
                 description: ">= 0",
             },

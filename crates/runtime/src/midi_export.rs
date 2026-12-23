@@ -26,7 +26,7 @@ use rustel_smf::{
 };
 
 use crate::hap_json::{MidiExportReport, OnsetEventJson, ValueJson};
-use crate::midi_onset::{midi_onset_with_port, midi_route, pitch_value};
+use crate::midi_onset::{REFUSALS, midi_onset_with_port, midi_route, pitch_value, program_number};
 
 /// Most skipped names kept in the report.
 const MAX_SKIPPED_NAMES: usize = 8;
@@ -49,6 +49,8 @@ struct Intent {
     sound: Option<String>,
     orbit: u8,
     skipped_label: Option<String>,
+    /// Why some of its controls send no message.
+    refused: Vec<String>,
 }
 
 struct TrackState {
@@ -115,10 +117,7 @@ pub(crate) fn timeline(
             });
         }
 
-        if let (Some(ccn), Some(_)) = (intent.controls.ccn, intent.controls.ccv)
-            && rustel_midi::cc_number(ccn).is_none()
-        {
-            let warning = rustel_midi::cc_number_refused(ccn);
+        for warning in intent.refused {
             if warnings.len() < MAX_SKIPPED_NAMES && !warnings.contains(&warning) {
                 warnings.push(warning);
             }
@@ -233,6 +232,7 @@ fn intent(onset: &OnsetEventJson) -> Option<Intent> {
                 sound: None,
                 orbit: DEFAULT_ORBIT,
                 skipped_label,
+                refused: Vec::new(),
             })
         }
         ValueJson::String(text) => {
@@ -250,6 +250,7 @@ fn intent(onset: &OnsetEventJson) -> Option<Intent> {
                 sound: None,
                 orbit: DEFAULT_ORBIT,
                 skipped_label,
+                refused: Vec::new(),
             })
         }
         ValueJson::Raw(serde_json::Value::Object(map)) => {
@@ -301,6 +302,7 @@ fn intent(onset: &OnsetEventJson) -> Option<Intent> {
                 sound,
                 orbit: orbit(map),
                 skipped_label,
+                refused: REFUSALS.iter().filter_map(|refused| refused(map)).collect(),
             })
         }
         ValueJson::Raw(serde_json::Value::Array(items)) => {
@@ -321,6 +323,7 @@ fn intent(onset: &OnsetEventJson) -> Option<Intent> {
                 sound: None,
                 orbit: DEFAULT_ORBIT,
                 skipped_label: None,
+                refused: Vec::new(),
             })
         }
         _ => None,
@@ -348,13 +351,10 @@ fn channel_of(intent: &Intent) -> u8 {
 }
 
 fn desired_program(controls: &MidiControls, sound: Option<&str>) -> Option<u8> {
-    if let Some(program) = controls
+    controls
         .prog_num
-        .filter(|value| value.is_finite() && (0.0..=127.0).contains(value))
-    {
-        return Some(program.round() as u8);
-    }
-    sound.and_then(program_for_sound)
+        .and_then(program_number)
+        .or_else(|| sound.and_then(program_for_sound))
 }
 
 fn has_output(controls: &MidiControls) -> bool {
@@ -363,7 +363,7 @@ fn has_output(controls: &MidiControls) -> bool {
         || controls.midibend.is_some()
         || controls.miditouch.is_some()
         || controls.nrpn.is_some()
-        || controls.prog_num.is_some()
+        || controls.prog_num.and_then(program_number).is_some()
 }
 
 fn file_message(message: &MidiMessage) -> Option<MessageKind> {
@@ -425,7 +425,7 @@ fn track_name(port: Option<&str>, orbit: u8, channel: u8) -> String {
     name
 }
 
-fn truncate(text: &str, limit: usize) -> String {
+pub(crate) fn truncate(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();
     }
@@ -736,6 +736,21 @@ mod tests {
         assert_eq!(report.warnings, [rustel_midi::cc_number_refused(128.0)]);
         let (_, report) = timeline(&[onset(1, 0.0, 0.5, cc(127.0))], 1.0, 0.5, options()).unwrap();
         assert!(report.warnings.is_empty());
+    }
+
+    /// An NRPN with a value past its bytes sends nothing, and the export says
+    /// so: as a warning beside a note, and in the refusal of a file with no
+    /// other event.
+    #[test]
+    fn an_nrpn_that_goes_nowhere_is_said() {
+        let said = "nrpnn 1:128 is not two whole numbers from 0 to 127, so no NRPN is sent";
+        let nrpn = serde_json::json!({ "nrpnn": [1, 128], "nrpv": 64 });
+        let mut with_note = nrpn.clone();
+        with_note["note"] = 60.into();
+        let (_, report) = timeline(&[onset(1, 0.0, 0.5, with_note)], 1.0, 0.5, options()).unwrap();
+        assert_eq!((report.notes, report.warnings), (1, vec![said.to_owned()]));
+        let refused = timeline(&[onset(1, 0.0, 0.5, nrpn)], 1.0, 0.5, options()).unwrap_err();
+        assert!(refused.contains(said), "{refused}");
     }
 
     /// `nrpnn("1:8").nrpv("123")` selects, writes and deselects the

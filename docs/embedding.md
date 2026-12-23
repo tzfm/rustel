@@ -217,12 +217,13 @@ window toolkit. A host using Rustel's CPAL output must also install the
 `audio::tripwire::TripwireAlloc` at the binary root as documented by that
 module; the host-owned callback example does not open that adapter.
 
-## Leave out the scale table
+## Leave out the scale table and the reference text
 
 `rustel-core` embeds 3,304 named scales as 244 KB of gzipped JSON and decodes
-the table with `miniz_oxide` on first use. The `tuning-list` feature holds the table
-and the decoder. The feature is on by default. A host with a size limit turns
-the feature off:
+the table with `miniz_oxide` on first use. The `tuning-list` feature holds the
+table and the decoder. The `reference-text` feature holds the text that
+`rustel doc` and Studio show about each combinator. Both features are on by
+default. A host with a size limit turns them off:
 
 ```toml
 [dependencies]
@@ -230,13 +231,16 @@ rustel-core = { git = "https://github.com/tzfm/rustel", default-features = false
 ```
 
 The `rustel-mini`, `rustel-scheduler`, `rustel-voice` and `rustel-ext` crates
-depend on `rustel-core` with no default features, so they keep the feature
+depend on `rustel-core` with no default features, so they keep both features
 off. The `rustel-engine` crate keeps the default features of `rustel-core` and
-so keeps the table. Cargo features are additive: any other dependency on
-`rustel-core` with defaults enabled turns the feature back on. Run
-`cargo tree -e features -i rustel-core` to see the result.
+so keeps the table and the text. Cargo features are additive: any other
+dependency on `rustel-core` with defaults enabled turns both features back on.
+Run `cargo tree -e features -i rustel-core` to see the result.
 
-Without the feature, `Tune::scale_names()` is empty and `Tune::scale_count()`
+Without `reference-text`, the reference entry of a combinator holds its names
+and parameters only. No score plays differently.
+
+Without `tuning-list`, `Tune::scale_names()` is empty and `Tune::scale_count()`
 is 0. A score sees every named scale as unknown: `tune("hexany15")` and
 `xen("hexany15")` raise the error for an unknown name. A scale given as a
 frequency list works as before, as do the `xen` EDO names such as `31edo`.

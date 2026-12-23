@@ -28,7 +28,8 @@ const XEN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const WITH_BASE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "withBase",
@@ -48,7 +49,8 @@ const WITH_BASE: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FTRANS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ftranspose",
@@ -70,7 +72,8 @@ const FTRANS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const TUNING: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "tuning",
@@ -87,7 +90,8 @@ const TUNING: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const TUNE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "tune",
@@ -108,7 +112,8 @@ const TUNE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EDO_SCALE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "edoScale",
@@ -125,7 +130,8 @@ const EDO_SCALE: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // The xen layer - see crate::xen. These names install LAST, after every

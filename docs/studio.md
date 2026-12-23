@@ -120,6 +120,12 @@ for the others. Closed scene tabs stay muted. Click a tab or press F10 to move
 the caret to another open pane. Outside a shared session, a split view does not
 create a second player.
 
+Press Ctrl+K or F11 for Zen mode, where the panes fill the terminal. The
+reference, the set panel, the mixer, the log and any open window lie over the
+score. The one you work in keeps the keyboard, and Esc closes it. The visuals
+docks close. The knobs, the outline and the collab panel leave the screen until
+you end Zen mode.
+
 F1 opens keyboard help when the menu bar is hidden. Menus show available
 actions and shortcuts. Press Esc to return to the editor. To cancel the first
 Quit key, press another key. File ▸ Quit exits directly. Normal quit saves edits.
@@ -754,8 +760,10 @@ arm the slider before or after it (wrapping around at the ends, and the caret
 follows), Enter opens the precision popup and Esc lets it go. A held key moves
 it further the longer it is held. In Vim's Normal mode, `h`, `l`,
 `k` and `j` do what the arrows do, `H` and `L` what Shift+Left and
-Shift+Right do, and the other keys wait until Esc lets the slider go. Alt+Enter
-arms only in Normal mode: in Insert the letters are text. Settings ▸ Keybinds
+Shift+Right do, and the other letters wait until Esc lets the slider go. A key
+that takes the caret somewhere else, such as Home or Page Down, lets it go too.
+Alt+Enter arms only in Normal mode: in Insert the letters are text. The footer
+names the keys for as long as a slider is armed. Settings ▸ Keybinds
 can move Alt+Enter to another key, and a vimrc line such as
 `nnoremap <Space>s <Action:arm-slider>` gives it a Vim key.
 A live change updates the code and is recorded in the session tape.
@@ -769,17 +777,18 @@ that is the value of a plugin key moves the parameter value at once: see
 next note.
 
 Ctrl+J opens the quick action at the caret or selection. On a number, it can
-create a slider. On a slider, it can change or remove the control. When two or
-more lanes are selected (including from Vim Visual mode), it folds them into a
-single `stack(...)` lane while keeping comments and muted lanes silent. When
-the caret or selection sits on a `stack(...)` or `.stack(...)` lane, it splits
-the voices back into separate lanes and carries any trailing method chain onto
-each voice. Selecting a subset of voices inside a three-or-more voice
-`stack(...)` also offers pulling just the selected voices out into separate
-lanes. The action is not offered when the score has a syntax error, or when the
-edit would change which lanes play: for example, a soloed lane with one that is
-not, or a named lane when another lane has the same name. These source edits
-require an update before they change playback.
+create a slider. On a slider, it can change or remove the control. It creates
+no slider in a KabelSalat graph `K(...)`, because a slider cannot become a
+control there. When two or more lanes are selected (including from Vim Visual
+mode), it folds them into a single `stack(...)` lane while keeping comments and
+muted lanes silent. When the caret or selection sits on a `stack(...)` or
+`.stack(...)` lane, it splits the voices back into separate lanes and carries
+any trailing method chain onto each voice. Selecting a subset of voices inside
+a three-or-more voice `stack(...)` also offers pulling just the selected voices
+out into separate lanes. The action is not offered when the score has a syntax
+error, or when the edit would change which lanes play: for example, a soloed
+lane with one that is not, or a named lane when another lane has the same name.
+These source edits require an update before they change playback.
 
 The sliders page in Settings can bind a MIDI knob or controller axis to a
 slider. The keybinds page can bind a button to any studio action, Update and

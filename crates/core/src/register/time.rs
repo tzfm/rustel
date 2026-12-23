@@ -26,7 +26,8 @@ const SLOW: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EARLY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "early",
@@ -43,7 +44,8 @@ const EARLY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const LATE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "late",
@@ -60,7 +62,8 @@ const LATE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const HURRY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "hurry",
@@ -77,7 +80,8 @@ const HURRY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CPM: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "cpm",
@@ -94,7 +98,8 @@ const CPM: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CPS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "cps",
@@ -111,7 +116,8 @@ const CPS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const COMPRESS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "compress",
@@ -135,7 +141,8 @@ const COMPRESS: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const BEAT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "beat",
@@ -162,7 +169,8 @@ const BEAT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SEED: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "seed",
@@ -181,7 +189,8 @@ const SEED: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FAST_GAP: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "fastGap",
@@ -198,7 +207,8 @@ const FAST_GAP: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FOCUS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "focus",
@@ -222,7 +232,8 @@ const FOCUS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ZOOM: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "zoom",
@@ -248,7 +259,8 @@ const ZOOM: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const LINGER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "linger",
@@ -265,7 +277,8 @@ const LINGER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const PLY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ply",
@@ -282,7 +295,8 @@ const PLY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const PRESS_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "pressBy",
@@ -301,7 +315,8 @@ const PRESS_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const PRESS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "press",
@@ -314,7 +329,8 @@ const PRESS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SEGMENT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "segment",
@@ -331,7 +347,8 @@ const SEGMENT: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ITER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "iter",
@@ -348,7 +365,8 @@ const ITER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ITER_BACK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "iterBack",
@@ -365,7 +383,8 @@ const ITER_BACK: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const REPEAT_CYCLES: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "repeatCycles",
@@ -384,7 +403,8 @@ const REPEAT_CYCLES: crate::reference::ReferenceEntry = crate::reference::Refere
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const REVV: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "revv",
@@ -399,7 +419,8 @@ const REVV: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const PALINDROME: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "palindrome",
@@ -412,7 +433,8 @@ const PALINDROME: crate::reference::ReferenceEntry = crate::reference::Reference
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const BRAK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "brak",
@@ -425,7 +447,8 @@ const BRAK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SWING_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "swingBy",
@@ -449,7 +472,8 @@ const SWING_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SWING: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "swing",
@@ -466,7 +490,8 @@ const SWING: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const RIBBON: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "ribbon",
@@ -494,7 +519,8 @@ const RIBBON: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CHUNK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "chunk",
@@ -518,7 +544,8 @@ const CHUNK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CHUNK_BACK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "chunkBack",
@@ -542,7 +569,8 @@ const CHUNK_BACK: crate::reference::ReferenceEntry = crate::reference::Reference
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FASTCHUNK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "fastChunk",
@@ -568,7 +596,8 @@ const FASTCHUNK: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const PACE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "pace",
@@ -589,7 +618,8 @@ const PACE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const INSIDE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "inside",
@@ -615,7 +645,8 @@ const INSIDE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const OUTSIDE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "outside",
@@ -641,7 +672,8 @@ const OUTSIDE: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const OFF: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "off",
@@ -665,7 +697,8 @@ const OFF: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ECHO: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "echo",
@@ -694,7 +727,8 @@ const ECHO: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const STUT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "stut",
@@ -723,7 +757,8 @@ const STUT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const ECHO_WITH: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "echoWith",
@@ -754,7 +789,8 @@ const ECHO_WITH: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const WITHIN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "within",
@@ -783,7 +819,8 @@ const WITHIN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const LOOP_AT_CPS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "loopAtCps",
@@ -809,7 +846,8 @@ const LOOP_AT_CPS: crate::reference::ReferenceEntry = crate::reference::Referenc
     no_autocomplete: false,
     deprecated: true,
     origin: "rustel",
-};
+}
+.linked();
 
 const STRIATE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "striate",
@@ -826,7 +864,8 @@ const STRIATE: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CHOP: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "chop",
@@ -845,7 +884,8 @@ const CHOP: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SHUFFLE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "shuffle",
@@ -865,7 +905,8 @@ const SHUFFLE: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const SCRAMBLE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "scramble",
@@ -885,7 +926,8 @@ const SCRAMBLE: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const REV: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "rev",
@@ -898,7 +940,8 @@ const REV: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // -- time ---------------------------------------------------------------

@@ -1025,7 +1025,7 @@ pub(crate) fn render_scalar_pcm_with_refusals(
     if has_csound(onsets)
         && let Some(csound) = csound
     {
-        csound.ensure_ready().map_err(io::Error::other)?;
+        csound.ensure_ready().map_err(csound_failure)?;
     }
     let ordered = musical_order(onsets, sample_rate);
     let plan = plan_render(&ordered, sample_rate, library, stop, false)?;
@@ -1178,7 +1178,7 @@ fn render_scalar_pcm(
             },
         );
     let mut backend = scalar_backend(dispatch, library, max_polyphony, csound, plan, stop);
-    backend.set_preroll(preroll);
+    backend.scalar.set_preroll(preroll);
     let cancelled = || stop.cancelled();
     let preroll = preroll as usize;
     let rendered = frames + preroll;
@@ -1201,11 +1201,16 @@ fn render_scalar_pcm(
             cancelled,
         )
     }
-    .map_err(io::Error::other)?;
+    .map_err(|message| backend.failure(message))?;
     // The frames of the pre-roll are not of the render.
     pcm.drain(..2 * preroll);
     print_notice_tally(notices);
     Ok((pcm, refused))
+}
+
+/// A failure of Csound in a render, which is no failure of its file.
+fn csound_failure(message: String) -> io::Error {
+    io::Error::other(crate::RuntimeError::Message(message))
 }
 
 #[allow(
@@ -1235,7 +1240,7 @@ fn check_csound_errors(csound: Option<&crate::csound::State>) -> io::Result<()> 
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(io::Error::other(errors.join("\n")))
+        Err(csound_failure(errors.join("\n")))
     }
 }
 
@@ -1284,6 +1289,61 @@ fn print_plugin_problems(plan: &RenderPlan) -> (Vec<String>, Vec<String>) {
     }
 }
 
+/// The backend of a render. The writers give each failure as text, so this
+/// keeps whether the backend refused a note. It does that only for a
+/// KabelSalat graph past a limit, which is no failure of the file.
+struct RenderBackend {
+    scalar: rustel_audio::ScalarBackend,
+    refused_note: bool,
+}
+
+impl RenderBackend {
+    /// The error of a render on this backend that failed with `message`.
+    fn failure(&self, message: String) -> io::Error {
+        if self.refused_note {
+            io::Error::other(crate::RuntimeError::ResourceLimit(message))
+        } else {
+            io::Error::other(message)
+        }
+    }
+}
+
+impl rustel_audio::AudioBackend for RenderBackend {
+    fn init(&mut self, sample_rate: u32) -> Result<(), String> {
+        self.scalar.init(sample_rate)
+    }
+
+    fn reset(&mut self) {
+        self.scalar.reset();
+    }
+
+    fn prepare_note(&mut self, event: &rustel_audio::OnsetEvent) -> Result<(), String> {
+        let prepared = self.scalar.prepare_note(event);
+        self.refused_note |= prepared.is_err();
+        prepared
+    }
+
+    fn note(&mut self, event: rustel_audio::OnsetEvent) {
+        self.scalar.note(event);
+    }
+
+    fn process_block(&mut self, out: &mut [f32], frames: usize) {
+        self.scalar.process_block(out, frames);
+    }
+
+    fn stems(&self) -> Option<&rustel_audio::scalar::Stems> {
+        self.scalar.stems()
+    }
+
+    fn preroll_frames(&self) -> usize {
+        self.scalar.preroll_frames()
+    }
+
+    fn name(&self) -> &'static str {
+        self.scalar.name()
+    }
+}
+
 /// The backend of a render. With the plugin host, the backend takes its
 /// copies from the render provider, which waits for each build while
 /// `stop` gives false, and the send lines of `plan`.
@@ -1294,7 +1354,7 @@ fn scalar_backend(
     csound: Option<&crate::csound::State>,
     plan: &RenderPlan,
     stop: &RenderStop,
-) -> rustel_audio::ScalarBackend {
+) -> RenderBackend {
     let mut backend = rustel_audio::ScalarBackend::with_dispatch(dispatch);
     // A render reads faster than real time, so it waits for an insert
     // that renders ahead to publish each block before collecting it.
@@ -1331,7 +1391,10 @@ fn scalar_backend(
     }
     #[cfg(test)]
     tests::BUILT_DISPATCH.set(Some(backend.dispatch()));
-    backend
+    RenderBackend {
+        scalar: backend,
+        refused_note: false,
+    }
 }
 
 pub fn write_scalar_wav(
@@ -1675,7 +1738,7 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
     if has_csound(onsets)
         && let Some(csound) = csound
     {
-        csound.ensure_ready().map_err(io::Error::other)?;
+        csound.ensure_ready().map_err(csound_failure)?;
     }
     let frames = (duration_secs * f64::from(sample_rate)).round();
     if !frames.is_finite() || frames < 0.0 || frames > usize::MAX as f64 {
@@ -1684,6 +1747,11 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
             "scalar render frame count is not representable",
         ));
     }
+    let sample_bytes = match format {
+        rustel_audio::WavSampleFormat::Pcm16 => 2,
+        rustel_audio::WavSampleFormat::Float32 => 4,
+    };
+    riff_data_bytes(duration_secs, sample_rate, 2, sample_bytes)?;
     // A folder the stems door refuses builds no plugin copy.
     if stems {
         rustel_audio::check_stems_folder(path).map_err(io::Error::other)?;
@@ -1750,9 +1818,9 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
     // A stop by now leaves no file: the writer has not made it yet.
     stop.check()?;
     let mut backend = scalar_backend(dispatch, library, max_polyphony, csound, &plan, stop);
-    backend.set_preroll(preroll);
+    backend.scalar.set_preroll(preroll);
     if stems {
-        backend.capture_stems();
+        backend.scalar.capture_stems();
     }
     let rustel_audio::RenderControl {
         mut observer,
@@ -1835,7 +1903,7 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
     let lines = plan_lines(&plan, warnings);
     written
         .map(|bytes| (bytes, refused, lines))
-        .map_err(io::Error::other)
+        .map_err(|message| backend.failure(message))
 }
 
 /// Read a 16-bit stereo WAV the writer above produced back as interleaved
@@ -1911,25 +1979,7 @@ fn write_silent_wav_inner(
             ),
         )
     })?;
-    let block_align_bytes = u32::from(block_align);
-    let frames = (duration_secs * f64::from(sample_rate)).round();
-    let data_bytes = frames * f64::from(block_align_bytes);
-    // RIFF sizes are u32, so anything past that is unrepresentable regardless
-    // of how much memory is available - refuse rather than emit a corrupt
-    // header. `36 +` is the rest of the RIFF chunk, counted here so the header
-    // field below cannot overflow either.
-    if !data_bytes.is_finite() || data_bytes + 36.0 > f64::from(u32::MAX) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "a {duration_secs}s render at {sample_rate}Hz x {channels}ch needs \
-                 {data_bytes:.0} bytes of PCM, which a RIFF file cannot address \
-                 (max {})",
-                u32::MAX - 36
-            ),
-        ));
-    }
-    let data_bytes = data_bytes as u32;
+    let data_bytes = riff_data_bytes(duration_secs, sample_rate, channels, 2)?;
     let mut file = File::create(path).map_err(|error| cannot_write(path, error))?;
 
     // RIFF header
@@ -1961,6 +2011,33 @@ fn write_silent_wav_inner(
         remaining -= n;
     }
     Ok(data_bytes as usize)
+}
+
+/// The PCM bytes of a WAV, refused past what its header can hold.
+fn riff_data_bytes(
+    duration_secs: f64,
+    sample_rate: u32,
+    channels: u16,
+    sample_bytes: u16,
+) -> io::Result<u32> {
+    let frames = (duration_secs * f64::from(sample_rate)).round();
+    let data_bytes = frames * f64::from(channels) * f64::from(sample_bytes);
+    // RIFF sizes are u32, so anything past that is unrepresentable regardless
+    // of how much memory is available - refuse rather than emit a corrupt
+    // header. `36 +` is the rest of the RIFF chunk, counted here so the header
+    // field cannot overflow either.
+    if !data_bytes.is_finite() || data_bytes + 36.0 > f64::from(u32::MAX) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "a {duration_secs}s render at {sample_rate}Hz x {channels}ch needs \
+                 {data_bytes:.0} bytes of PCM, which a RIFF file cannot address \
+                 (max {})",
+                u32::MAX - 36
+            ),
+        ));
+    }
+    Ok(data_bytes as u32)
 }
 
 /// Write a raw onset dump as JSON.

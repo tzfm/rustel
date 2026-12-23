@@ -2561,10 +2561,9 @@ pub(crate) fn map_js_haps(
 // Hap budget.
 //
 // `MAX_QUERY_SPAN_CYCLES` bounds how wide one query may be. It does not bound
-// how dense it is: `s("bd").ply(2000000)` covers a single cycle and still
-// asks for two million haps. Nesting multiplies: `ply(1000).ply(1000)` asks
-// for a million. The span guard cannot see this, because the expansion
-// happens inside one cycle.
+// how dense it is: `s("bd").ply(2000).ply(1000)` covers a single cycle and
+// still asks for two million haps, because nesting multiplies. The span guard
+// cannot see this, because the expansion happens inside one cycle.
 //
 // The budget is charged as haps are produced, not after. A check on a finished
 // `Vec<Hap>`, in the scheduler's queue or at the caller, is too late: the

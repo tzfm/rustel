@@ -503,27 +503,40 @@ pub(super) fn links_play_elsewhere(code: &str, links: &[scan::Link]) -> bool {
     })
 }
 
-/// The argument lists of the calls to functions this engine does not
-/// define: a prebake's, an import's or the score's own. Such a helper
-/// decides where a pattern handed to it plays, so `ghost(s("supersquare"))`
-/// may send it to SuperDirt through an `.osc()` this text does not show.
-/// One pass over `code`, which has its comments and strings blanked.
-pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::ops::Range<usize>> {
+/// Whether `name` is a function this engine does not define: a prebake's,
+/// an import's or the score's own. Such a helper decides where a pattern
+/// plays, so `ghost(s("supersquare"))` and `s("supersquare").ghost()` may
+/// send it to SuperDirt through an `.osc()` this text does not show.
+fn is_helper(name: &str, known: &HashSet<String>) -> bool {
     const KEYWORDS: &[&str] = &["if", "for", "while", "switch", "catch", "return", "await"];
-    let is_helper = |name: &str| {
-        !known.contains(name)
-            && !KEYWORDS.contains(&name)
-            && !super::catalog::JAVASCRIPT_GLOBALS.contains(&name)
-            && !super::catalog::JAVASCRIPT_METHODS.contains(&name)
-            && !name.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
-    };
+    !known.contains(name)
+        && !KEYWORDS.contains(&name)
+        && !super::catalog::JAVASCRIPT_GLOBALS.contains(&name)
+        && !super::catalog::JAVASCRIPT_METHODS.contains(&name)
+        && !name.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// Whether a helper is one of `links`: see [`is_helper`].
+pub(super) fn links_reach_a_helper(
+    code: &str,
+    links: &[scan::Link],
+    known: &HashSet<String>,
+) -> bool {
+    links
+        .iter()
+        .any(|link| is_helper(&code[link.name.clone()], known))
+}
+
+/// The argument lists of the calls to helpers: see [`is_helper`]. One pass
+/// over `code`, which has its comments and strings blanked.
+pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::ops::Range<usize>> {
     let mut open = Vec::new();
     let mut helpers = Vec::new();
     for (index, byte) in code.bytes().enumerate() {
         match byte {
             b'(' => open.push((
                 index,
-                scan::name_before(code, index).is_some_and(|name| is_helper(&code[name])),
+                scan::name_before(code, index).is_some_and(|name| is_helper(&code[name], known)),
             )),
             b')' => {
                 if let Some((from, true)) = open.pop() {

@@ -68,6 +68,19 @@ fn graph_uses_final_pitch_inputs_and_controls() {
 }
 
 #[test]
+fn a_later_graph_reads_its_own_inputs() {
+    let runtime = runtime();
+    for later in [
+        "K(n(\"2\").add(\"5\").out()).K(n(\"3\").out())",
+        "K(n(\"2\").add(\"5\").out()).every(1, x => x.K(n(\"3\").out()))",
+        "worklet('n(pat[0]).out()', 2).worklet('n(pat[0]).out()', 3)",
+    ] {
+        let haps = evaluate(&runtime, later);
+        assert_eq!(output(&haps[0].value), [3.0; 2], "{later}");
+    }
+}
+
+#[test]
 fn graph_survives_callbacks_effects_and_collection() {
     let runtime = runtime();
     let haps = evaluate(

@@ -869,6 +869,14 @@ fn fx_reverb_eviction_preserves_a_leased_room_without_callback_allocation() {
         0,
         "the leased room returns to the pool"
     );
+
+    let idle = backend.take_idle_fx_reverbs();
+    assert_eq!(idle.len(), 1, "the leased room stays with its voice");
+    assert_eq!(std::ptr::from_ref(idle[0].as_ref()), incoming_pointer);
+    assert!(
+        backend.install_fx_reverb(room(4_000.0)).is_none(),
+        "the taken room gave its bytes back"
+    );
 }
 
 #[test]

@@ -193,7 +193,7 @@ pub fn check_score_with(
     {
         diagnostics.extend(talkit_settings(report, source));
         diagnostics.extend(ignored_loop_points(report, source));
-        diagnostics.extend(refused_cc_number(report, source));
+        diagnostics.extend(refused_midi_controls(report, source));
     }
     // A control no voice can play, as `gain(Infinity)` or a roomsize above
     // 10, is refused by a live update, so the check says so too. It comes
@@ -407,30 +407,33 @@ fn ignored_loop_points(report: &crate::hap_json::QueryReport, source: &str) -> O
         })
 }
 
-/// A note for the first note in the first cycle whose `ccn` is no
-/// controller number. The note plays, with no controller message.
-fn refused_cc_number(report: &crate::hap_json::QueryReport, source: &str) -> Option<Diagnostic> {
-    report
-        .haps
+/// For each MIDI control whose value can send no message, a note at the
+/// first note in the first cycle with such a value. The note plays, with no
+/// message for the control.
+fn refused_midi_controls(
+    report: &crate::hap_json::QueryReport,
+    source: &str,
+) -> impl Iterator<Item = Diagnostic> {
+    crate::midi_onset::REFUSALS
         .iter()
-        .filter(|hap| hap.has_onset)
-        .find_map(|hap| {
-            let crate::hap_json::ValueJson::Raw(value) = &hap.value else {
-                return None;
-            };
-            // The MIDI output reads `ccn` or `ctlNum`, and a `ccv` number.
-            let ccn = value.get("ccn").or_else(|| value.get("ctlNum"))?.as_f64()?;
-            value.get("ccv")?.as_f64()?;
-            if rustel_midi::cc_number(ccn).is_some() {
-                return None;
-            }
-            let (from, to) = hap.context.first().copied().unwrap_or((0, 0));
-            Some(Diagnostic {
-                level: Level::Note,
-                message: rustel_midi::cc_number_refused(ccn),
-                from: char_floor(source, from),
-                to: char_floor(source, to),
-            })
+        .filter_map(move |refused| {
+            report
+                .haps
+                .iter()
+                .filter(|hap| hap.has_onset)
+                .find_map(|hap| {
+                    let crate::hap_json::ValueJson::Raw(value) = &hap.value else {
+                        return None;
+                    };
+                    let message = refused(value.as_object()?)?;
+                    let (from, to) = hap.context.first().copied().unwrap_or((0, 0));
+                    Some(Diagnostic {
+                        level: Level::Note,
+                        message,
+                        from: char_floor(source, from),
+                        to: char_floor(source, to),
+                    })
+                })
         })
 }
 
@@ -482,6 +485,69 @@ fn extract_reported_line(message: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_without_samples(source: &str) -> ScoreCheck {
+        let mut session = Session::new().expect("session");
+        let cancellation = AtomicBool::new(false);
+        check_score(source, Language::Strudel, None, &mut session, &cancellation)
+    }
+
+    /// Without samples, a check does not judge what only a library can
+    /// answer: the slot of a named bus, or a stretched sample.
+    #[test]
+    fn a_check_without_samples_takes_a_named_bus_and_a_stretched_sample() {
+        for source in [
+            r#"note("c4").s("sine").bus("drums")"#,
+            r#"s("bus:drums")"#,
+            r#"s("bus").n("drums")"#,
+            r#"note("c4").s("sine").bmod({ b: "drums", control: "lpf" })"#,
+            r#"s("bd").timeStretch(2)"#,
+        ] {
+            let check = check_without_samples(source);
+            assert!(check.is_ok(), "{source}: {check:?}");
+        }
+        let past_the_last = check_without_samples(r#"note("c4").s("sine").bus(99)"#);
+        assert!(!past_the_last.is_ok(), "{past_the_last:?}");
+    }
+
+    /// A MIDI control whose value sends no message is a note at the first
+    /// event that has it. The score is right, because its notes play.
+    #[test]
+    fn a_midi_control_that_sends_no_message_is_noted() {
+        for (controls, said) in [
+            (
+                r#"nrpnn("1:128").nrpv("64")"#,
+                "nrpnn 1:128 is not two whole numbers from 0 to 127, so no NRPN is sent",
+            ),
+            (
+                r#"nrpnn(1).nrpv(64)"#,
+                "nrpnn 1 is not two whole numbers from 0 to 127, so no NRPN is sent",
+            ),
+            (
+                r#"nrpnn("1:8").nrpv("64:128")"#,
+                "nrpv 64:128 is not one or two numbers from 0 to 127, so no NRPN is sent",
+            ),
+            (
+                r#"ccn(128).ccv(1)"#,
+                "ccn 128 is not a controller number from 0 to 127, so no controller message is sent",
+            ),
+            (
+                r#"progNum(128)"#,
+                "progNum 128 is not a program number from 0 to 127, so it selects no program",
+            ),
+        ] {
+            let check = check_without_samples(&format!(r#"note("c4 e4").{controls}.midi()"#));
+            let messages: Vec<_> = check
+                .diagnostics
+                .iter()
+                .map(|note| (note.level, note.message.as_str()))
+                .collect();
+            assert_eq!(messages, [(Level::Note, said)], "{controls}");
+            assert!(check.is_ok(), "{controls}");
+        }
+        let right = check_without_samples(r#"note("c4").nrpnn("1:8").nrpv("64:1").midi()"#);
+        assert!(right.diagnostics.is_empty(), "{right:?}");
+    }
 
     /// A position inside a character moves back to its start, so a
     /// finding never cuts the score's text in two.

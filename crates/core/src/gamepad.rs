@@ -31,7 +31,6 @@ later version.
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
 
 /// How many pads a score can name: `gamepad(0)` to `gamepad(3)`.
 pub const MAX_PADS: usize = 4;
@@ -99,11 +98,9 @@ pub fn pad(index: usize) -> Option<&'static Pad> {
     PADS.get(index)
 }
 
-/// Milliseconds since the first thing here asked the time.
+/// The clock of live input, in milliseconds.
 fn now_millis() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let elapsed = EPOCH.get_or_init(Instant::now).elapsed();
-    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+    crate::input_clock::now_nanos() / 1_000_000
 }
 
 impl Pad {

@@ -487,7 +487,7 @@ fn run_command(
             } else {
                 confirm_cache_clear(&path, &options)?;
                 let empty = directory_sizes(&path).is_empty();
-                rustel_runtime::clear_score_sample_cache().map_err(RuntimeError::Message)?;
+                rustel_runtime::clear_score_sample_cache().map_err(std::io::Error::other)?;
                 if empty { "empty" } else { "cleared" }
             };
             outln!(

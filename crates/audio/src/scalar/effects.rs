@@ -1528,6 +1528,19 @@ impl ScalarBackend {
         self.install_fx_reverb(reverb)
     }
 
+    /// Takes the stage reverbs that no voice holds, and gives their bytes
+    /// back to the budget. The caller frees them, as with a refused install.
+    pub fn take_idle_fx_reverbs(&mut self) -> Vec<Box<crate::reverb::OrbitReverb>> {
+        // The pool keeps its places: a voice gives its reverb back under the
+        // callback deadline.
+        let mut idle = Vec::with_capacity(self.fx_reverb_pool.len());
+        idle.append(&mut self.fx_reverb_pool);
+        for reverb in &idle {
+            self.fx_reverb_bytes -= reverb.approx_bytes();
+        }
+        idle
+    }
+
     pub(crate) fn fx_reverb_resident_bytes(&self) -> usize {
         self.fx_reverb_bytes
     }

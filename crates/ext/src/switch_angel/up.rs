@@ -20,7 +20,8 @@ pub(super) const REFERENCE: ReferenceEntry = ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "switch angel",
-};
+}
+.linked();
 
 /// Merge only the keys carried by the right-hand value. A value that is
 /// not an object carries no keys, so it leaves the event as it was; an

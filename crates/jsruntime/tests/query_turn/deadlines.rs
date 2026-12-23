@@ -109,7 +109,7 @@ fn kabelsalat_query_refusals_leave_the_heap_ready_for_the_next_score() {
         assert_clean(&runtime, source);
         runtime
             .evaluate_score(
-                "worklet('n(pat[0]).out()', 2).worklet('n(pat[0] * 10 + pat[1]).out()', 3)",
+                "worklet('n(1).out()').worklet('n(pat[0] * 10 + pat[1]).out()', 2, 3)",
                 &TranspileOptions::default(),
             )
             .expect("install recovery graph");

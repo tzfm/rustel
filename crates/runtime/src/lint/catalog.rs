@@ -3,7 +3,10 @@
 use std::collections::HashSet;
 
 use super::scan::{self, matching_pair, matching_paren};
-use super::{LintMode, code_only, global_only_names, known_names, pattern_method_only_names};
+use super::{
+    LintMode, code_only, engine_names, global_only_names, known_names, pattern_method_only_names,
+    string_literals,
+};
 /// Names JavaScript itself provides on values, so `.map(` and `Math.floor(`
 /// are never questioned.
 pub(super) const JAVASCRIPT_METHODS: &[&str] = &[
@@ -31,6 +34,10 @@ pub(super) const JAVASCRIPT_METHODS: &[&str] = &[
     "find",
     "findIndex",
     "findLast",
+    "findLastIndex",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
     "some",
     "every",
     "keys",
@@ -39,6 +46,7 @@ pub(super) const JAVASCRIPT_METHODS: &[&str] = &[
     "toString",
     "toFixed",
     "toPrecision",
+    "toExponential",
     "toUpperCase",
     "toLowerCase",
     "trim",
@@ -185,6 +193,20 @@ pub(super) const JAVASCRIPT_GLOBALS: &[&str] = &[
     "var",
     "with",
 ];
+
+/// Whether `name(…)` gives an object with methods of its own and not a
+/// pattern, as `gamepad(0)` and `new Date()` do. A capital letter marks a
+/// class, except on a control such as `FX`.
+fn gives_an_object(name: &str) -> bool {
+    matches!(name, "gamepad" | "createParams")
+        || (name.starts_with(|c: char| c.is_ascii_uppercase())
+            && !engine_names().pattern_methods.contains(name))
+}
+
+/// Whether a hap has a method of this name.
+fn is_hap_method(name: &str) -> bool {
+    rustel_jsruntime::hap_method_names().any(|hap| hap == name)
+}
 
 /// The names a setup may not call, however the engine spells them.
 #[cfg(not(feature = "hydra"))]
@@ -368,8 +390,7 @@ impl<'a> CallSites<'a> {
 
     /// The receiver of a method call, `receiver.name(`, with its start.
     pub(super) fn receiver(&self, call: &Call<'_>) -> Option<(usize, &str)> {
-        let dot = scan::dot_before(&self.code, call.start)?;
-        let receiver = scan::name_before(&self.code, dot)?;
+        let receiver = scan::name_before(&self.code, self.receiver_before(call.start)?)?;
         // `identifiers` is built in a single forward scan, strictly sorted by end.
         let idx = self
             .identifiers
@@ -377,6 +398,39 @@ impl<'a> CallSites<'a> {
             .ok()?;
         let (from, to) = self.identifiers[idx];
         Some((from, &self.code[from..to]))
+    }
+
+    /// The `.` or `?.` before the method name at `start`.
+    fn receiver_before(&self, start: usize) -> Option<usize> {
+        let dot = scan::dot_before(&self.code, start)?;
+        Some(self.code[..dot].strip_suffix('?').map_or(dot, str::len))
+    }
+
+    /// The last byte of a method call's receiver, inside any brackets that
+    /// group it: the `)` of the `Date` call in `(new Date()).getHours()`.
+    /// `None` for a string, which is blank in `code`.
+    fn receiver_end(&self, call: &Call<'_>) -> Option<usize> {
+        let mut after = self.receiver_before(call.start)?;
+        loop {
+            let end = scan::space_before(&self.code, after).checked_sub(1)?;
+            if !string_literals(&self.source[end + 1..after]).is_empty() {
+                return None;
+            }
+            let groups = self.code.as_bytes()[end] == b')'
+                && self
+                    .parens
+                    .opening_paren(end)
+                    .is_some_and(|open| scan::name_before(&self.code, open).is_none());
+            if !groups {
+                return Some(end);
+            }
+            after = end;
+        }
+    }
+
+    /// The `)` that ends a call.
+    fn closing_paren(&self, call: &Call<'_>) -> Option<usize> {
+        self.parens.matching_paren(self.open_paren_after(call.end)?)
     }
 
     fn next_non_space(&self, at: usize) -> Option<u8> {
@@ -432,6 +486,7 @@ pub(super) fn unknown_calls(
     source: &str,
     known: &HashSet<String>,
     registered: &HashSet<String>,
+    setup_names: &[String],
 ) -> Vec<(usize, usize)> {
     let sites = CallSites::new(source);
     // A word the score uses as anything but a call is the score's own,
@@ -439,7 +494,29 @@ pub(super) fn unknown_calls(
     let defined = |name: &str| sites.defined.contains(name) || sites.mentioned.contains(name);
     let declared = |name: &str| sites.declared.contains(name);
     let mut unknown = Vec::new();
+    // The `)` of each call that can give an object with methods of its own,
+    // and of each call chained after it. A helper of the setup can give one
+    // too, and so can an element, as in `haps[0].hasOnset()`. This text does
+    // not say what such an object answers to, so nothing is claimed about it.
+    let mut objects = HashSet::new();
     for call in sites.calls() {
+        let object = if call.method {
+            sites
+                .receiver_end(&call)
+                .is_some_and(|end| sites.code.as_bytes()[end] == b']' || objects.contains(&end))
+        } else {
+            let of_the_setup =
+                !known.contains(call.name) && setup_names.iter().any(|name| name == call.name);
+            (of_the_setup || gives_an_object(call.name))
+                && !declared(call.name)
+                && !sites.defined.contains(call.name)
+        };
+        if object {
+            objects.extend(sites.closing_paren(&call));
+            if call.method {
+                continue;
+            }
+        }
         let Call {
             start,
             end,
@@ -496,13 +573,16 @@ pub(super) fn unknown_calls(
             if chained {
                 continue;
             }
+            // A callback often names its parameter `h` or `x`, which are
+            // names of the engine too. It can hold a hap, so `h.hasOnset()`
+            // is right there, and `x.lpff()` is a typo.
             if receiver.is_some_and(|(_, receiver)| {
                 JAVASCRIPT_GLOBALS.contains(&receiver)
                     || receiver.starts_with(|c: char| c.is_ascii_uppercase())
                     || declared(receiver)
                     || (defined(receiver)
-                        && !known.contains(receiver)
-                        && !registered.contains(receiver))
+                        && (is_hap_method(name)
+                            || !known.contains(receiver) && !registered.contains(receiver)))
             }) {
                 continue;
             }
@@ -566,9 +646,7 @@ pub(super) fn pattern_methods_on_value_callbacks(
         scan_param_pattern_methods(&code, &param, body, methods, name, &mut calls);
         // A hap callback may call the methods a hap has, such as `withContext`.
         if HAP_CALLBACKS.contains(&name) {
-            calls.retain(|(start, end, ..)| {
-                !rustel_jsruntime::hap_method_names().any(|hap| hap == &code[*start..*end])
-            });
+            calls.retain(|(start, end, ..)| !is_hap_method(&code[*start..*end]));
         }
         found.append(&mut calls);
         index = close.saturating_add(1);

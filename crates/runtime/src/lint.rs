@@ -717,7 +717,9 @@ fn lint_with_scan(
         let (banks, banked_opaquely, elsewhere) = if matches!(callee, "s" | "sound") {
             let links = literal_applied_links(&code, &parens, literal);
             let (banks, banked_opaquely) = banks_from_links(source, &code, &links);
-            let elsewhere = links_play_elsewhere(&code, &links) || in_helper(literal.content.start);
+            let elsewhere = links_play_elsewhere(&code, &links)
+                || links_reach_a_helper(&code, &links, known_names())
+                || in_helper(literal.content.start);
             (banks, banked_opaquely, elsewhere)
         } else {
             (Vec::new(), false, false)
@@ -1006,6 +1008,10 @@ fn lint_with_scan(
         });
     }
 
+    // The names a score registers, assigns or imports come from its parse. A
+    // text that does not parse, as while a line is typed, says none of them,
+    // so no call in it is judged by its name.
+    let names_known = output.diagnostics.is_empty() || rustel_transpiler::outline(source).is_ok();
     // A call to a name nothing answers to fails the moment the update
     // runs (`lpff is not a function`), so it is a finding now, with the
     // nearest real name beside it.
@@ -1108,7 +1114,12 @@ fn lint_with_scan(
         // The graph compiler resolves them when an event is queried. The
         // score checker does not execute graph code or guess its namespace.
         let in_graph = |at: usize| in_kabelsalat_graph(&output.kabelsalat_calls, at);
-        let unknown: Vec<(usize, usize)> = unknown_calls(source, known, &registered)
+        let calls = if names_known {
+            unknown_calls(source, known, &registered, &context.setup_names)
+        } else {
+            Vec::new()
+        };
+        let unknown: Vec<(usize, usize)> = calls
             .into_iter()
             .filter(|&(from, to)| {
                 if in_graph(from) {
@@ -1270,7 +1281,7 @@ fn lint_with_scan(
         }
     }
 
-    if context.web_strudel_compat && context.mode == LintMode::Score {
+    if context.web_strudel_compat && context.mode == LintMode::Score && names_known {
         let setup_names: &[String] = if context.room {
             &[]
         } else {
@@ -2028,8 +2039,9 @@ use catalog::{
 };
 use extract::{
     banks_from_links, character_at, clamp_boundary, helper_arguments, ignored_midi_options,
-    is_plain_atom, links_play_elsewhere, literal_applied_links, literal_bank_aliases, literal_role,
-    mini_string_offsets, next_boundary, plays_instead, push_word_diagnostics, template_tag_before,
+    is_plain_atom, links_play_elsewhere, links_reach_a_helper, literal_applied_links,
+    literal_bank_aliases, literal_role, mini_string_offsets, next_boundary, plays_instead,
+    push_word_diagnostics, template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};

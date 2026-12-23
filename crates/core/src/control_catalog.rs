@@ -77,7 +77,8 @@ pub const LIMIT_REFERENCE: ReferenceEntry = ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 /// The authored table: one row for each control, with its names, its aliases
 /// and its reference entry. [`CONTROLS`] and [`CONTROL_NAMES`] are built from

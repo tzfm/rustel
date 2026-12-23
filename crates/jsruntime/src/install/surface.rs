@@ -19,7 +19,7 @@ use rustel_core::reference::{ReferenceEntry, ReferenceParam};
 const WITH_VALUE_PARAMS: &[ReferenceParam] = &[ReferenceParam {
     name: "func",
     r#type: "Function",
-    description: "to to apply to the value",
+    description: "function to apply to the value",
 }];
 
 pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
@@ -547,18 +547,6 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
-        name: "chunkInto",
-        synonyms: &["chunkinto"],
-        summary: "Like `chunk`, but the function is applied to a looped subcycle of the source pattern.",
-        description: "Like `chunk`, but the function is applied to a looped subcycle of the source pattern.",
-        params: &[],
-        examples: &["sound(\"bd sd ht lt bd - cp lt\").chunkInto(4, hurry(2))\n  .bank(\"tr909\")"],
-        tags: &["temporal"],
-        no_autocomplete: false,
-        deprecated: false,
-        origin: "rustel",
-    },
-    ReferenceEntry {
         name: "close",
         synonyms: &[],
         summary: "Falls from 1 to 0 over one cycle, then stays at 0.",
@@ -848,20 +836,6 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             "const drums = s(\"bd sd bd sd\")\nkick: drums.filterValues((v) => v.s === 'bd').duck(2)\nsnare: drums.filterValues((v) => v.s === 'sd')\nbass: s(\"saw!4\").note(\"G#1\").lpf(80).lpenv(4).orbit(2)",
         ],
         tags: &["internals"],
-        no_autocomplete: false,
-        deprecated: false,
-        origin: "rustel",
-    },
-    ReferenceEntry {
-        name: "fit",
-        synonyms: &[],
-        summary: "Makes the sample fit its event duration.",
-        description: "Makes the sample fit its event duration. Good for rhythmical loops like drum breaks.\nSimilar to `loopAt`.",
-        params: &[],
-        examples: &[
-            "samples({ rhodes: 'https://cdn.freesound.org/previews/132/132051_316502-lq.mp3' })\ns(\"rhodes/2\").fit()",
-        ],
-        tags: &["samples", "pitch"],
         no_autocomplete: false,
         deprecated: false,
         origin: "rustel",
@@ -1311,24 +1285,6 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         params: &[],
         examples: &["s(\"bd sd\").gain(\"0.25 0.5 1\").n(\"2 1 0\").logValues()"],
         tags: &["visualization"],
-        no_autocomplete: false,
-        deprecated: false,
-        origin: "rustel",
-    },
-    ReferenceEntry {
-        name: "loopAt",
-        synonyms: &["loopat"],
-        summary: "Makes the sample fit the given number of cycles by changing the speed.",
-        description: "Makes the sample fit the given number of cycles by changing the speed.",
-        params: &[ReferenceParam {
-            name: "factor",
-            r#type: "number | Pattern",
-            description: "number of cycles to fit the sample into",
-        }],
-        examples: &[
-            "samples({ rhodes: 'https://cdn.freesound.org/previews/132/132051_316502-lq.mp3' })\ns(\"rhodes\").loopAt(2)",
-        ],
-        tags: &["samples", "pitch"],
         no_autocomplete: false,
         deprecated: false,
         origin: "rustel",
@@ -1933,54 +1889,6 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         ],
         examples: &[],
         tags: &["combiners", "selectors"],
-        no_autocomplete: false,
-        deprecated: false,
-        origin: "rustel",
-    },
-    ReferenceEntry {
-        name: "plyForEach",
-        synonyms: &["plyforeach"],
-        summary: "The plyForEach function repeats each event the given number of times, applying the given function to each event.",
-        description: "The plyForEach function repeats each event the given number of times, applying the given function to each event.\nThis version of ply uses the iteration index as an argument to the function, similar to echoWith.",
-        params: &[
-            ReferenceParam {
-                name: "factor",
-                r#type: "number",
-                description: "how many times to repeat",
-            },
-            ReferenceParam {
-                name: "func",
-                r#type: "function",
-                description: "function to apply, given the pattern and the iteration index",
-            },
-        ],
-        examples: &[
-            "\"<0 [2 4]>\"\n.plyForEach(4, (p,n) => p.add(n*2))\n.scale(\"C:minor\").note()",
-        ],
-        tags: &["temporal"],
-        no_autocomplete: false,
-        deprecated: false,
-        origin: "rustel",
-    },
-    ReferenceEntry {
-        name: "plyWith",
-        synonyms: &["plywith"],
-        summary: "The plyWith function repeats each event the given number of times, applying the given function to each event.\\n",
-        description: "The plyWith function repeats each event the given number of times, applying the given function to each event.\\n",
-        params: &[
-            ReferenceParam {
-                name: "factor",
-                r#type: "number",
-                description: "how many times to repeat",
-            },
-            ReferenceParam {
-                name: "func",
-                r#type: "function",
-                description: "function to apply, given the pattern",
-            },
-        ],
-        examples: &["\"<0 [2 4]>\"\n.plyWith(4, (p) => p.add(2))\n.scale(\"C:minor\").note()"],
-        tags: &["temporal"],
         no_autocomplete: false,
         deprecated: false,
         origin: "rustel",

@@ -2748,8 +2748,7 @@ impl ScalarBackend {
             return;
         }
         self.offline_pools_warmed |= OFFLINE_POOL_STRETCH;
-        let mut planner = rustfft::FftPlanner::new();
-        let prototype = crate::stretch::Stretch::new(&mut planner);
+        let prototype = crate::stretch::Stretch::new();
         self.stretch_scratch = crate::stretch::StretchScratch::for_stretch(&prototype);
         self.stretch_pool = (0..16 * (1 + crate::backend::MAX_FX_STAGES))
             .map(|_| Box::new([prototype.clone(), prototype.clone()]))
@@ -2892,8 +2891,7 @@ impl AudioBackend for ScalarBackend {
             // pointer work. Building Stretch::new inside process_block was the
             // live-path xrun for `.stretch()`.
             {
-                let mut planner = rustfft::FftPlanner::new();
-                let prototype = crate::stretch::Stretch::new(&mut planner);
+                let prototype = crate::stretch::Stretch::new();
                 self.stretch_scratch = crate::stretch::StretchScratch::for_stretch(&prototype);
                 self.stretch_pool = (0..16 * (1 + crate::backend::MAX_FX_STAGES))
                     .map(|_| Box::new([prototype.clone(), prototype.clone()]))

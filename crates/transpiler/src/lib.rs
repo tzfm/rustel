@@ -444,18 +444,19 @@ impl OrdinaryStringLiteralRanges {
     }
 }
 
-/// Calls whose string argument names a device, a bank or a file and not a
-/// rhythm, with the position of that argument.
+/// Calls whose string argument names a device, a bank, a file or a setting
+/// and not a rhythm, with the position of that argument.
 ///
 /// Such a name is not mini-notation. Compiled as mini-notation,
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 32] = [
+const PORT_NAMED_CALLS: [(&str, usize); 44] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
     ("midimap", 0),
+    ("midimaps", 0),
     // baud, sendcrc, singlecharids, THEN the port.
     ("serial", 3),
     // username, password, topic, host, client.
@@ -474,13 +475,28 @@ const PORT_NAMED_CALLS: [(&str, usize); 32] = [
     ("mondi", 0),
     // WebSocket URL is an address, not mini-notation.
     ("websocket", 0),
-    // Custom control parameter name, not mini-notation.
+    // The name of a control.
     ("createParam", 0),
+    ("getControlName", 0),
+    // The kind of a modulator.
+    ("modulate", 0),
+    // The name of a random generator.
+    ("useRNG", 0),
+    // A voicing dictionary, and the names of a chord symbol.
+    ("addVoicings", 0),
+    ("registerVoicings", 0),
+    ("setVoicingRange", 0),
+    ("setDefaultVoicings", 0),
+    ("voicingAlias", 0),
+    ("voicingAlias", 1),
     // A bank to fetch and the base it hangs off: a URL and a path, both
     // of which mini-notation would cut into words at every space.
     ("samples", 0),
     ("samples", 1),
     ("loadSoundfont", 0),
+    // A bank with its alias, or the place of a map of them.
+    ("aliasBank", 0),
+    ("aliasBank", 1),
     // A sound to look up, as `bd:2`: the name of a sample, not a rhythm.
     ("getDuration", 0),
     ("getDur", 0),
@@ -1450,7 +1466,7 @@ pub const VISUAL_WIDGET_METHODS: &[&str] = &[
 /// [`VISUAL_WIDGET_METHODS`]. A reader of a score as written asks this. It
 /// leaves to the transpiler each text with a call that gets another form: a
 /// slider, a KabelSalat graph, a fetch of samples, sections with play marks,
-/// or a call whose string names a device or a file.
+/// or a call whose string names a device, a file or a setting.
 pub fn call_form(name: &str) -> CallForm {
     const TABLE_LEN: usize = 256;
     const TABLE_MASK: usize = TABLE_LEN - 1;
@@ -4148,10 +4164,11 @@ fn extract_pattern_placeholders(expression: &str) -> (String, Vec<String>) {
 
 fn normalize_kabel_expression(expression: &str) -> String {
     let trimmed = expression.trim();
-    let should_call =
-        (trimmed.starts_with("() =>") || trimmed.starts_with("()=>")) && trimmed.contains('{');
+    // A comment beside a function must not hide it, or take its call along.
+    let code = &trimmed[skip_trivia(trimmed.as_bytes(), 0)..];
+    let should_call = (code.starts_with("() =>") || code.starts_with("()=>")) && code.contains('{');
     let candidate = if should_call {
-        format!("({trimmed})()")
+        format!("({code}\n)()")
     } else {
         trimmed.to_string()
     };
@@ -5703,7 +5720,18 @@ mod tests {
             r#"const cc = await midin("Bass Station II")"#,
             r#"$: s("bd").midimap("my map")"#,
             r#"await samples("github:tidalcycles/dirt-samples")"#,
-            r#"await samples({ bd: ["bd.wav"] }, "https://example.test/audio/")"#,
+            r#"await samples({ bd: ['bd.wav'] }, "https://example.test/audio/")"#,
+            r#"aliasBank("github:someone/aliases")"#,
+            r#"aliasBank("RolandTR909", "my drums")"#,
+            r#"await midimaps("https://example.test/maps.json")"#,
+            r#"addVoicings("my chords", { m: ['0 3 7'] })"#,
+            r#"registerVoicings("my chords", { m: ['0 3 7'] })"#,
+            r#"setVoicingRange("my chords", ['c3', 'c5'])"#,
+            r#"setDefaultVoicings("my chords")"#,
+            r#"voicingAlias("^7", "M 7", {})"#,
+            r#"useRNG("precise")"#,
+            r#"getControlName("lpf")"#,
+            r#"$: s("bd").modulate("lfo", { rate: 1 })"#,
             r#"await loadOrc("local:custom voices.orc")"#,
             r#"const d = await getDuration("my kick:2")"#,
             r#"const d = await getDur("my kick:2")"#,
@@ -5723,24 +5751,11 @@ mod tests {
                 },
             );
             assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
-            // The rhythm is still mini-notation; the name beside it is not.
-            assert!(
-                !output.output.contains("m('Pilote IAC Bus 1'")
-                    && !output.output.contains("m('Arturia KeyStep 32'")
-                    && !output.output.contains("m('Bass Station II'")
-                    && !output.output.contains("m('my map'")
-                    && !output
-                        .output
-                        .contains("m('github:tidalcycles/dirt-samples'")
-                    && !output.output.contains("m('https://example.test/audio/'")
-                    && !output.output.contains("m('local:custom voices.orc'")
-                    && !output.output.contains("m('my kick:2'")
-                    && !output.output.contains("m('instr Bell")
-                    && !output.output.contains("m('/dev/tty.usbmodem 1'")
-                    && !output.output.contains("m('Valhalla Supermassive'")
-                    && !output.output.contains("m('Warm Pad'")
-                    && !output.output.contains("m('Serum 2'")
-                    && !output.output.contains("m('Bass One'"),
+            // The one rhythm of a lane is still mini-notation. The name
+            // beside it is not.
+            assert_eq!(
+                output.output.matches("m('").count(),
+                usize::from(source.starts_with("$:")),
                 "a name was parsed as a rhythm: {}",
                 output.output
             );
@@ -7198,6 +7213,21 @@ mod tests {
             transpile("foo.K(osc(2), .5)", &simple).output,
             "foo.worklet('osc(2)', 0.5);"
         );
+    }
+
+    #[test]
+    fn a_comment_beside_a_snippet_keeps_the_brackets_around_it() {
+        assert_eq!(
+            mondo::mondo_locations("bd sd // groove", 0, true),
+            [(0, 2), (3, 5)]
+        );
+        let output = |source| transpile(source, &TranspileOptions::default()).output;
+        for commented in [
+            "K(() => { sine(2).out() } // groove\n)",
+            "K(// groove\n() => { sine(2).out() })",
+        ] {
+            assert_eq!(output(commented), output("K(() => { sine(2).out() })"));
+        }
     }
 
     #[test]

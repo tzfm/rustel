@@ -30,7 +30,8 @@ const EUCLID: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EUCLID_ROT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "euclidRot",
@@ -59,7 +60,8 @@ const EUCLID_ROT: crate::reference::ReferenceEntry = crate::reference::Reference
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const BJORK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "bjork",
@@ -76,7 +78,8 @@ const BJORK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EUCLID_LEGATO: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "euclidLegato",
@@ -100,7 +103,8 @@ const EUCLID_LEGATO: crate::reference::ReferenceEntry = crate::reference::Refere
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EUCLID_LEGATO_ROT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "euclidLegatoRot",
@@ -129,7 +133,8 @@ const EUCLID_LEGATO_ROT: crate::reference::ReferenceEntry = crate::reference::Re
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const EUCLIDISH: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "euclidish",
@@ -158,7 +163,8 @@ const EUCLIDISH: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // -- euclidean rhythms ---------------------------------------------------

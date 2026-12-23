@@ -1170,6 +1170,91 @@ fn dynamic_register_names_are_not_guessed_and_static_typos_still_are() {
     );
 }
 
+/// A text that does not parse does not say what it registers, assigns or
+/// imports, so while a line is typed only the syntax is a finding. A typo in
+/// a score that parses is one, beside a broken mini-notation string too.
+#[test]
+fn calls_are_not_judged_while_a_line_is_typed() {
+    let compat = LintContext {
+        web_strudel_compat: true,
+        ..LintContext::default()
+    };
+    for (score, context) in [
+        (
+            "register('myWarp', (a, p) => p.lpf(a))\n$: note(\"c4\").myWarp(900)",
+            LintContext::default(),
+        ),
+        (
+            "await import('https://example.com/lib.js')\n$: riff(\"0 2\")",
+            LintContext::default(),
+        ),
+        (
+            "register('limit', (a, p) => p.gain(a))\n$: note(\"c4\").limit(1)",
+            compat,
+        ),
+    ] {
+        let checked = |source: &str| lint_with(source, Language::Strudel, None, &context);
+        assert!(checked(score).is_empty(), "{score}: {:?}", checked(score));
+        let typed = checked(&format!("{score}\n$: note(\"c4\""));
+        assert_eq!(typed.len(), 1, "{score}: {typed:?}");
+        assert_eq!(typed[0].level, Level::Syntax, "{score}: {typed:?}");
+    }
+
+    let typo = "$: note(\"c4\").lpff(900)";
+    for source in [typo.to_owned(), format!("{typo}\n$: s(\"bd [hh\")")] {
+        assert!(
+            check(&source)
+                .iter()
+                .any(|finding| finding.message.contains("unknown function `lpff`")),
+            "{source}: {:?}",
+            check(&source)
+        );
+    }
+}
+
+/// An object has methods of its own that this text does not name, so only a
+/// method of a pattern is judged.
+#[test]
+fn a_method_of_an_object_is_not_an_unknown_function() {
+    let setup =
+        LintContext::from_setup_sources(["globalThis.kit = () => ({ kick: () => s('bd') })"]);
+    let checked = |source: &str| lint_with(source, Language::Strudel, None, &setup);
+    for source in [
+        "$: note(\"c4\").mask(gamepad(0).btnSequence('dra'))",
+        "const gp = gamepad(0)\n$: note(\"c4\").mask(gp?.btnSequence('dra'))",
+        "$: note(\"c4\").mask(gamepad(0) // the \"left\" pad\n  .btnSequence('dra'))",
+        "$: note(new Date().getHours())",
+        "$: note((new Date()).getHours())",
+        "$: note(Fraction(1, 3).add(1).wholeCycle())",
+        "const haps = note(\"c4\").queryArc(0, 1)\n$: note(haps[0].wholeOrPart().begin)",
+        "$: note(\"c4\").filterHaps(h => h.hasOnset())",
+        "$: note(Array.from([60, 62]).toReversed()[0])",
+        "$: kit().kick()",
+    ] {
+        assert!(
+            checked(source).is_empty(),
+            "{source}: {:?}",
+            checked(source)
+        );
+    }
+    for source in [
+        "$: note(\"c4\").lpf(200).lpff(3)",
+        "$: (note(\"c4\")).lpff(3)",
+        "$: FXr(\"2\").lpff(3)",
+        "$: note(\"c4\").every(2, x => x.lpff(3))",
+        "const Bass = () => note(\"c2\")\n$: Bass().lpff(200)",
+        "const notes = [60, 62]\n\"<0 1>\".pick(notes).lpff(200)",
+        "const pad = gamepad(0)\n\"60 62\" // the lead\n  .lpff(200)",
+    ] {
+        let findings = checked(source);
+        assert_eq!(findings.len(), 1, "{source}: {findings:?}");
+        assert!(
+            findings[0].message.contains("unknown function `lpff`"),
+            "{source}: {findings:?}"
+        );
+    }
+}
+
 /// A tagged template is a call, so an unknown tag is an unknown call,
 /// while strudel.cc stand-in tags pass lint.
 #[test]
@@ -1483,7 +1568,9 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     assert_eq!(checked("s(\"abcde\") // .osc()").len(), 1);
     // A helper may route what it is handed, past what this text shows.
     assert!(checked("const ghost = p => p.osc()\n$: ghost(s(\"abcde\"))").is_empty());
+    assert!(checked("register('ghost', p => p.osc())\n$: s(\"abcde\").ghost()").is_empty());
     assert_eq!(checked("$: stack(s(\"abcde\"))").len(), 1);
+    assert_eq!(checked("$: s(\"abcde\").lpf(300)").len(), 1);
     // Csound and a plugin instrument read `s` their own way, or not at all.
     assert!(checked("note(\"c3\").csound(\"Meta\").s(\"pad\")").is_empty());
     assert!(checked("note(\"c3\").s(\"abcde\").vsti(\"dexed\")").is_empty());
@@ -2148,13 +2235,6 @@ fn a_regex_never_runs_past_the_end_of_its_line() {
         "let a = 1 + /\n$: s(    ).zzzq().slow(3/2)"
     );
     assert_eq!(literal_texts(source), [("hh", false)]);
-    assert!(
-        check(source)
-            .iter()
-            .any(|diagnostic| diagnostic.message == "unknown function `zzzq`"),
-        "{:?}",
-        check(source)
-    );
     // An escape cannot carry it over the newline either.
     let source = "let a = 1 + /\\\n$: s(\"hh\").slow(3/2)";
     assert_eq!(code_only(source), "let a = 1 + /\\\n$: s(    ).slow(3/2)");
