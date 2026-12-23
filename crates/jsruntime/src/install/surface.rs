@@ -215,7 +215,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "berlin",
         synonyms: &[],
-        summary: "Generates a continuous pattern of [berlin noise](conceived by Jame Coyne and Jade Rowland as a joke but turned out to be surprisingly cool and useful, like perl",
+        summary: "Generates a continuous pattern of berlin noise, like perlin noise but with sawtooth waves, in the range 0..1.",
         description: "Generates a continuous pattern of [berlin noise](conceived by Jame Coyne and Jade Rowland as a joke but turned out to be surprisingly cool and useful,\nlike perlin noise but with sawtooth waves), in the range 0..1.",
         params: &[],
         examples: &[
@@ -481,7 +481,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "choose2",
         synonyms: &[],
-        summary: "As with choose, but the pattern that this method is called on should be in the range -1 ..",
+        summary: "As with choose, but the pattern that this method is called on should be in the range -1 .. 1",
         description: "As with choose, but the pattern that this method is called on should be\nin the range -1 .. 1",
         params: &[ReferenceParam {
             name: "xs",
@@ -1173,7 +1173,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "keep",
         synonyms: &[],
-        summary: "When called on a pattern `a`, with a input pattern `b` (`a.keep(b)`), combines `a` and `b` such that anything defined in `a`, and anything defined in `b` that i",
+        summary: "When called on a pattern `a`, with a input pattern `b` (`a.keep(b)`), combines `a` and `b` such that anything defined in `a`, and anything defined in `b` that is *not* defined in `a` will be in the resulting pattern",
         description: "When called on a pattern `a`, with a input pattern `b` (`a.keep(b)`),\ncombines `a` and `b` such that anything defined in `a`,\nand anything defined in `b` that is *not* defined in `a`\nwill be in the resulting pattern\n\nThe structure is maintained from `a`,\nbecause the default pattern alignment is `in`,\nsee the section on `Pattern Alignment`\nin the technical manual in the docs\n\nThis is the inverse of `set`\n\nSee examples below",
         params: &[ReferenceParam {
             name: "pat",
@@ -2205,7 +2205,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "scrub",
         synonyms: &[],
-        summary: "Allows you to scrub an audio file like a tape loop by passing values that represents the position in the audio file in the optional array syntax ex: \"0.5:2\", th",
+        summary: "Allows you to scrub an audio file like a tape loop by passing values that represents the position in the audio file in the optional array syntax ex: \"0.5:2\", the second value controls the speed of playback",
         description: "Allows you to scrub an audio file like a tape loop by passing values that represents the position in the audio file\nin the optional array syntax ex: \"0.5:2\", the second value controls the speed of playback",
         params: &[],
         examples: &[

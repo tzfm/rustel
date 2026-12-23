@@ -109,7 +109,7 @@ const EUCLID_LEGATO: crate::reference::ReferenceEntry = crate::reference::Refere
 const EUCLID_LEGATO_ROT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "euclidLegatoRot",
     synonyms: &[],
-    summary: "Similar to `euclid`, but each pulse is held until the next pulse, so there will be no gaps, and has an additional parameter for 'rotating' the resulting sequenc",
+    summary: "Similar to `euclid`, but each pulse is held until the next pulse, so there will be no gaps, and has an additional parameter for 'rotating' the resulting sequence",
     description: "Similar to `euclid`, but each pulse is held until the next pulse,\nso there will be no gaps, and has an additional parameter for 'rotating'\nthe resulting sequence",
     params: &[
         crate::reference::ReferenceParam {
