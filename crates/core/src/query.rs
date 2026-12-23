@@ -8806,29 +8806,10 @@ impl Pattern {
 
             Node::XenPatterns(boxed) => xen::query_xen_patterns(&boxed.0, &boxed.1, state),
 
-            // The outer pattern is queried over CYCLE ZERO after shifting, so
-            // the slice boundaries are always cycle-relative.
-            Node::StepJoin(pat) => {
-                let sam = state.span.begin.sam();
-                let shifted = pat.early(sam);
-                let cycle = state.set_span(TimeSpan::new(Fraction::ZERO, Fraction::ONE));
-                let resolved = shifted.resolve_for_join(&cycle);
-                if budget_exhausted() {
-                    return Vec::new();
-                }
-                // Slicing calls `value.withHap(...)`, so a hap whose value
-                // is not a pattern is a `TypeError` here. At query time that
-                // reaches `queryArc` and empties the result; at construction
-                // time it escapes as a real throw - see `try_step_join`.
-                let resolved = match ResolvedHap::all_patterns(resolved) {
-                    Ok(resolved) => resolved,
-                    Err(value) => {
-                        signal_query_error(|| step_join_value_error(&value));
-                        return Vec::new();
-                    }
-                };
-                step_slices_pattern(&resolved).query(state)
-            }
+            Node::StepJoin(pat) => match step_joined(pat, state) {
+                Some(joined) => joined.query(state),
+                None => Vec::new(),
+            },
 
             // outerJoin semantics: the OUTER hap's whole survives.
             Node::PolyJoin(pat) => {
@@ -9572,10 +9553,25 @@ impl Pattern {
             }
             // `pure(pure(p)).join()` is a pattern of patterns again.
             Node::Join(cell, flags, mode) if self.holds_patterns(1) => {
-                resolve_nested_join(&plain_pattern(cell, *flags), *mode, state)
+                let outer = plain_pattern(cell, *flags).resolve_for_join(state);
+                resolve_nested_join(outer, *mode, state)
             }
             Node::JoinBoxed(boxed) if self.holds_patterns(1) => {
-                resolve_nested_join(&boxed.0, boxed.1, state)
+                resolve_nested_join(boxed.0.resolve_for_join(state), boxed.1, state)
+            }
+            Node::StepJoin(pat) if self.holds_patterns(1) => Some(
+                step_joined(pat, state)
+                    .map(|joined| joined.resolve_for_join(state))
+                    .unwrap_or_default(),
+            ),
+            // An outer join of patterns at the outer step count.
+            Node::PolyJoin(pat) if self.holds_patterns(1) => {
+                let steps = pat.steps();
+                let mut outer = pat.resolve_for_join(state);
+                for entry in &mut outer {
+                    entry.inner = entry.inner.take().map(|inner| poly_extend(&inner, steps));
+                }
+                resolve_nested_join(outer, JoinMode::Outer, state)
             }
             // `fastGap` on a pattern-of-patterns: the join must consume the
             // same compressed outer windows the query path produces, or
@@ -9669,6 +9665,7 @@ impl Pattern {
             | Node::PatternOfJs(_) => joins == 1,
             Node::Join(cell, flags, _) => plain_pattern(cell, *flags).holds_patterns(joins + 1),
             Node::JoinBoxed(boxed) => boxed.0.holds_patterns(joins + 1),
+            Node::StepJoin(pat) | Node::PolyJoin(pat) => pat.holds_patterns(joins + 1),
             Node::SplitQueries(cell, flags)
             | Node::FastSmall(cell, flags, ..)
             | Node::ShiftSmall(cell, flags, ..) => of(&plain_pattern(cell, *flags)),
@@ -10724,10 +10721,40 @@ fn resolve_slowcat_prime(
     .or_else(|| Some(Vec::new()))
 }
 
+/// The pattern that `stepJoin` makes for the cycle of `state`, or `None`
+/// after a refusal.
+///
+/// The outer pattern is queried over CYCLE ZERO after shifting, so the slice
+/// boundaries are always cycle-relative.
+#[inline(never)]
+fn step_joined(outer: &Pattern, state: &State) -> Option<Pattern> {
+    let shifted = outer.early(state.span.begin.sam());
+    let cycle = state.set_span(TimeSpan::new(Fraction::ZERO, Fraction::ONE));
+    let resolved = shifted.resolve_for_join(&cycle);
+    if budget_exhausted() {
+        return None;
+    }
+    // Slicing calls `value.withHap(...)`, so a hap whose value is not a
+    // pattern is a `TypeError` here. At query time that reaches `queryArc`
+    // and empties the result; at construction time it escapes as a real
+    // throw - see `try_step_join`.
+    match ResolvedHap::all_patterns(resolved) {
+        Ok(resolved) => Some(step_slices_pattern(&resolved)),
+        Err(value) => {
+            signal_query_error(|| step_join_value_error(&value));
+            None
+        }
+    }
+}
+
 /// The haps of a join whose values are patterns too, each with its pattern.
-fn resolve_nested_join(outer: &Pattern, mode: JoinMode, state: &State) -> Option<Vec<ResolvedHap>> {
+fn resolve_nested_join(
+    outer: Vec<ResolvedHap>,
+    mode: JoinMode,
+    state: &State,
+) -> Option<Vec<ResolvedHap>> {
     let mut resolved = Vec::new();
-    for ResolvedHap { hap: outer, inner } in outer.resolve_for_join(state) {
+    for ResolvedHap { hap: outer, inner } in outer {
         let Some(inner) = inner else {
             signal_query_error(|| "x.value.query is not a function".into());
             return Some(Vec::new());

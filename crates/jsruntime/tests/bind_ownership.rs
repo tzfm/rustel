@@ -356,6 +356,9 @@ fn a_join_finds_the_patterns_of_a_concatenation_and_of_a_join() {
             r#"pure(pure("c e")).squeezeJoin().squeezeJoin()"#,
             r#""c e""#,
         ),
+        (r#"pure(pure("c e")).stepJoin().join()"#, r#""c e""#),
+        (r#"pure(pure("c e")).stepJoin().stepJoin()"#, r#""c e""#),
+        (r#"pure(pure("c e")).polyJoin().join()"#, r#""c e""#),
     ] {
         let notes = |source: &str| {
             let rt = runtime();
