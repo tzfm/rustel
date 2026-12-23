@@ -1,6 +1,7 @@
 //! End-to-end checks for the native SuperCollider (`.scd`) frontend.
 #![cfg(feature = "supercollider")]
 
+use rustel_fraction::Fraction;
 use rustel_runtime::{EvaluateSource, Language, QUERY_WORKER_STACK_BYTES, ScoreEngine, Session};
 
 fn on_score_thread(test: impl FnOnce() + Send + 'static) {
@@ -329,6 +330,11 @@ fn inline_supercollider_in_strudel_renders_audio_recovers_on_error_and_cleans_up
             `
             note("c4 e4 g4 b4").scsynth("bell").fm(3.0)
         "#;
+        // The index of `.fm()` reaches the `modIndex` of the SynthDef.
+        session
+            .evaluate(&acid_via_sc.replace(".fm(3.0)", ""))
+            .expect("evaluate the score with the index of the SynthDef");
+        let own_index = session.render_pcm(0.25).expect("render the own index");
         session
             .evaluate(acid_via_sc)
             .expect("evaluate Strudel score with inline supercollider via .scsynth()");
@@ -337,6 +343,7 @@ fn inline_supercollider_in_strudel_renders_audio_recovers_on_error_and_cleans_up
             .render_pcm(0.25)
             .expect("render inline SC via .scsynth()");
         assert!(pcm_sc.iter().any(|s| s.abs() > 0.001));
+        assert_ne!(pcm_sc, own_index);
 
         // Compile error in inline supercollider must reject cleanly and leave the previous score playing.
         let broken = r#"
@@ -714,6 +721,38 @@ fn inline_strudel_multiblock_combinators_and_teardown_work() {
     });
 }
 
+/// What an inline block plays is a part of the score: a query and a render
+/// have it, beside the lanes and also when the block is the whole score. The
+/// callback of the lane still answers.
+#[test]
+fn a_query_and_a_render_have_what_an_inline_block_plays() {
+    on_score_thread(|| {
+        let mut session = Session::new().expect("session");
+        session.set_direct_diagnostic_logging(false);
+        let lane = "$: note(\"c4 e4\").fmap(v => ({ ...v, gain: 0 }))";
+        for block in [
+            r"scd`ProxySpace.push(s); ~pad = { SinOsc.ar(110, 0, 0.5) }; ~pad.play;`",
+            r"scd`Pbind(\degree, Pseq([0, 4], inf), \dur, 2).play;`",
+        ] {
+            for (score, lane_notes) in [
+                (format!("{block}\n{lane}"), 2),
+                (format!("$: {block}\n{lane}"), 2),
+                (block.to_owned(), 0),
+            ] {
+                session.evaluate(&score).expect("evaluate");
+                let haps = session.query(Fraction::ZERO, Fraction::ONE).expect("query");
+                let (played, notes): (Vec<_>, Vec<_>) = haps
+                    .iter()
+                    .partition(|hap| hap.value.get("sc_synth").is_some());
+                assert!(!played.is_empty(), "{score}");
+                assert_eq!(notes.len(), lane_notes, "{score}");
+                let pcm = session.render_pcm(0.5).expect("render");
+                assert!(pcm.iter().any(|sample| sample.abs() > 0.05), "{score}");
+            }
+        }
+    });
+}
+
 #[test]
 fn bus_group_fx_chain_with_pdef_and_duty_renders_audible_audio() {
     on_score_thread(|| {
@@ -930,5 +969,42 @@ note("c4 e4 g4 c5").s("kbell").gain(0.8)
             l_rms > 0.01 && r_rms > 0.01 && (l_rms / r_rms - 1.0).abs() < 0.25,
             "Pbind multichannel \\pan [-1, 1] must balance L and R, l_rms={l_rms} r_rms={r_rms}"
         );
+    });
+}
+
+/// Checks that a synth of a pattern plays with the level 0.5 when it reads its level by `level`.
+fn assert_level_heard(score: &str, level: &str, keys: &str) {
+    let play = |score: &str, level: &str, keys: &str| {
+        render_scd(&format!(
+            "{score} SynthDef(\\v, {{ Out.ar(0, SinOsc.ar(220) * {level} * \\amount.kr(0) ! 2) }}).add;
+             Pbind(\\instrument, \\v, \\amount, 1, {keys} \\dur, 0.5).play;"
+        ))
+    };
+    let heard = play(score, level, keys);
+    let expected = play("", "0.5", "");
+    let differ = |(a, b): (&f32, &f32)| (a - b).abs() > 1e-4;
+    assert_eq!(
+        heard.iter().zip(&expected).position(differ),
+        None,
+        "{level}"
+    );
+}
+
+#[test]
+fn a_synth_of_a_pattern_hears_the_proxies_that_it_reads() {
+    on_score_thread(|| {
+        // `\mid` reads `\src`, and none of them plays.
+        let proxies = "Ndef(\\src, { DC.kr(0.25) }); Ndef(\\mid, { DC.ar(2) * Ndef(\\src).kr });";
+        assert_level_heard(proxies, "Ndef(\\mid).ar", "");
+    });
+}
+
+#[test]
+fn a_synth_of_a_pattern_hears_the_control_buses_that_other_synths_write() {
+    on_score_thread(|| {
+        let buses = "~a = Bus.control(s, 1); ~b = Bus.control(s, 1);";
+        let score = format!("{buses} {{ Out.kr(~b, DC.kr(0.5)) }}.play;");
+        assert_level_heard(&score, "In.kr(~b)", "");
+        assert_level_heard(&score, "In.kr(\\bus.kr(0))", "\\bus, ~b,");
     });
 }

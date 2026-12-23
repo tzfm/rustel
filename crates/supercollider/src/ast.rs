@@ -30,6 +30,11 @@ pub struct Param {
     pub span: Span,
 }
 
+/// True for the name of a class. A variable starts with a small letter.
+pub fn is_class_name(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_uppercase())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
     Add,
@@ -113,6 +118,7 @@ pub enum ExprKind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    /// `if(a, b)` and `Class(a, b)`. The parser also gives this for `Class.new(a, b)`.
     Call {
         callee: Box<Expr>,
         args: Vec<Arg>,

@@ -27,6 +27,33 @@ fn write_slot(slots: &mut [DemandSlot], idx: usize, slot: DemandSlot) {
     }
 }
 
+/// Takes the next value from a stream inside a switch, or `None` at its end. The stream counts
+/// its own demands in its first slot, `at`.
+fn take_next(
+    spec: &DemandSpec,
+    at: usize,
+    slots: &mut [DemandSlot],
+    rng: &mut u64,
+    depth: usize,
+) -> Option<f64> {
+    let mut slot = read_slot(slots, at);
+    let idx = slot.taken;
+    slot.taken = idx.saturating_add(1);
+    write_slot(slots, at, slot);
+    let mut cursor = at;
+    let (value, done) = eval_demand_inner(spec, idx, slots, &mut cursor, rng, depth);
+    (!done).then_some(value)
+}
+
+/// The values of a stream from its start to its end, `limit` at most.
+pub(crate) fn demand_values(spec: &DemandSpec, limit: usize) -> Vec<f64> {
+    let mut slots = vec![DemandSlot::default(); spec.state_slot_count()];
+    let mut rng = 0;
+    std::iter::from_fn(|| take_next(spec, 0, &mut slots, &mut rng, 0))
+        .take(limit)
+        .collect()
+}
+
 #[inline]
 fn pick_i64_range(a: i64, b: i64, rng: &mut u64) -> i64 {
     let span = (i128::from(b) - i128::from(a)) as u128 + 1;
@@ -304,21 +331,52 @@ fn eval_demand_inner(
             write_slot(slots, slot_idx, slot);
             (val, done)
         }
-        DemandSpec::Switch { index, choices } => {
-            let (raw_idx, idx_done) = eval_demand_inner(index, idx, slots, cursor, rng, depth + 1);
+        DemandSpec::Switch {
+            index,
+            choices,
+            embed,
+        } => {
+            let index_at = *cursor;
+            let slots_of = |i: usize| {
+                let skipped = choices[..i].iter().map(DemandSpec::state_slot_count);
+                index_at + index.state_slot_count() + skipped.sum::<usize>()
+            };
+            *cursor = slots_of(choices.len());
             if choices.is_empty() {
                 return (0.0, true);
             }
-            let which = (finite_or(raw_idx, 0.0).round().max(0.0) as usize) % choices.len();
-            let mut out = (0.0, true);
-            for (i, choice) in choices.iter().enumerate() {
-                if i == which {
-                    out = eval_demand_inner(choice, idx, slots, cursor, rng, depth + 1);
-                } else {
-                    *cursor = cursor.saturating_add(choice.state_slot_count());
+            let choose = |slots: &mut [DemandSlot], rng: &mut u64| {
+                let raw = take_next(index, index_at, slots, rng, depth + 1)?;
+                let nearest = (finite_or(raw, 0.0) + 0.5).floor() as i64;
+                Some(nearest.rem_euclid(choices.len() as i64) as usize)
+            };
+            let take = |i: usize, slots: &mut [DemandSlot], rng: &mut u64| {
+                take_next(&choices[i], slots_of(i), slots, rng, depth + 1)
+            };
+            let mut slot = read_slot(slots, slot_idx);
+            let mut value = None;
+            if *embed {
+                if slot.last_idx == usize::MAX {
+                    slot.last_idx = choose(slots, rng).unwrap_or(0);
+                }
+                value = take(slot.last_idx, slots, rng);
+            }
+            if value.is_none()
+                && let Some(next) = choose(slots, rng)
+            {
+                value = take(next, slots, rng);
+                if *embed {
+                    // The choice that ended starts again when its turn comes back. It can be
+                    // the next one too, which then has no value for this demand.
+                    let end = slots_of(slot.last_idx + 1).min(slots.len());
+                    let start = slots_of(slot.last_idx).min(end);
+                    slots[start..end].fill(DemandSlot::default());
+                    slot.last_idx = next;
                 }
             }
-            (out.0, idx_done || out.1)
+            slot.val = value.unwrap_or(slot.val);
+            write_slot(slots, slot_idx, slot);
+            (slot.val, value.is_none())
         }
         DemandSpec::Table { values, index } => {
             let (raw_idx, idx_done) = eval_demand_inner(index, idx, slots, cursor, rng, depth + 1);

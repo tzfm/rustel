@@ -266,7 +266,7 @@ const AS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     description: "Sets properties in a batch.",
     params: &[crate::reference::ReferenceParam {
         name: "mapping",
-        r#type: "String | Array",
+        r#type: "string | string[]",
         description: "the control names that are set",
     }],
     examples: &[
@@ -288,7 +288,7 @@ const WHEN_KEY: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     params: &[
         crate::reference::ReferenceParam {
             name: "key",
-            r#type: "string | Array",
+            r#type: "string | string[]",
             description: "key or chord to listen for",
         },
         crate::reference::ReferenceParam {

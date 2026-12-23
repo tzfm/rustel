@@ -5,7 +5,8 @@
 //! port wrote itself say so in their own words.
 
 use super::{
-    Registry, add, add_fn, add_unpatternified, arg_fraction, arg_number, stepwise_input_refusal,
+    Registry, add, add_fn, add_unpatternified, arg_count, arg_number, arg_time,
+    stepwise_input_refusal, timed,
 };
 use crate::combinators as c;
 use crate::ops::PatOps;
@@ -453,7 +454,7 @@ const BRAK: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
 const SWING_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "swingBy",
     synonyms: &[],
-    summary: "The function `swingBy x n` breaks each cycle into `n` slices, and then delays events in the second half of each slice by the amount `x`, which is relative to th",
+    summary: "The function `swingBy x n` breaks each cycle into `n` slices, and then delays events in the second half of each slice by the amount `x`.",
     description: "The function `swingBy x n` breaks each cycle into `n` slices, and then delays events in the second half of each slice by the amount `x`, which is relative to the size of the (half) slice. So if `x` is 0 it does nothing, `0.5` delays for half the note duration, and 1 will wrap around to doing nothing again. The end result is a shuffle or swing-like rhythm",
     params: &[
         crate::reference::ReferenceParam {
@@ -955,7 +956,9 @@ pub(super) fn register(r: &mut Registry) {
         SLOW,
         2,
         false,
-        crate::native_combinator!(|args, pat| pat.slow_owned(arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("slow", || Ok(
+            pat.slow_owned(arg_time(args, 0)?)
+        ))),
     );
 
     add(
@@ -964,7 +967,7 @@ pub(super) fn register(r: &mut Registry) {
         EARLY,
         2,
         true,
-        crate::native_combinator!(|args, pat| pat.early(arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("early", || Ok(pat.early(arg_time(args, 0)?)))),
     );
 
     add(
@@ -973,7 +976,7 @@ pub(super) fn register(r: &mut Registry) {
         LATE,
         2,
         true,
-        crate::native_combinator!(|args, pat| pat.late(arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("late", || Ok(pat.late(arg_time(args, 0)?)))),
     );
 
     add(
@@ -982,7 +985,10 @@ pub(super) fn register(r: &mut Registry) {
         HURRY,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::hurry(&pat, arg_number(args, 0))),
+        crate::native_combinator!(|args, pat| timed("hurry", || {
+            arg_time(args, 0)?;
+            Ok(c::hurry(&pat, arg_number(args, 0)))
+        })),
     );
 
     add(
@@ -991,12 +997,12 @@ pub(super) fn register(r: &mut Registry) {
         CPS,
         2,
         false,
-        crate::native_combinator!(|args, pat| {
-            match arg_fraction(args, 0).checked_mul(Fraction::from(60)) {
+        crate::native_combinator!(|args, pat| timed("cps", || Ok(
+            match arg_time(args, 0)?.checked_mul(Fraction::from(60)) {
                 Some(cpm) => c::cpm(&pat, cpm),
                 None => stepwise_input_refusal("cps"),
             }
-        }),
+        ))),
     );
 
     add(
@@ -1005,7 +1011,10 @@ pub(super) fn register(r: &mut Registry) {
         CPM,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::cpm(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("cpm", || Ok(c::cpm(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add(
@@ -1014,9 +1023,9 @@ pub(super) fn register(r: &mut Registry) {
         COMPRESS,
         3,
         false,
-        crate::native_combinator!(
-            |args, pat| pat.compress(arg_fraction(args, 0), arg_fraction(args, 1))
-        ),
+        crate::native_combinator!(|args, pat| timed("compress", || Ok(
+            pat.compress(arg_time(args, 0)?, arg_time(args, 1)?)
+        ))),
     );
 
     add(
@@ -1025,11 +1034,11 @@ pub(super) fn register(r: &mut Registry) {
         BEAT,
         3,
         false,
-        crate::native_combinator!(|args, pat| c::beat(
+        crate::native_combinator!(|args, pat| timed("beat", || Ok(c::beat(
             &pat,
-            arg_fraction(args, 0),
-            arg_fraction(args, 1)
-        )),
+            arg_time(args, 0)?,
+            arg_time(args, 1)?
+        )))),
     );
 
     // `seed(n)`: constant-form withSeed. Patternified like every default
@@ -1076,9 +1085,9 @@ pub(super) fn register(r: &mut Registry) {
         FOCUS,
         3,
         false,
-        crate::native_combinator!(
-            |args, pat| pat.focus(arg_fraction(args, 0), arg_fraction(args, 1))
-        ),
+        crate::native_combinator!(|args, pat| timed("focus", || Ok(
+            pat.focus(arg_time(args, 0)?, arg_time(args, 1)?)
+        ))),
     );
 
     add(
@@ -1087,9 +1096,9 @@ pub(super) fn register(r: &mut Registry) {
         ZOOM,
         3,
         false,
-        crate::native_combinator!(
-            |args, pat| pat.zoom(arg_fraction(args, 0), arg_fraction(args, 1))
-        ),
+        crate::native_combinator!(|args, pat| timed("zoom", || Ok(
+            pat.zoom(arg_time(args, 0)?, arg_time(args, 1)?)
+        ))),
     );
 
     add(
@@ -1098,7 +1107,10 @@ pub(super) fn register(r: &mut Registry) {
         LINGER,
         2,
         true,
-        crate::native_combinator!(|args, pat| c::linger(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("linger", || Ok(c::linger(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add(
@@ -1107,7 +1119,10 @@ pub(super) fn register(r: &mut Registry) {
         PLY,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::ply(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("ply", || Ok(c::ply(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add(
@@ -1116,7 +1131,10 @@ pub(super) fn register(r: &mut Registry) {
         PRESS_BY,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::press_by(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("pressBy", || Ok(c::press_by(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add(
@@ -1134,7 +1152,10 @@ pub(super) fn register(r: &mut Registry) {
         SEGMENT,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::segment(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("segment", || Ok(c::segment(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add(
@@ -1143,7 +1164,11 @@ pub(super) fn register(r: &mut Registry) {
         ITER,
         2,
         true,
-        crate::native_combinator!(|args, pat| c::iter(&pat, arg_fraction(args, 0), false)),
+        crate::native_combinator!(|args, pat| timed("iter", || Ok(c::iter(
+            &pat,
+            arg_time(args, 0)?,
+            false
+        )))),
     );
 
     add(
@@ -1152,7 +1177,11 @@ pub(super) fn register(r: &mut Registry) {
         ITER_BACK,
         2,
         true,
-        crate::native_combinator!(|args, pat| c::iter(&pat, arg_fraction(args, 0), true)),
+        crate::native_combinator!(|args, pat| timed("iterBack", || Ok(c::iter(
+            &pat,
+            arg_time(args, 0)?,
+            true
+        )))),
     );
 
     add(
@@ -1161,7 +1190,9 @@ pub(super) fn register(r: &mut Registry) {
         REPEAT_CYCLES,
         2,
         true,
-        crate::native_combinator!(|args, pat| pat.repeat_cycles(arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("repeatCycles", || Ok(
+            pat.repeat_cycles(arg_time(args, 0)?)
+        ))),
     );
     add_unpatternified(
         r,
@@ -1205,11 +1236,11 @@ pub(super) fn register(r: &mut Registry) {
         SWING_BY,
         3,
         false,
-        crate::native_combinator!(|args, pat| c::swing_by(
+        crate::native_combinator!(|args, pat| timed("swingBy", || Ok(c::swing_by(
             &pat,
-            arg_fraction(args, 0),
-            arg_fraction(args, 1)
-        )),
+            arg_time(args, 0)?,
+            arg_time(args, 1)?
+        )))),
     );
 
     add(
@@ -1218,7 +1249,10 @@ pub(super) fn register(r: &mut Registry) {
         SWING,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::swing(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("swing", || Ok(c::swing(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add(
@@ -1227,11 +1261,11 @@ pub(super) fn register(r: &mut Registry) {
         RIBBON,
         3,
         false,
-        crate::native_combinator!(|args, pat| c::ribbon(
+        crate::native_combinator!(|args, pat| timed("ribbon", || Ok(c::ribbon(
             &pat,
-            arg_fraction(args, 0),
-            arg_fraction(args, 1)
-        )),
+            arg_time(args, 0)?,
+            arg_time(args, 1)?
+        )))),
     );
 
     add_fn(
@@ -1285,7 +1319,10 @@ pub(super) fn register(r: &mut Registry) {
         PACE,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::pace(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("pace", || Ok(c::pace(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add_fn(
@@ -1294,11 +1331,11 @@ pub(super) fn register(r: &mut Registry) {
         INSIDE,
         3,
         false,
-        super::native_transformer!(1, |args, func, pat| c::inside(
+        super::native_transformer!(1, |args, func, pat| timed("inside", || Ok(c::inside(
             &pat,
-            arg_fraction(args, 0),
+            arg_time(args, 0)?,
             func
-        )),
+        )))),
     );
 
     add_fn(
@@ -1307,11 +1344,11 @@ pub(super) fn register(r: &mut Registry) {
         OUTSIDE,
         3,
         false,
-        super::native_transformer!(1, |args, func, pat| c::outside(
+        super::native_transformer!(1, |args, func, pat| timed("outside", || Ok(c::outside(
             &pat,
-            arg_fraction(args, 0),
+            arg_time(args, 0)?,
             func
-        )),
+        )))),
     );
 
     add_fn(
@@ -1320,11 +1357,11 @@ pub(super) fn register(r: &mut Registry) {
         OFF,
         3,
         false,
-        super::native_transformer!(1, |args, func, pat| c::off(
+        super::native_transformer!(1, |args, func, pat| timed("off", || Ok(c::off(
             &pat,
-            arg_fraction(args, 0),
+            arg_time(args, 0)?,
             func
-        )),
+        )))),
     );
 
     add(
@@ -1333,13 +1370,13 @@ pub(super) fn register(r: &mut Registry) {
         ECHO,
         4,
         false,
-        crate::native_combinator!(|args, pat| c::echo(
+        crate::native_combinator!(|args, pat| timed("echo", || Ok(c::echo(
             &pat,
             arg_number(args, 0) as i64,
-            arg_fraction(args, 1),
+            arg_time(args, 1)?,
             arg_number(args, 2),
             "echo"
-        )),
+        )))),
     );
 
     add(
@@ -1348,13 +1385,13 @@ pub(super) fn register(r: &mut Registry) {
         STUT,
         4,
         false,
-        crate::native_combinator!(|args, pat| c::echo(
+        crate::native_combinator!(|args, pat| timed("stut", || Ok(c::echo(
             &pat,
             arg_number(args, 0) as i64,
-            arg_fraction(args, 2),
+            arg_time(args, 2)?,
             arg_number(args, 1),
             "stut"
-        )),
+        )))),
     );
 
     add_fn(
@@ -1363,13 +1400,13 @@ pub(super) fn register(r: &mut Registry) {
         ECHO_WITH,
         4,
         false,
-        super::native_transformer!(2, |args, func, pat| c::echo_with(
+        super::native_transformer!(2, |args, func, pat| timed("echoWith", || Ok(c::echo_with(
             &pat,
             arg_number(args, 0) as i64,
-            arg_fraction(args, 1),
+            arg_time(args, 1)?,
             func,
             "echoWith"
-        )),
+        )))),
     );
 
     add_fn(
@@ -1378,12 +1415,12 @@ pub(super) fn register(r: &mut Registry) {
         WITHIN,
         4,
         false,
-        super::native_transformer!(2, |args, func, pat| c::within(
+        super::native_transformer!(2, |args, func, pat| timed("within", || Ok(c::within(
             &pat,
-            arg_fraction(args, 0),
-            arg_fraction(args, 1),
+            arg_time(args, 0)?,
+            arg_time(args, 1)?,
             func
-        )),
+        )))),
     );
 
     add(
@@ -1392,11 +1429,11 @@ pub(super) fn register(r: &mut Registry) {
         LOOP_AT_CPS,
         3,
         false,
-        crate::native_combinator!(|args, pat| c::loop_at_cps(
+        crate::native_combinator!(|args, pat| timed("loopAtCps", || Ok(c::loop_at_cps(
             &pat,
-            arg_fraction(args, 0),
+            arg_time(args, 0)?,
             arg_number(args, 1)
-        )),
+        )))),
     );
 
     add(
@@ -1405,7 +1442,10 @@ pub(super) fn register(r: &mut Registry) {
         STRIATE,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::striate(&pat, arg_number(args, 0) as i64)),
+        crate::native_combinator!(|args, pat| timed("striate", || Ok(c::striate(
+            &pat,
+            arg_count(args, 0)?
+        )))),
     );
 
     add(
@@ -1414,7 +1454,10 @@ pub(super) fn register(r: &mut Registry) {
         CHOP,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::chop(&pat, arg_number(args, 0) as i64)),
+        crate::native_combinator!(|args, pat| timed("chop", || Ok(c::chop(
+            &pat,
+            arg_count(args, 0)?
+        )))),
     );
 
     add(
@@ -1423,7 +1466,10 @@ pub(super) fn register(r: &mut Registry) {
         SHUFFLE,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::shuffle(&pat, arg_number(args, 0) as i64)),
+        crate::native_combinator!(|args, pat| timed("shuffle", || Ok(c::shuffle(
+            &pat,
+            arg_count(args, 0)?
+        )))),
     );
 
     add(
@@ -1432,6 +1478,9 @@ pub(super) fn register(r: &mut Registry) {
         SCRAMBLE,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::scramble(&pat, arg_number(args, 0) as i64)),
+        crate::native_combinator!(|args, pat| timed("scramble", || Ok(c::scramble(
+            &pat,
+            arg_count(args, 0)?
+        )))),
     );
 }

@@ -28,7 +28,8 @@ const PLUGIN_REFRESH: Duration = Duration::from_millis(1_000);
 const PLUGIN_LOADING_REFRESH: Duration = Duration::from_millis(100);
 
 /// The plugin rows of the memory breakdown: each plugin of the host in its
-/// load, loaded, or failed. A loaded plugin with the fault of a copy says
+/// load, loaded, or failed. The facts come in the order of their use, as a
+/// narrow column cuts the end. A loaded plugin with the fault of a copy says
 /// the fault last.
 fn plugin_memory(plugins: &[PluginInfo]) -> Vec<PluginMemory> {
     plugins
@@ -50,12 +51,7 @@ fn plugin_memory(plugins: &[PluginInfo]) -> Vec<PluginMemory> {
                         .map(|fault| format!(" · {fault}"))
                         .unwrap_or_default();
                     format!(
-                        "{name} · {} · {} running · {} ms{latency}{fault}",
-                        if plugin.instrument {
-                            "instrument"
-                        } else {
-                            "effect"
-                        },
+                        "{name} · {} running · {} ms{latency}{fault}",
                         plugin.running,
                         plugin.load_time.as_millis()
                     )
@@ -63,9 +59,11 @@ fn plugin_memory(plugins: &[PluginInfo]) -> Vec<PluginMemory> {
                 Status::Failed(reason) => format!("{name} · failed: {reason}"),
                 Status::Found | Status::Loading => format!("{name} · loading"),
             };
+            let loaded = plugin.status == Status::Ready;
             PluginMemory {
                 label,
-                loaded: plugin.status == Status::Ready,
+                loaded,
+                idle: loaded && plugin.running == 0 && plugin.fault.is_none(),
             }
         })
         .collect()
@@ -1747,10 +1745,11 @@ mod tests {
 
     /// The memory breakdown has one row for each plugin the host loaded, and
     /// no row for a plugin the host only found. A plugin is in the Studio
-    /// process and has no figure of its own. A row shows the latency of the
-    /// copies of its plugin when the latency is above 0. A copy that did not
-    /// start gives the row of its plugin the fault, and a new scan takes the
-    /// fault away. An unload takes the rows away.
+    /// process and has no figure of its own. A plugin with a copy is above
+    /// one with none. A row shows the latency of the copies of its plugin
+    /// when the latency is above 0. A copy that did not start gives the row
+    /// of its plugin the fault, and a new scan takes the fault away. An
+    /// unload takes the rows away.
     #[test]
     fn a_loaded_plugin_is_a_row_of_the_memory_breakdown() {
         let folder = tempfile::tempdir().unwrap();
@@ -1771,44 +1770,46 @@ mod tests {
         assert!(plugin_memory(&host.plugins()).is_empty());
 
         host.resolve(rustel_vst3_fixture::NAME, true);
-        let figures = MemoryFigures {
-            plugins: plugin_memory(&host.plugins()),
-            ..MemoryFigures::default()
+        let labels = || {
+            let rows = memory::rows(&MemoryFigures {
+                plugins: plugin_memory(&host.plugins()),
+                ..MemoryFigures::default()
+            });
+            let section = rows.iter().position(|row| row.label == "plugins");
+            let [heading, first, second, ..] = &rows[section.expect("a plugin section")..] else {
+                panic!("2 plugin rows under the heading: {rows:#?}");
+            };
+            assert_eq!(heading.value, "2 loaded in process");
+            [first.label.clone(), second.label.clone()]
         };
-        let rows = memory::rows(&figures);
-        let section = rows.iter().position(|row| row.label == "plugins");
-        let [heading, effect, tone, ..] = &rows[section.expect("a plugin section")..] else {
-            panic!("2 plugin rows under the heading: {rows:#?}");
-        };
-        assert_eq!(heading.value, "2 loaded");
-        let facts = "Rustel Fixture · effect · 0 running · ";
-        assert!(effect.label.starts_with(facts), "{}", effect.label);
-        assert_eq!(effect.value, "in process");
-        let facts = "Rustel Fixture Tone · instrument · 0 running · ";
-        assert!(tone.label.starts_with(facts), "{}", tone.label);
-        assert_eq!(tone.value, "in process");
+        let [effect, tone] = labels();
+        let facts = "Rustel Fixture · 0 running · ";
+        assert!(effect.starts_with(facts), "{effect}");
+        let facts = "Rustel Fixture Tone · 0 running · ";
+        assert!(tone.starts_with(facts), "{tone}");
         // No copy ran, so the row has no latency.
-        assert!(effect.label.ends_with(" ms"), "{}", effect.label);
+        assert!(effect.ends_with(" ms"), "{effect}");
 
-        // The copy of the effect plays the default preset, and its row shows
-        // the delay as the latency. The copy of the instrument has a latency
-        // of 0, and its row shows none.
+        // The copy of the instrument has a latency of 0, and its row shows
+        // none. The copy of the effect plays the default preset, and its row
+        // shows the delay as the latency.
         let rate = 48_000;
-        let slot = rustel_audio::InsertSlot::effect(1, 0);
-        host.prepare(rustel_vst3_fixture::NAME, None, false, rate, slot);
         let slot = rustel_audio::InsertSlot::instrument(1);
         host.prepare(rustel_vst3_fixture::TONE_NAME, None, true, rate, slot);
         host.wait_idle();
-        let [effect, tone] = &plugin_memory(&host.plugins())[..] else {
-            panic!("2 plugin rows");
-        };
-        let facts = "Rustel Fixture · effect · 1 running · ";
-        assert!(effect.label.starts_with(facts), "{}", effect.label);
+        let [tone, effect] = labels();
+        let facts = "Rustel Fixture Tone · 1 running · ";
+        assert!(tone.starts_with(facts), "{tone}");
+        assert!(tone.ends_with(" ms"), "{tone}");
+        assert!(effect.starts_with("Rustel Fixture · 0 running"), "{effect}");
+        let slot = rustel_audio::InsertSlot::effect(1, 0);
+        host.prepare(rustel_vst3_fixture::NAME, None, false, rate, slot);
+        host.wait_idle();
+        let [effect, _] = labels();
+        let facts = "Rustel Fixture · 1 running · ";
+        assert!(effect.starts_with(facts), "{effect}");
         let latency = " ms · latency 1024 samples";
-        assert!(effect.label.ends_with(latency), "{}", effect.label);
-        let facts = "Rustel Fixture Tone · instrument · 1 running · ";
-        assert!(tone.label.starts_with(facts), "{}", tone.label);
-        assert!(tone.label.ends_with(" ms"), "{}", tone.label);
+        assert!(effect.ends_with(latency), "{effect}");
 
         // A copy that did not start gives the row of its plugin the fault,
         // and a new scan takes the fault away with the failed build.

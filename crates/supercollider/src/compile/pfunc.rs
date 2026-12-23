@@ -1,5 +1,6 @@
 use super::*;
 use crate::compile::value::num_eq;
+use std::borrow::Cow;
 
 type PfuncEvalFn = Arc<
     dyn Fn(&HashMap<String, PatVal>, Option<&PatVal>, &[PatVal], &mut PatRng, &mut usize) -> PatVal
@@ -46,6 +47,7 @@ fn pat_val_eq(a: &PatVal, b: &PatVal, depth: usize) -> bool {
             num_eq(*x, *y, 1e-12)
         }
         (PatVal::Sym(x), PatVal::Sym(y)) => x == y,
+        (PatVal::Nil, PatVal::Nil) => true,
         (PatVal::Array(xs), PatVal::Array(ys)) => {
             xs.len() == ys.len()
                 && xs
@@ -229,14 +231,10 @@ impl ProgramCompiler {
                 Ok(const_eval_fn(val))
             }
             ExprKind::Bool(b) => Ok(const_eval_fn(if *b { 1.0 } else { 0.0 })),
-            ExprKind::Nil => Ok(Arc::new(|_, _, _, _, _| PatVal::Rest(0.25))),
+            ExprKind::Nil => Ok(Arc::new(|_, _, _, _, _| PatVal::Nil)),
             ExprKind::Inf => Ok(const_eval_fn(f64::INFINITY)),
             ExprKind::Symbol(s) | ExprKind::String(s) => {
-                let val = if s == "rest" {
-                    PatVal::Rest(0.25)
-                } else {
-                    PatVal::Sym(s.clone())
-                };
+                let val = PatVal::Sym(s.clone());
                 Ok(Arc::new(move |_, _, _, _, budget| {
                     if !charge_pat_val(&val, budget) {
                         return PatVal::Num(0.0);
@@ -307,13 +305,13 @@ impl ProgramCompiler {
                     .eval_sym_or_str(index)
                     .unwrap_or_else(|| "degree".to_owned());
                 Ok(Arc::new(move |ev, _, _, _, budget| {
-                    let Some(val) = ev.get(&key) else {
+                    let Some(val) = event_value(ev, &key) else {
                         return PatVal::Num(0.0);
                     };
-                    if !charge_pat_val(val, budget) {
+                    if !charge_pat_val(&val, budget) {
                         return PatVal::Num(0.0);
                     }
-                    val.clone()
+                    val.into_owned()
                 }))
             }
             ExprKind::Index { .. } => {
@@ -371,13 +369,17 @@ impl ProgramCompiler {
                         method.clone()
                     };
                     return Ok(Arc::new(move |ev, input, _, _, budget| {
-                        let Some(val) = ev.get(&key).or(input) else {
+                        let val = match input {
+                            Some(input) if !ev.contains_key(&key) => Some(Cow::Borrowed(input)),
+                            _ => event_value(ev, &key),
+                        };
+                        let Some(val) = val else {
                             return PatVal::Num(0.0);
                         };
-                        if !charge_pat_val(val, budget) {
+                        if !charge_pat_val(&val, budget) {
                             return PatVal::Num(0.0);
                         }
-                        val.clone()
+                        val.into_owned()
                     }));
                 }
                 if method == "if" {
@@ -691,11 +693,8 @@ impl ProgramCompiler {
                 }))
             }
             ExprKind::Call { callee, args } if ident_name(callee) == Some("Rest") => {
-                let d = self
-                    .eval_arg_num(args, 0)
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(0.25);
-                Ok(Arc::new(move |_, _, _, _, _| PatVal::Rest(d)))
+                let beats = self.rest_beats(args);
+                Ok(Arc::new(move |_, _, _, _, _| PatVal::Rest(beats)))
             }
             ExprKind::Call { callee, .. } => {
                 let name = ident_name(callee).unwrap_or("?");
@@ -750,7 +749,7 @@ impl ProgramCompiler {
                             return PatVal::Num(0.0);
                         }
                         let lv = l(ev, input, locals, rng, budget);
-                        if matches!(lv, PatVal::Rest(_)) {
+                        if lv == PatVal::Nil {
                             r(ev, input, locals, rng, budget)
                         } else {
                             lv

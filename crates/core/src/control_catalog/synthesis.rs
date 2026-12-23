@@ -221,7 +221,7 @@ pub(super) const SLIDE: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"zzfx\").note(\"c4\").slide(\"0 0.5 -0.5 1\")",
+            "s(\"zzfx*4\").note(\"c4\").slide(\"0 0.5 -0.5 1\")",
         ],
         tags: &["control", "synth"],
         no_autocomplete: false,
@@ -271,7 +271,7 @@ pub(super) const CURVE: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"z_sine*2\").note(\"c3 e3\").curve(\"0 0.5 1 2\")",
+            "s(\"z_sine*4\").note(\"c3 e3\").curve(\"0 0.5 1 2\")",
         ],
         tags: &["control", "synth"],
         no_autocomplete: false,
@@ -296,7 +296,7 @@ pub(super) const SLIDE_2: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"zzfx\").note(\"c4\").slide(\"0 0.5 -0.5 1\")",
+            "s(\"zzfx*4\").note(\"c4\").slide(\"0 0.5 -0.5 1\")",
         ],
         tags: &["control", "synth"],
         no_autocomplete: false,
@@ -321,7 +321,7 @@ pub(super) const DELTA_SLIDE: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"zzfx\").note(\"c4\").deltaSlide(\"0 0.2 -0.2\")",
+            "s(\"zzfx*3\").note(\"c4\").deltaSlide(\"0 0.2 -0.2\")",
         ],
         tags: &["control", "synth"],
         no_autocomplete: false,
@@ -346,7 +346,7 @@ pub(super) const PITCH_JUMP: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"zzfx*2\").note(\"c3\").pitchJump(\"0 4 0 7\")",
+            "s(\"zzfx*4\").note(\"c3\").pitchJump(\"0 4 0 7\")",
         ],
         tags: &["control", "synth"],
         no_autocomplete: false,
@@ -421,7 +421,7 @@ pub(super) const ZMOD: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"z_sine*2\").note(\"c3\").zmod(\"0 20 60\")",
+            "s(\"z_sine*3\").note(\"c3\").zmod(\"0 20 60\")",
         ],
         tags: &["control", "synth"],
         no_autocomplete: false,
@@ -471,7 +471,7 @@ pub(super) const ZDELAY: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"zzfx\").note(\"c3 e3\").zdelay(\"0 0.5\")",
+            "note(\"c3 e3\").s(\"zzfx\").zdelay(\"0 0.5\")",
         ],
         tags: &["control", "synth"],
         no_autocomplete: false,
@@ -496,7 +496,7 @@ pub(super) const ZZFX: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"zzfx\").note(\"c3 eb3 g3\").zzfx([1, .05, 220, 0, 0, .1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0])",
+            "note(\"c3 eb3 g3\").s(\"zzfx\").zzfx([1, .05, 220, 0, 0, .1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0])",
             "s(\"zzfx*4\").zzfx([1, .05, 220, 0, 0, .1, 2])",
         ],
         tags: &["control", "synth"],

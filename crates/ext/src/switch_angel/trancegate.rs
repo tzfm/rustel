@@ -3,10 +3,10 @@ use rustel_core::combinators as c;
 use rustel_core::compose::ComposeOp;
 use rustel_core::ops::PatOps;
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
-use rustel_core::register::{DeclaredIn, Registry, add_in};
+use rustel_core::register::{DeclaredIn, Registry, add_in, time, timed};
 use rustel_fraction::Fraction;
 
-use super::shared::{binary_in, clip, fraction, scalar, signal};
+use super::shared::{binary_in, clip, scalar, signal};
 use super::{NativeExtensionOperand, ORIGIN, fill_pattern};
 
 pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
@@ -34,13 +34,25 @@ pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
     "rhythm"
 );
 
-pub(super) fn ribbon_pattern<P: PatOps>(pattern: &P, offset: &P, cycles: &P) -> P {
+/// The ribbon of the gate that the function `name` makes.
+pub(super) fn ribbon_pattern<P: PatOps>(
+    name: &'static str,
+    pattern: &P,
+    offset: &P,
+    cycles: &P,
+) -> P {
     let pattern = pattern.clone();
     let cycles = cycles.clone();
     offset.inner_bind(move |offset| {
-        let pattern = pattern.clone();
-        let offset = fraction(offset);
-        cycles.inner_bind(move |cycles| c::ribbon(&pattern, offset, fraction(cycles)))
+        timed(name, || {
+            let pattern = pattern.clone();
+            let offset = time(Some(offset))?;
+            Ok(cycles.inner_bind(move |cycles| {
+                timed(name, || {
+                    Ok(c::ribbon(&pattern, offset, time(Some(cycles))?))
+                })
+            }))
+        })
     })
 }
 
@@ -62,7 +74,7 @@ fn apply<P: PatOps + NativeExtensionOperand>(args: &[P], pattern: &P) -> P {
     );
     let gate = c::map_numeral(&gate, rustel_core::util::js_round);
     let gate = c::segment(&gate, Fraction::int(16));
-    let gate = ribbon_pattern(&gate, seed, length);
+    let gate = ribbon_pattern("trancegate", &gate, seed, length);
     clip(&fill_pattern(&c::struct_with(pattern, &gate)), 0.7)
 }
 

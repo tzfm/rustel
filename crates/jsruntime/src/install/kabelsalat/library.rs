@@ -354,8 +354,8 @@ pub(super) fn dispatch<'js>(
             } else {
                 1
             };
-            let scope =
-                graph::get_node(ctx, "scope", vec![input, value(1), number(channels as f64)])?;
+            let id = default_argument(ctx, &args, 1, 0.0);
+            let scope = graph::get_node(ctx, "scope", vec![input, id, number(channels as f64)])?;
             let outputs = if graph::is_poly(&scope)? {
                 graph::inputs(ctx, &scope)?
             } else {

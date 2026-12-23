@@ -192,26 +192,15 @@ impl App {
             )
     }
 
-    /// Dotted documentation rows belong to an object argument rather than
-    /// taking another positional slot. Select such a row only for its own
-    /// field, so `lfo({ control: "…", shape: "…" }, "id")` completes
-    /// the shape alone. A declared rest parameter keeps its later slots.
+    /// The parameter a string fills. In an object argument that is the dotted
+    /// row of its own field, so `lfo({ control: "…", shape: "…" }, "id")`
+    /// completes the shape alone.
     fn string_parameter_at_argument<'a>(
         &self,
         entry: &'a super::super::reference::Entry,
         argument: usize,
     ) -> Option<&'a super::super::reference::Param> {
-        let mut positional = entry
-            .params
-            .iter()
-            .filter(|param| !param.name.trim_start_matches("...").contains('.'))
-            .enumerate();
-        let param = positional.find_map(|(index, param)| {
-            (index == argument
-                || (index < argument
-                    && (param.name.starts_with("...") || param.r#type.starts_with("..."))))
-            .then_some(param)
-        })?;
+        let param = entry.parameter_at(argument)?;
         let Some(key) = self.object_key_before_string_at_caret() else {
             return Some(param);
         };

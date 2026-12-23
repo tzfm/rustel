@@ -633,6 +633,40 @@ fn rejected_scores_do_not_publish_candidate_module_settings() {
     runtime.clear_active();
 }
 
+/// A score that does not go in play gives back the gain curve, and a curve
+/// that ends lets the native tier take the next score.
+#[test]
+fn a_refused_score_leaves_no_gain_curve() {
+    let _serial = serialize_settings_tests();
+    let runtime = runtime_with_native_surface();
+    let evaluate = |source: &str| runtime.evaluate_score(source, &TranspileOptions::default());
+    let gain = |curve: &str| {
+        evaluate(&format!("{curve}$: s('x').gain(0.5)")).expect("score");
+        let haps = runtime
+            .query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
+            .expect("query");
+        haps[0].value.get("gain").cloned()
+    };
+    let half = Some(Value::F64(0.5));
+    assert_eq!(gain(""), half);
+    runtime.snapshot_active_as_last_good();
+
+    evaluate("setGainCurve(x => 0); throw new Error('reject')").expect_err("thrown");
+    assert_eq!(gain(""), half);
+    assert_eq!(gain("setGainCurve(x => 0);"), Some(Value::F64(0.0)));
+    runtime
+        .restore_last_good_active()
+        .expect("refused by the host");
+    assert_eq!(gain(""), half);
+
+    assert_eq!(gain("setGainCurve(x => x * x);"), Some(Value::F64(0.25)));
+    runtime.snapshot_active_as_last_good();
+    assert_eq!(gain(""), Some(Value::F64(0.25)), "a curve in play stays");
+    evaluate("setGainCurve(123); s('x')").expect_err("no function");
+    assert_eq!(gain("setGainCurve();"), half);
+    runtime.clear_active();
+}
+
 #[test]
 fn session_candidate_settings_remain_detached_until_publication() {
     let _serial = serialize_settings_tests();

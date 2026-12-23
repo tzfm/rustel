@@ -174,6 +174,7 @@ impl StudioEngine {
     pub fn set_clock_out(&mut self, port: Option<&str>) -> Result<(), String> {
         // Dropping the old clock ends it with a Stop when it was playing.
         self.clock_out = None;
+        self.clock_echo_said = false;
         if let Some(port) = port {
             self.clock_out = Some(ClockOut::open(port)?);
         }
@@ -216,9 +217,15 @@ impl StudioEngine {
         self.midi_offsets.effective_secs(port)
     }
 
-    /// Follow MIDI clock from a port, or from none.
+    /// Follow MIDI clock from a port, or from none. A port leaves the Link
+    /// session: one outside clock leads at a time.
     pub fn set_clock_in(&mut self, port: Option<&str>) -> Result<(), String> {
+        if port.is_some() {
+            self.set_link(false)?;
+        }
         let released = self.clock_in.take().is_some();
+        self.follower = midi_clock::Follower::default();
+        self.clock_echo_said = false;
         self.clock_locked = false;
         self.clock_external_cps = None;
         self.clock_led = false;
@@ -313,28 +320,44 @@ impl StudioEngine {
         }
     }
 
-    /// The MIDI clock in, unless Link is being followed instead.
+    /// The MIDI clock in. This studio's own clock out, back over a loop, is
+    /// no outside clock.
     pub(super) fn follow_clock_in(&mut self) {
         let Some(clock) = self.clock_in.as_ref() else {
             return;
         };
+        let echo = self
+            .clock_out
+            .as_ref()
+            .is_some_and(|out| clock.is_echo_of(out));
+        if echo && !std::mem::replace(&mut self.clock_echo_said, true) {
+            queue_diagnostic(
+                &mut self.pending_diagnostics,
+                StudioDiagnostic::message(
+                    "clock",
+                    format!(
+                        "clock in from {} hears this studio's own clock out - not followed",
+                        clock.port()
+                    ),
+                ),
+            );
+        }
         let now_instant = Instant::now();
-        let Some(estimate) = clock.estimate(now_instant) else {
+        // A clock that was told to stop is dropped, though it still ticks.
+        let heard = clock.estimate(now_instant);
+        let Some(estimate) = heard.filter(|heard| heard.running && !echo) else {
+            self.follower = midi_clock::Follower::default();
             self.clock_locked = false;
             self.clock_external_cps = None;
-            // A dropped clock leads no more, unless Link does. Stopped, the
-            // score's tempo waits for the next play.
-            if self.clock_led
-                && self.link.is_none()
-                && !self.is_stopping()
-                && !self.session.transport().is_stopped()
-            {
+            // A dropped clock leads no more. Stopped, the score's tempo waits
+            // for the next play.
+            if self.clock_led && !self.is_stopping() && !self.session.transport().is_stopped() {
                 self.clock_led = false;
                 self.play_score_tempo();
             }
             return;
         };
-        self.clock_led |= estimate.running;
+        self.clock_led = true;
         self.clock_external_cps = Some(estimate.cps);
         self.steer_to(estimate, now_instant);
     }
@@ -344,24 +367,20 @@ impl StudioEngine {
     /// re-query so the device hears the change. The arithmetic itself is
     /// shared with the live command, so both follow a clock identically.
     pub(super) fn steer_to(&mut self, estimate: ClockEstimate, now_instant: Instant) {
-        if !estimate.running
-            || now_instant.duration_since(self.clock_followed_at) < midi_clock::FOLLOW_INTERVAL
-        {
-            return;
-        }
-        self.clock_followed_at = now_instant;
-        if self.is_stopping() || self.session.transport().is_stopped() {
-            return;
-        }
-        let Some(live) = self.live.as_mut() else {
+        let stopped = self.is_stopping() || self.session.transport().is_stopped();
+        let Some(live) = self.live.as_mut().filter(|_| !stopped) else {
+            self.follower = midi_clock::Follower::default();
             return;
         };
         let now = live.device.clock_seconds();
-        let (steer, locked) = midi_clock::steer(
-            estimate,
-            self.session.cycle_at_time(now),
-            self.session.cps(),
-        );
+        let cycle_now = self.session.cycle_at_time(now);
+        let cps_now = self.session.cps();
+        let step = self
+            .follower
+            .read(estimate, cycle_now, cps_now, now_instant);
+        let Some((steer, locked)) = step else {
+            return;
+        };
         self.clock_locked = locked;
         let midi_clock::Steer::To { cps, cycle } = steer else {
             return;

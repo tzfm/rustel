@@ -48,6 +48,22 @@ fn graph_sources_and_effects_reach_the_offline_renderer() {
 }
 
 #[test]
+fn a_graph_written_as_a_function_plays() {
+    on_score_thread(|| {
+        let direct = render("K(n(0.2).out())");
+        for graph in [
+            "() => { n(0.2).out() }",
+            "() => n(0.2).out()",
+            "(() => { n(0.2).out() })",
+            "function () { n(0.2).out() }",
+            "// a bass\n() => n(0.2).out() // the end\n",
+        ] {
+            assert_eq!(render(&format!("K({graph})")), direct, "{graph}");
+        }
+    });
+}
+
+#[test]
 fn invalid_graph_replacements_keep_the_playing_score() {
     on_score_thread(|| {
         let mut session = Session::new().expect("session");
@@ -60,6 +76,7 @@ fn invalid_graph_replacements_keep_the_playing_score() {
             "K(midifreq().out())",
             "K(n(1).raw('unknown(t)').out())",
             "K(n(Infinity).out())",
+            "K(n(1) + )",
         ] {
             let error =
                 match session.reload_at_cancellable(source, Language::Strudel, 0.1, &stopped) {

@@ -63,8 +63,6 @@ impl ReplayPlan {
         Self { opening, later }
     }
 
-    /// Whether any save in the plan installed. A plan where none did has
-    /// nothing to bounce.
     /// The fader steps of an export from `from`: the level in force at
     /// `from` at once, then each later move at its offset.
     pub fn export_faders(script: &SessionScript, from: f64) -> Vec<(f64, f32)> {
@@ -83,6 +81,8 @@ impl ReplayPlan {
         opening.into_iter().chain(later).collect()
     }
 
+    /// Whether any save in the plan installed. A plan where none did has
+    /// nothing to bounce.
     pub fn any_installed(&self) -> bool {
         self.installed_saves().next().is_some()
     }

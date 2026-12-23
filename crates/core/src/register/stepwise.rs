@@ -4,7 +4,7 @@
 //! https://strudel.cc, where an entry carries upstream's words; entries this
 //! port wrote itself say so in their own words.
 
-use super::{Registry, add_step, arg_fraction, stepwise_amount, stepwise_input_refusal};
+use super::{Registry, add_step, arg_time, stepwise_amount, stepwise_input_refusal, timed};
 use crate::combinators as c;
 use crate::ops::PatOps;
 use rustel_fraction::Fraction;
@@ -184,7 +184,10 @@ pub(super) fn register(r: &mut Registry) {
         TAKE,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::take(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("take", || Ok(c::take(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add_step(
@@ -193,7 +196,10 @@ pub(super) fn register(r: &mut Registry) {
         DROP,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::drop(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("drop", || Ok(c::drop(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add_step(
@@ -202,7 +208,10 @@ pub(super) fn register(r: &mut Registry) {
         EXPAND,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::expand(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("expand", || Ok(c::expand(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add_step(
@@ -211,7 +220,10 @@ pub(super) fn register(r: &mut Registry) {
         EXTEND,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::extend(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("extend", || Ok(c::extend(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add_step(
@@ -220,7 +232,10 @@ pub(super) fn register(r: &mut Registry) {
         REPLICATE,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::replicate(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("replicate", || Ok(c::replicate(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add_step(
@@ -229,7 +244,10 @@ pub(super) fn register(r: &mut Registry) {
         CONTRACT,
         2,
         false,
-        crate::native_combinator!(|args, pat| c::contract(&pat, arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| timed("contract", || Ok(c::contract(
+            &pat,
+            arg_time(args, 0)?
+        )))),
     );
 
     add_step(

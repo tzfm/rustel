@@ -60,9 +60,9 @@ const ACTIONS: &[&str] = &[
 ];
 
 /// Hydra globals a sketch may assign. The clock settings are recorded for the
-/// renderer, and the render-loop hooks are kept and never run. The getter
-/// still preserves the `speed(...)` pattern control instead of shadowing it
-/// with a number.
+/// renderer, and the render-loop hooks run once the score is in play: see
+/// [`commit_hooks`]. The getter still preserves the `speed(...)` pattern
+/// control instead of shadowing it with a number.
 const SETTINGS: &[&str] = &["speed", "bpm", "fps", "time", "update", "afterUpdate"];
 
 /// How many names one score may give to `setFunction`.
@@ -624,6 +624,9 @@ const HYDRA_STATE: &str = "__rustel_hydra_state";
 const SAVED: usize = 0;
 const ASSIGNED: usize = 1;
 const DEFAULTS: usize = 2;
+/// The [`ASSIGNED`] object of the score in play, or nothing. The next score
+/// writes to an object of its own.
+const PLAYING: usize = 3;
 
 fn state<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Array<'js>> {
     host_stack(ctx)?.as_object().get(HYDRA_STATE)
@@ -735,7 +738,11 @@ const ARRAY_UTILS: &str = r#"
     if (easings.includes(ease)) { this._smooth = 1; this._easeName = ease; }
     return this;
   });
-  define('offset', function (offset = 0.5) { this._offset = offset % 1.0; return this; });
+  define('offset', function (offset = 0.5) {
+    // `%` turns an infinite number, which `node` refuses, into NaN.
+    this._offset = Math.abs(offset) === Infinity ? offset : offset % 1.0;
+    return this;
+  });
   define('fit', function (low = 0, high = 1) {
     const lowest = Math.min(...this);
     const highest = Math.max(...this);
@@ -1230,6 +1237,14 @@ fn action_function<'js>(
     Ok(function)
 }
 
+/// Whether `name` already means something in a Hydra sketch.
+fn has_name(name: &str) -> bool {
+    matches!(name, "initHydra" | "clearHydra")
+        || reference::ENTRIES
+            .iter()
+            .any(|entry| entry.name == name || entry.synonyms.contains(&name))
+}
+
 /// `setFunction({ name, type, inputs, glsl })` adds custom GLSL to
 /// hydra-synth. Here it is accepted and ignored: the GLSL never compiles, a
 /// call to the new transform leaves the chain as it is, and a new source
@@ -1273,7 +1288,7 @@ fn set_function<'js>(
             "setFunction needs a plain name of at most 64 letters, digits, _ or $, such as 'chroma'",
         ));
     }
-    if reference::ENTRIES.iter().any(|entry| entry.name == name) {
+    if has_name(&name) {
         return Ok(());
     }
     let source = text("type")?.as_deref() == Some("src");
@@ -1320,8 +1335,7 @@ fn set_function<'js>(
 
 /// Keep a colliding pattern global readable, and record an assignment to one
 /// of Hydra's clock settings for the renderer. A function assigned to
-/// `update` or `afterUpdate` is kept and never runs: nothing runs JavaScript
-/// while the picture draws.
+/// `update` or `afterUpdate` is kept for [`run_hooks`].
 fn install_setting<'js>(
     ctx: &Ctx<'js>,
     _chains: &Rc<RefCell<HydraChains>>,
@@ -1514,8 +1528,28 @@ fn reset_hooks<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     Ok(())
 }
 
-/// Invoke any user-assigned Hydra `update` and `afterUpdate` render-loop hooks
-/// under `EffectPolicy::NONE` and a strict per-hook wall-clock `budget`.
+/// Put the hooks of the score that evaluated last in play, or no hooks when
+/// it `draws` nothing. A refused score does not come here, so the hooks of the
+/// score in play stay.
+pub(crate) fn commit_hooks(runtime: &JsRuntime, draws: bool) -> rquickjs::Result<()> {
+    let Some(chains) = runtime.hydra_chains.get() else {
+        return Ok(());
+    };
+    let draws = draws && chains.borrow().installed;
+    with_ctx(runtime, |ctx| {
+        let hydra_state = state(&ctx)?;
+        let hooks: rquickjs::Value = if draws {
+            hydra_state.get(ASSIGNED)?
+        } else {
+            rquickjs::Value::new_undefined(ctx)
+        };
+        hydra_state.set(PLAYING, hooks)
+    })
+}
+
+/// Invoke the Hydra `update` and `afterUpdate` render-loop hooks of the score
+/// in play under `EffectPolicy::NONE` and a strict per-hook wall-clock
+/// `budget`.
 ///
 /// Exceptions and budget overruns are returned as diagnostic strings rather
 /// than failing playback. Any `console.log()` / `logger()` lines emitted land
@@ -1531,7 +1565,7 @@ pub(crate) fn run_hooks(runtime: &JsRuntime, budget: std::time::Duration) -> Vec
         let Ok(hydra_state) = state(&ctx) else {
             return errors;
         };
-        let Ok(assigned) = hydra_state.get::<rquickjs::Object>(ASSIGNED) else {
+        let Ok(Some(playing)) = hydra_state.get::<Option<rquickjs::Object>>(PLAYING) else {
             return errors;
         };
         let Ok(defaults) = hydra_state.get::<rquickjs::Object>(DEFAULTS) else {
@@ -1541,7 +1575,7 @@ pub(crate) fn run_hooks(runtime: &JsRuntime, budget: std::time::Duration) -> Vec
         let prev_deadline = bridge.deadline.get();
         let prev_interrupted = bridge.interrupted.get();
         for name in ["update", "afterUpdate"] {
-            let Ok(value) = assigned.get::<_, rquickjs::Value>(name) else {
+            let Ok(value) = playing.get::<_, rquickjs::Value>(name) else {
                 continue;
             };
             let Some(function) = value.as_function() else {

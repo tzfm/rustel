@@ -47,17 +47,30 @@ fn supercollider_dsp_engine_audio_callback_performs_zero_allocations_or_frees() 
     spec.persistent_nodes[0].previous_graph = Some(prev);
     let mut ndef_engine = ScVoiceEngine::new(&spec, 48_000.0);
 
+    // The engine of a voice that reads a proxy runs a copy of the proxy.
+    let fed_prog = rustel_supercollider::compile(
+        r#"
+        Ndef(\lfo, { SinOsc.ar(3).range(0.5, 1) });
+        SynthDef(\fed, { Out.ar(0, Saw.ar(220) * Ndef(\lfo).ar ! 2) }).add;
+        Pbind(\instrument, \fed, \dur, 0.25).play;
+        "#,
+    )
+    .expect("compile a voice that reads a proxy");
+    let mut fed_engine = ScVoiceEngine::new(&fed_prog.programs[0], 48_000.0);
+
     let before = Violations::capture();
     let peak = tripwire::audio_scope(|| {
         engine.queue_param(0, 2200.0);
         engine.trigger_note(60.0, 0.7, 2400, true);
         engine.trigger_note(67.0, 0.5, 2400, true);
+        fed_engine.trigger_note(60.0, 0.5, 2400, true);
         let mut max_sample = 0.0f32;
         for _ in 0..32 {
             left.fill(0.0);
             right.fill(0.0);
             engine.process_block(&mut left, &mut right);
             ndef_engine.process_block(&mut left, &mut right);
+            fed_engine.process_block(&mut left, &mut right);
             for &s in &left {
                 max_sample = max_sample.max(s.abs());
             }

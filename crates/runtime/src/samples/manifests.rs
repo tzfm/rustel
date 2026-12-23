@@ -88,7 +88,10 @@ impl ManifestContext {
                             return self.register_score_custom_value(
                                 &map,
                                 base,
-                                Some(EntryBase::Local(&folder)),
+                                Some(EntryBase::Local {
+                                    folder: &folder,
+                                    prefix: "",
+                                }),
                                 access,
                                 depth + 1,
                                 budget,
@@ -157,14 +160,14 @@ impl ManifestContext {
                 let written_base = base
                     .filter(|base| !base.is_empty())
                     .or(map_base.filter(|base| !base.is_empty()));
+                let own_base = fallback_base.unwrap_or(EntryBase::Web(""));
                 let expanded_base;
-                let effective_base = match (written_base, fallback_base) {
-                    (None, Some(EntryBase::Local(folder))) => EntryBase::Local(folder),
-                    (Some(written), _) | (None, Some(EntryBase::Web(written))) => {
+                let effective_base = match (written_base, own_base) {
+                    (None, EntryBase::Local { .. }) => own_base,
+                    (Some(written), _) | (None, EntryBase::Web(written)) => {
                         expanded_base = expand_base(written);
-                        EntryBase::Web(&expanded_base)
+                        own_base.with_written(&expanded_base)
                     }
-                    (None, None) => EntryBase::Web(""),
                 };
                 let mut staged = Vec::new();
                 staged
@@ -183,8 +186,11 @@ impl ManifestContext {
                     let entry_base = entry
                         .get("_base")
                         .and_then(serde_json::Value::as_str)
+                        .filter(|base| !base.is_empty())
                         .map(expand_base);
-                    let base = entry_base.as_deref().map_or(effective_base, EntryBase::Web);
+                    let base = entry_base
+                        .as_deref()
+                        .map_or(effective_base, |written| own_base.with_written(written));
                     match parse_score_bank(entry, base, access, &mut sources)? {
                         Some(bank) => staged.push((name.clone(), bank)),
                         None => unsupported
@@ -689,6 +695,17 @@ impl ManifestContext {
         )
     }
 
+    fn decode_rate(&self, name: &str) -> DecodeRate {
+        decode_rate(
+            &self.custom,
+            &self.global,
+            &self.gm,
+            &self.banks,
+            &self.shared,
+            name,
+        )
+    }
+
     /// Whether some bank holds this name, i.e. whether `{bank}_{name}` exists.
     fn name_belongs_to_a_bank(&self, name: &str) -> bool {
         let suffix = format!("_{name}");
@@ -824,7 +841,7 @@ impl ManifestContext {
         if let Some(chosen) = chosen {
             urls = picked(&urls, &chosen).cloned().collect();
         }
-        let decode_rate = DecodeRate::for_sound(name);
+        let decode_rate = self.decode_rate(name);
         for url in in_queue_order(&urls, priority) {
             if intent == PrefetchIntent::CacheDisk {
                 ensure_cached_shared(&self.shared, url);
@@ -1670,12 +1687,13 @@ impl SampleLibrary {
                         "aliasBank() exceeds the {MAX_SCORE_BANK_ALIASES} bank alias limit"
                     ));
                 }
-                let entry = table.entry(alias).or_default();
-                if entry.len() < MAX_ALIAS_TARGETS
-                    && !entry.iter().any(|existing| existing == &canonical)
-                {
-                    entry.push(canonical);
+                // The newest bank is the last one. It plays before the others.
+                let banks = table.entry(alias).or_default();
+                banks.retain(|bank| *bank != canonical);
+                if banks.len() == MAX_ALIAS_TARGETS {
+                    banks.remove(0);
                 }
+                banks.push(canonical);
             }
         }
         Ok(())
@@ -5444,8 +5462,8 @@ pub(super) mod tests {
 
         /// A host-trusted local folder must publish even while the pinned
         /// default maps still own the manifest worker. Queuing it behind that
-        /// fetch is what made studio e2e die with "sample manifest deadline
-        /// exceeded" on a slow first GitHub round-trip.
+        /// fetch is what made studio e2e die with "fetch deadline exceeded" on
+        /// a slow first GitHub round-trip.
         #[test]
         fn trusted_local_folder_does_not_wait_behind_default_manifests() {
             let root = test_dir("local-ahead-of-defaults");

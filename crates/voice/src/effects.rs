@@ -78,17 +78,21 @@ pub(super) fn reverb_controls(
         None => None,
         Some(name) => {
             let index = optional_f64(object.get("i"), "i")?.unwrap_or(1.0);
+            // Read before the lookup, so a wrong value is the same error
+            // while the sound still loads.
+            let speed = checked_f32(
+                optional_f64(object.get("irspeed"), "irspeed")?.unwrap_or(1.0),
+                "irspeed",
+            )?;
+            let begin = checked_f32(
+                optional_f64(object.get("irbegin"), "irbegin")?.unwrap_or(0.0),
+                "irbegin",
+            )?;
             match samples.resolve(name, index, 36.0) {
                 SampleResolution::Found { id, .. } => Some(rustel_audio::reverb::IrParams {
                     sample: id,
-                    speed: checked_f32(
-                        optional_f64(object.get("irspeed"), "irspeed")?.unwrap_or(1.0),
-                        "irspeed",
-                    )?,
-                    begin: checked_f32(
-                        optional_f64(object.get("irbegin"), "irbegin")?.unwrap_or(0.0),
-                        "irbegin",
-                    )?,
+                    speed,
+                    begin,
                 }),
                 other => {
                     let (state, reason) = match other {
@@ -150,17 +154,26 @@ pub(super) fn duck_controls(
     }
     // `[x].flat()` - every duck field may be a scalar or the mini `:` list;
     // index i falls back to index 0.
-    fn list(value: Option<&serde_json::Value>) -> Vec<Option<f64>> {
-        match value {
-            None | Some(serde_json::Value::Null) => vec![None],
-            Some(serde_json::Value::Array(items)) => items.iter().map(coerce).collect(),
-            Some(other) => vec![coerce(other)],
+    let orbits = match target {
+        serde_json::Value::Array(items) => items.iter().map(coerce).collect(),
+        orbit => vec![coerce(orbit)],
+    };
+    let numbers = |name: &str| -> Result<Vec<Option<f64>>, String> {
+        let number = |value: &serde_json::Value| match value {
+            serde_json::Value::Null => Ok(None),
+            value => coerce(value)
+                .map(Some)
+                .ok_or_else(|| format!("{name} must be a finite number")),
+        };
+        match object.get(name) {
+            None => Ok(vec![None]),
+            Some(serde_json::Value::Array(items)) => items.iter().map(number).collect(),
+            Some(value) => Ok(vec![number(value)?]),
         }
-    }
-    let orbits = list(Some(target));
-    let onsets = list(object.get("duckonset"));
-    let attacks = list(object.get("duckattack"));
-    let depths = list(object.get("duckdepth"));
+    };
+    let onsets = numbers("duckonset")?;
+    let attacks = numbers("duckattack")?;
+    let depths = numbers("duckdepth")?;
     let at = |values: &[Option<f64>], idx: usize, fallback: f64| -> f64 {
         values
             .get(idx)
@@ -403,32 +416,17 @@ pub(super) fn canonical_plugin_key(name: &str) -> String {
         .collect()
 }
 
-/// True when `params` already sets a key targeting MIDI controller `ctrl`.
-fn params_specify_midi_cc(params: &[(&str, f64)], ctrl: u16) -> bool {
-    params.iter().any(|(key, _)| {
-        let canonical = canonical_plugin_key(key);
-        match ctrl {
-            1 => matches!(
-                canonical.as_str(),
-                "modwheel" | "mod" | "modulation" | "cc1"
-            ),
-            2 => matches!(canonical.as_str(), "breath" | "cc2"),
-            11 => matches!(canonical.as_str(), "expression" | "expr" | "cc11"),
-            64 => matches!(canonical.as_str(), "sustain" | "hold" | "damper" | "cc64"),
-            74 => matches!(canonical.as_str(), "brightness" | "cc74"),
-            128 => matches!(
-                canonical.as_str(),
-                "aftertouch" | "miditouch" | "pressure" | "channelpressure"
-            ),
-            129 => matches!(canonical.as_str(), "pitchbend" | "midibend" | "bend"),
-            cc => {
-                canonical
-                    .strip_prefix("cc")
-                    .and_then(|digits| digits.parse::<u16>().ok())
-                    == Some(cc)
-            }
-        }
-    })
+/// True when `params` sets the value of the instrument that `controller`
+/// moves, such as `cc1` or `pitchbend`. The plugin says what each name stands
+/// for: its own `modulation` can be another value than the mod wheel.
+fn sets_controller(
+    plugin: &str,
+    params: &[(&str, f64)],
+    controller: &str,
+    samples: &dyn SampleLookup,
+) -> bool {
+    let id = |name: &str| samples.insert_param(plugin, true, name).map(|(id, _)| id);
+    id(controller).is_some_and(|moved| params.iter().any(|(key, _)| id(key) == Some(moved)))
 }
 
 /// The plugin one plugin object of a hap asks for, under `call`: `vst` for
@@ -465,7 +463,7 @@ pub(super) fn plugin_controls(
             return None;
         }
     };
-    let cc_key_buf: Option<String>;
+    let cc_key: String;
     if call == "vsti"
         && let Some(hap) = hap
     {
@@ -473,7 +471,7 @@ pub(super) fn plugin_controls(
             .get("midibend")
             .and_then(serde_json::Value::as_f64)
             .filter(|v| v.is_finite())
-            && !params_specify_midi_cc(&params, 129)
+            && !sets_controller(name, &params, "pitchbend", samples)
         {
             params.push(("pitchbend", (bend.clamp(-1.0, 1.0) + 1.0) * 0.5));
         }
@@ -481,7 +479,7 @@ pub(super) fn plugin_controls(
             .get("miditouch")
             .and_then(serde_json::Value::as_f64)
             .filter(|v| v.is_finite())
-            && !params_specify_midi_cc(&params, 128)
+            && !sets_controller(name, &params, "aftertouch", samples)
         {
             params.push(("aftertouch", touch.clamp(0.0, 1.0)));
         }
@@ -493,12 +491,9 @@ pub(super) fn plugin_controls(
             && (0.0..=127.0).contains(&ccn)
             && ccv.is_finite()
         {
-            let cc = ccn as u16;
-            if !params_specify_midi_cc(&params, cc) {
-                cc_key_buf = Some(format!("cc{cc}"));
-                if let Some(key) = cc_key_buf.as_deref() {
-                    params.push((key, ccv.clamp(0.0, 1.0)));
-                }
+            cc_key = format!("cc{}", ccn as u8);
+            if !sets_controller(name, &params, &cc_key, samples) {
+                params.push((&cc_key, ccv.clamp(0.0, 1.0)));
             }
         }
     }
@@ -539,8 +534,10 @@ pub fn plugin_params(
 pub(super) fn vowel_controls(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Option<rustel_audio::VowelControls>, String> {
-    let Some(serde_json::Value::String(letter)) = object.get("vowel") else {
-        return Ok(None);
+    let letter = match object.get("vowel") {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(serde_json::Value::String(letter)) => letter,
+        Some(other) => return Err(format!("vowel: unknown vowel {other}")),
     };
     let (freqs, gains, qs): ([f32; 5], [f32; 5], [f32; 5]) = match letter.as_str() {
         "a" => (
@@ -735,12 +732,7 @@ pub(super) fn distort_controls(
         .unwrap_or(1.0)
         .clamp(0.001, 1.0);
     let algorithm = match object.get("distorttype") {
-        None | Some(serde_json::Value::Null) if diode.is_some() => {
-            rustel_audio::DISTORTION_ALGORITHMS
-                .iter()
-                .position(|name| *name == "diode")
-                .expect("the diode algorithm is in the table") as u8
-        }
+        None | Some(serde_json::Value::Null) if diode.is_some() => diode_algorithm(),
         None | Some(serde_json::Value::Null) => 0,
         Some(serde_json::Value::Number(index)) => {
             let index = index
@@ -760,6 +752,14 @@ pub(super) fn distort_controls(
         postgain: checked_f32(postgain, "distortvol")?,
         algorithm,
     }))
+}
+
+/// The place of the diode waveshaper in the algorithm table.
+pub(super) fn diode_algorithm() -> u8 {
+    rustel_audio::DISTORTION_ALGORITHMS
+        .iter()
+        .position(|name| *name == "diode")
+        .expect("the diode algorithm is in the table") as u8
 }
 
 /// A control value that may legitimately be a non-number: `diode`'s volume
@@ -869,7 +869,7 @@ fn fx_stage_controls(
     // `gain *= velocity`. The default gain is 0.8, not 1, so a stage that
     // names no gain still attenuates. Three such stages attenuate by 0.8^3,
     // which is audible.
-    let gain = gain_control(object.get("gain"))
+    let gain = gain_control(object.get("gain")).unwrap_or(DEFAULT_GAIN)
         * optional_f64(object.get("velocity"), "velocity")?.unwrap_or(1.0);
     Ok(rustel_audio::FxStage {
         kabel: kabel_controls(object, target_time, target_time, target_time)?,
@@ -941,6 +941,13 @@ pub(super) fn fx_stages(
             ));
             continue;
         }
+        for name in ["limit", "vst", "vsti"] {
+            if entry.get(name).is_some_and(|value| !value.is_null()) {
+                report(format!(
+                    "{name} does nothing in an .FX() stage; set it on the note"
+                ));
+            }
+        }
         stages[index] = Some(fx_stage_controls(
             entry,
             object.get("ftype"),
@@ -981,9 +988,8 @@ pub(super) fn group_update(
         }
     }
     Ok(rustel_audio::GroupUpdate {
-        gain: object
-            .get("gain")
-            .map(|gain| checked_f32(gain_control(Some(gain)), "gain"))
+        gain: gain_control(object.get("gain"))
+            .map(|gain| checked_f32(gain, "gain"))
             .transpose()?,
         cutoff_hz: number("cutoff")?,
         resonance: number("resonance")?,

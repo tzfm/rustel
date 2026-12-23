@@ -1,4 +1,5 @@
 use super::*;
+use crate::install::native_surface::gain_curve;
 
 impl JsRuntime {
     /// Bind `globalThis[name]` to the wrapper in a slot, so tests and user code
@@ -108,6 +109,7 @@ impl JsRuntime {
                 .and_then(|active| active.get::<rquickjs::Value>(0).ok())
                 .filter(|value| !value.is_null() && !value.is_undefined())
                 .map(|value| rquickjs::Persistent::save(&ctx, value));
+            let _ = gain_curve::accept(&ctx);
             if let Ok(sets) = host_slider_sets(&ctx)
                 && let Ok(active_sliders) = sets.get::<rquickjs::Value>(0)
             {
@@ -133,12 +135,13 @@ impl JsRuntime {
     }
 
     /// Restore the last successfully installed active wrapper and its slider,
-    /// voicing and timeline state. Clear the active wrapper if the snapshot
+    /// voicing, timeline and gain curve state. Clear the active wrapper if the snapshot
     /// predates the first successful install.
     pub fn restore_last_good_active(&self) -> Result<(), QueryError> {
         let _settings = self.core_settings.bind();
         self.show_last_good_imports();
         self.restore_last_good_timeline();
+        self.restore_last_good_gain_curve();
         let native = self.native_last_good.borrow().clone();
         self.set_native_active(native);
         // A runtime with no realm has no wrapper and no slider or voicing
@@ -214,6 +217,16 @@ impl JsRuntime {
                 .get_or_init(rustel_core::TimelineState::default)
                 .restore(offsets);
         }
+    }
+
+    /// Puts back the gain curve that a refused score found.
+    pub(super) fn restore_last_good_gain_curve(&self) {
+        if self.realm.get().is_none() {
+            return;
+        }
+        with_ctx_running_no_script(self, |ctx| {
+            let _ = gain_curve::restore(&ctx);
+        });
     }
 
     /// Clone the Rust pattern rooted in the active slot and retain this

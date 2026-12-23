@@ -42,7 +42,8 @@ pub(crate) fn score_surface_objects<'js>(
 
 /// The function a `register()` call published under `name`, or undefined.
 /// The score scope holds it, not the globals: Mondo reads names there, as
-/// Strudel's Mondo evaluator reads `strudelScope`.
+/// Strudel's Mondo evaluator reads `strudelScope`, and Tidal reads there what
+/// no global has.
 pub(crate) fn registered_function<'js>(
     ctx: &Ctx<'js>,
     name: &str,

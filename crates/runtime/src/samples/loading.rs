@@ -333,27 +333,27 @@ pub(super) fn run_font_loader(
         let Some(font_shared) = font_shared.upgrade() else {
             return;
         };
-        let url = format!("{font_base}/{font}.js");
-        let budget = sample_fetch::FetchBudget::for_one_fetch_with_cancellation(
-            font_shared.publication.cancellation(),
-        );
-        let outcome = load_font(&font_dir, &url, &font_shared, &budget);
-        let mut fonts = font_shared.fonts.write().expect("font table");
+        let outcome = if font.starts_with("__sf2:") {
+            load_forgotten_preset(&font_shared, &font)
+        } else {
+            let url = format!("{font_base}/{font}.js");
+            let budget = sample_fetch::FetchBudget::for_one_fetch_with_cancellation(
+                font_shared.publication.cancellation(),
+            );
+            load_font(&font_dir, &url, &font_shared, &budget)
+                .map(|zones| font_shared.set_font(&font, FontState::Ready(Arc::new(zones))))
+                .map_err(|error| format!("{url}: {error}"))
+        };
         match outcome {
-            Ok(zones) => {
-                fonts.insert(font.clone(), FontState::Ready(Arc::new(zones)));
-                drop(fonts);
-                font_shared.note_settled();
-            }
+            Ok(()) => font_shared.note_settled(),
             Err(error) => {
-                fonts.insert(font.clone(), FontState::Failed { at: Instant::now() });
-                drop(fonts);
+                font_shared.set_font(&font, FontState::Failed { at: Instant::now() });
                 font_shared.note_settled();
                 font_shared
                     .failures
                     .lock()
                     .expect("sample failures")
-                    .push(format!("{url}: {error}").into());
+                    .push(error.into());
             }
         }
     }
@@ -1177,7 +1177,7 @@ impl SampleLibrary {
                     }
                     Named::Font(fonts) => Warm::Fonts(picked(fonts, &variants).cloned().collect()),
                 })?;
-                Some((DecodeRate::for_sound(name), found))
+                Some((self.decode_rate(name), found))
             })
             .collect();
         let mut asked = 0usize;
@@ -1214,9 +1214,10 @@ impl SampleLibrary {
     /// is restarted.
     ///
     /// A font is forgotten whole: its zones are one decode over one run of
-    /// ids, and half of one plays nothing anybody asked for. Every id
-    /// invalidated is returned, the untouched zones of a part-dropped font
-    /// included, so the caller can retire those with the rest.
+    /// ids, and half of one plays nothing anybody asked for. So are the
+    /// presets of one `.sf2` file. Every id invalidated is returned, the
+    /// untouched zones of a part-dropped font included, so the caller can
+    /// retire those with the rest.
     ///
     /// The decode is what is forgotten, not the bytes: a re-ask reads the
     /// sample cache on disk and only reaches the network if it has been
@@ -1226,43 +1227,20 @@ impl SampleLibrary {
             return Vec::new();
         }
         let mut forgotten: HashSet<SampleId> = HashSet::new();
-        let mut evicted_cache_keys: Vec<String> = Vec::new();
         {
             // Every reader takes the soundfont table before the font table.
             // Taken the other way round, a lookup and this would wait on each
             // other for ever.
-            let mut custom_sf2 = self
+            let files = self
                 .shared
                 .custom_soundfonts
-                .write()
+                .read()
                 .expect("custom soundfonts");
             let mut fonts = self.shared.fonts.write().expect("font table");
-            fonts.retain(|_, state| {
-                let FontState::Ready(zones) = state else {
-                    return true;
-                };
-                if !zones.iter().any(|zone| ids.contains(&zone.id)) {
-                    return true;
+            for font in fonts_decoded_with(&files, &fonts, ids) {
+                if let Some(FontState::Ready(zones)) = fonts.remove(&font) {
+                    forgotten.extend(zones.iter().map(|zone| zone.id));
                 }
-                forgotten.extend(zones.iter().map(|zone| zone.id));
-                false
-            });
-            custom_sf2.retain(|_, entry| {
-                let intact = entry.preset_keys.iter().all(|key| fonts.contains_key(key));
-                if !intact {
-                    evicted_cache_keys.push(entry.cache_key.clone());
-                }
-                intact
-            });
-        }
-        if !evicted_cache_keys.is_empty() {
-            let mut cache = self
-                .shared
-                .custom_soundfont_cache
-                .lock()
-                .expect("custom soundfont cache");
-            for key in evicted_cache_keys {
-                cache.remove(&key);
             }
         }
         // Spoken words are forgotten the same way: the next ask renders them
@@ -2529,16 +2507,6 @@ pub(super) mod tests {
                 "the whole sample starts at {} Hz",
                 pitch(&from_whole, 1_000, 23_000)
             );
-        }
-
-        #[test]
-        fn only_wt_named_banks_decode_at_the_files_rate() {
-            assert_eq!(DecodeRate::for_sound("wt_digital"), DecodeRate::Native);
-            assert_eq!(DecodeRate::for_sound("wt_vgame"), DecodeRate::Native);
-            assert_eq!(DecodeRate::for_sound("bd"), DecodeRate::Context);
-            assert_eq!(DecodeRate::for_sound("piano"), DecodeRate::Context);
-            // Not a prefix match on "wt" alone.
-            assert_eq!(DecodeRate::for_sound("wtf"), DecodeRate::Context);
         }
 
         #[test]

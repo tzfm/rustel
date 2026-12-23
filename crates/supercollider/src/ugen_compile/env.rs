@@ -270,7 +270,6 @@ impl<'r> GraphBuilder<'r> {
                 .unwrap_or(EnvParam::Const(default))
         };
         match method.as_str() {
-            "new" => Ok(self.parse_env_segments_args(args)),
             "newClear" => {
                 let num_segs = clamp_count(num(self, 0, "numSegments", 8.0), 1, 64, 8);
                 Ok(EnvShape::Segments {
@@ -506,8 +505,8 @@ impl<'r> GraphBuilder<'r> {
                     EnvCurve::Linear
                 };
                 let mut points: Vec<(f64, f64, EnvCurve)> = Vec::new();
-                if let Some(arr_expr) = args.first().map(|a| &a.value)
-                    && let ExprKind::Array(items) = &arr_expr.kind
+                if let Some(points_arg) = find_arg(args, 0, method)
+                    && let ExprKind::Array(items) = &points_arg.kind
                 {
                     for item in items.iter().take(MAX_ENV_SEGMENTS + 1) {
                         if let ExprKind::Array(tup) = &item.kind {

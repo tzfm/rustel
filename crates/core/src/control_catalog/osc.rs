@@ -1556,7 +1556,7 @@ pub(super) const MOVE: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "motor(1).move(\"forward stop\").robot('bot1', 'ws://127.0.0.1:9001/mqtt')",
+            "motor(\"1*2\").move(\"forward stop\").robot('bot1', 'ws://127.0.0.1:9001/mqtt')",
         ],
         tags: &["external_io", "mqtt"],
         no_autocomplete: false,

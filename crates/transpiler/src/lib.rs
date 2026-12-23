@@ -15,12 +15,13 @@ later version.
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrayExpressionElement, ArrowFunctionExpression,
-    AssignmentExpression, AwaitExpression, BindingPattern, CallExpression, ExportAllDeclaration,
-    ExportDeclaration, ExportDefaultDeclaration, ExportFromDeclaration, ExportNamedDeclaration,
-    Expression, ForOfStatement, ForStatementLeft, Function, IfStatement, ImportDeclaration,
-    ImportExpression, ImportMeta, JSXAttributeValue, JSXText, MemberExpression, NewExpression,
-    ObjectExpression, ObjectPropertyKind, Program, PropertyKey, RegExpLiteral, Statement,
-    TemplateLiteral, VariableDeclarationKind, VariableDeclarator,
+    AssignmentExpression, AssignmentTargetPropertyProperty, AwaitExpression, BindingPattern,
+    BindingProperty, CallExpression, ExportAllDeclaration, ExportDeclaration,
+    ExportDefaultDeclaration, ExportFromDeclaration, ExportNamedDeclaration, Expression,
+    ForOfStatement, ForStatementLeft, Function, IfStatement, ImportDeclaration, ImportExpression,
+    ImportMeta, JSXAttributeValue, JSXText, MemberExpression, MethodDefinition, NewExpression,
+    ObjectExpression, ObjectProperty, ObjectPropertyKind, Program, PropertyDefinition, PropertyKey,
+    RegExpLiteral, Statement, TemplateLiteral, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_codegen::{Codegen, CodegenOptions};
@@ -428,8 +429,9 @@ impl OrdinaryStringLiteralRanges {
             .iter()
             .chain(ERROR_MESSAGE_CALLS.iter())
             .map(|(name, _)| *name)
-            .chain(["initImage", "initVideo", "import", "talkit", "createParams"])
+            .chain(["initImage", "initVideo", "import", "createParams"])
             .any(|name| source.contains(name))
+            && !has_quoted_key(source)
         {
             return Self::default();
         }
@@ -580,42 +582,31 @@ impl HydraImageStringCollector {
                 }
             }
         }
-        // Plugin option keys name parameters. A preset value names a file.
+        // A plugin preset names a file.
         if matches!(name, "vst" | "vsti")
             && let Some(Argument::ObjectExpression(options)) = arguments.get(1)
         {
             for property in &options.properties {
                 if let ObjectPropertyKind::ObjectProperty(property) = property
                     && !property.computed
-                {
-                    if let PropertyKey::StringLiteral(literal) = &property.key {
-                        let span = literal.span();
-                        self.ranges.push((span.start as usize, span.end as usize));
-                    }
-                    if property.key.static_name().as_deref() == Some("preset")
-                        && let Expression::StringLiteral(literal) = &property.value
-                    {
-                        let span = literal.span();
-                        self.ranges.push((span.start as usize, span.end as usize));
-                    }
-                }
-            }
-        }
-        // Speech option keys name settings. A value stays mini-notation: a
-        // plain word such as `"sung"` is one event, so the call still reads
-        // it, and `"<natural sung>"` gives one quality to each event.
-        if name == "talkit"
-            && let Some(Argument::ObjectExpression(options)) = arguments.get(1)
-        {
-            for property in &options.properties {
-                if let ObjectPropertyKind::ObjectProperty(property) = property
-                    && !property.computed
-                    && let PropertyKey::StringLiteral(literal) = &property.key
+                    && property.key.static_name().as_deref() == Some("preset")
+                    && let Expression::StringLiteral(literal) = &property.value
                 {
                     let span = literal.span();
                     self.ranges.push((span.start as usize, span.end as usize));
                 }
             }
+        }
+    }
+
+    /// Exempt a quoted property key: it is the name of the property. A
+    /// computed key, as in `{ ["a"]: 1 }`, is an expression.
+    fn exempt_key(&mut self, key: &PropertyKey<'_>, computed: bool) {
+        if let PropertyKey::StringLiteral(literal) = key
+            && !computed
+        {
+            let span = literal.span();
+            self.ranges.push((span.start as usize, span.end as usize));
         }
     }
 }
@@ -671,6 +662,34 @@ impl<'a> Visit<'a> for HydraImageStringCollector {
         walk::walk_new_expression(self, new_expr);
     }
 
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        self.exempt_key(&property.key, property.computed);
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        self.exempt_key(&property.key, property.computed);
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.exempt_key(&property.name, property.computed);
+        walk::walk_assignment_target_property_property(self, property);
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        self.exempt_key(&method.key, method.computed);
+        walk::walk_method_definition(self, method);
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        self.exempt_key(&property.key, property.computed);
+        walk::walk_property_definition(self, property);
+    }
+
     // A script URL is not mini-notation.
     fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
         if import_specifier(expression).is_some() {
@@ -679,6 +698,18 @@ impl<'a> Visit<'a> for HydraImageStringCollector {
         }
         walk::walk_import_expression(self, expression);
     }
+}
+
+/// Whether source may hold a quoted property key: a double quote with `:`
+/// after it, as in `{ "-7b5": ["0 3 6 10"] }`, `(` as in a method, or `=` as
+/// in a class field. The parser tells a key from `on ? "0 1" : "2"`.
+fn has_quoted_key(source: &str) -> bool {
+    source.match_indices('"').any(|(at, quote)| {
+        matches!(
+            next_significant(source.as_bytes(), at + quote.len()),
+            Some(b':' | b'(' | b'=')
+        )
+    })
 }
 
 /// Whether source contains a slash that is not inside trivia or a quoted
@@ -1431,6 +1462,39 @@ pub struct WidgetRecord {
     pub frequency: bool,
 }
 
+impl WidgetRecord {
+    /// Why the numbers of a slider cannot make a control: the check marks it,
+    /// and no evaluation of a score plays it. Only an all-literal slider is
+    /// judged. One with an expression in it keeps its runtime meaning and is
+    /// never a control.
+    pub fn slider_fault(&self) -> Option<String> {
+        if self.widget_type != "slider" {
+            return None;
+        }
+        let value: f64 = self.value.as_deref()?.parse().ok()?;
+        let (true, Some(min), Some(max)) = (value.is_finite(), self.min, self.max) else {
+            return None;
+        };
+        let infinite = [("min", Some(min)), ("max", Some(max)), ("step", self.step)]
+            .into_iter()
+            .find(|(_, number)| number.is_some_and(f64::is_infinite));
+        let fault = if let Some((name, _)) = infinite {
+            format!("{name} is not a finite number")
+        } else if min >= max {
+            format!("min {min} is not below max {max}")
+        } else if value < min || value > max {
+            format!("value {value} is outside {min} to {max}")
+        } else {
+            let step = self.step.filter(|step| *step <= 0.0)?;
+            format!("step {step} is not above zero")
+        };
+        Some(format!(
+            "this slider cannot be a control: {fault} - the order is \
+             slider(value, min?, max?, step?)"
+        ))
+    }
+}
+
 /// Pattern methods whose call sites form the native visual layout.
 ///
 /// Both page-level and underscore-prefixed inline spellings are retained.
@@ -2004,7 +2068,8 @@ pub struct SetupDefinitions {
     pub first_dynamic_method_offset: Option<usize>,
     /// Direct children of the program only.
     pub top_level_declarations: Vec<TopLevelDeclaration>,
-    /// The bank aliases and voicings the setup registers for later scores.
+    /// The bank aliases and voicings the setup registers for later scores,
+    /// by itself or in a script it imports.
     pub registrations: SoundRegistrations,
 }
 
@@ -2012,7 +2077,8 @@ pub struct SetupDefinitions {
 /// that register them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SoundRegistrations {
-    /// `addVoicings(...)`: chord names of its own.
+    /// `addVoicings(...)`, `registerVoicings(...)` or a default dictionary
+    /// that is no name: chord names of its own.
     pub voicings: bool,
     /// `aliasBank(...)`: bank names of its own.
     pub bank_aliases: bool,
@@ -2021,12 +2087,22 @@ pub struct SoundRegistrations {
 }
 
 impl SoundRegistrations {
+    /// Those of a script whose text is not known: it can register each kind.
+    pub const UNREAD: Self = Self {
+        voicings: true,
+        bank_aliases: true,
+        dictionary: true,
+    };
+
     /// Those `source` makes, read from its text.
     pub fn of(source: &str) -> Self {
+        let mut defaults = source.split("setDefaultVoicings(").skip(1).peekable();
         Self {
-            voicings: source.contains("addVoicings("),
+            dictionary: defaults.peek().is_some(),
+            voicings: source.contains("addVoicings(")
+                || source.contains("registerVoicings(")
+                || defaults.any(|name| !name.trim_start().starts_with(['"', '\'', '`'])),
             bank_aliases: source.contains("aliasBank("),
-            dictionary: source.contains("setDefaultVoicings("),
         }
     }
 
@@ -2263,7 +2339,10 @@ pub fn setup_definitions(source: &str) -> SetupDefinitions {
             first_dynamic_global_offset,
             first_dynamic_method_offset,
             top_level_declarations: top_level_declarations(&parsed.program),
-            registrations: SoundRegistrations::of(source),
+            registrations: match collector.first_import_offset {
+                Some(_) => SoundRegistrations::UNREAD,
+                None => SoundRegistrations::of(source),
+            },
         }
     })
     .unwrap_or_default()
@@ -3375,8 +3454,12 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
     // extra full parse at every stage; real regexes refresh their moved spans.
     let regexes_are_present = !regexes.is_empty();
     let kabelsalat = kabelsalat_calls(source, &regexes);
+    let graph_code: Vec<_> = kabelsalat
+        .iter()
+        .flat_map(KabelsalatCall::graph_code)
+        .collect();
     let (mut widgets, sites): (Vec<_>, Vec<_>) =
-        collect_widgets(source, options, &regexes, &kabelsalat)
+        collect_widgets(source, options, &regexes, &graph_code)
             .into_iter()
             .unzip();
     frequency_sliders::annotate_with(&parse_source, &mut widgets, options.block_offset);
@@ -3405,11 +3488,7 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
             CallSite::Method { open } => Some(*open..widget.call_to - options.block_offset),
             CallSite::AsWritten | CallSite::Number { .. } => None,
         })
-        .chain(
-            kabelsalat
-                .iter()
-                .map(|call| call.name..call.stringified().end),
-        )
+        .chain(graph_code)
         .collect();
     let (live, live_sites): (Vec<_>, Vec<_>) = live_numbers::collect(
         source,
@@ -3948,8 +4027,8 @@ fn rewrite_mini_literals(
     }
 }
 
-/// Appends the CR and LF line breaks written in `raw`, the body of a literal
-/// replaced by a call whose single-quoted string escapes them.
+/// Appends the CR and LF line breaks written in `raw`, text that a rewrite
+/// drops or quotes on one line.
 ///
 /// Emitted inside the call's argument list, where no line break ends a
 /// statement, they keep the rewritten text on the score's lines, which
@@ -3985,6 +4064,27 @@ impl KabelsalatCall<'_> {
             Some(graph) => self.open + 1..self.open + 1 + graph.len(),
             None => self.open + 1..self.close,
         }
+    }
+
+    /// The parts of the call that are graph code: from the `K` to the end of
+    /// `stringified`, without the patterns lifted out of it. A lifted pattern
+    /// is code of the score, as the arguments after the graph are.
+    fn graph_code(&self) -> Vec<std::ops::Range<usize>> {
+        let graph = self.stringified();
+        // `S` alone lifts an expression. The other lifted patterns are strings.
+        let lifted = self
+            .graph()
+            .filter(|text| text.contains('S'))
+            .and_then(KabelGraph::read)
+            .map_or_else(Vec::new, |graph| graph.patterns);
+        let mut code = Vec::with_capacity(lifted.len() + 1);
+        let mut start = self.name;
+        for pattern in lifted {
+            code.push(start..graph.start + pattern.start);
+            start = graph.start + pattern.end;
+        }
+        code.push(start..graph.end);
+        code
     }
 }
 
@@ -4050,35 +4150,44 @@ fn kabelsalat_calls<'a>(source: &'a str, regexes: &RegexLiteralRanges) -> Vec<Ka
 /// rest of the graph is reprinted and quoted as the template. A `K(` inside
 /// a graph or a lifted pattern is left as written. KabelSalat calls in the
 /// later arguments are rewritten from the same listing, so the output stays
-/// linear in the source.
+/// linear in the source. Each pattern, and all text after the call, stays on
+/// its line of the source.
+///
+/// A graph that does not parse is left as written: the parser of the score
+/// then reports its error in place.
 fn rewrite_kabelsalat(source: &str, regexes_are_present: bool) -> String {
     let regexes = RegexLiteralRanges::parse_if_present(source, regexes_are_present);
     let mut output = String::with_capacity(source.len() + 32);
     let mut cursor = 0usize;
     for call in kabelsalat_calls(source, &regexes) {
         debug_assert!(cursor <= call.name, "KabelSalat calls out of source order");
-        // Text up to the `K` is kept, including any receiver.
-        output.push_str(&source[cursor..call.name]);
+        let stringified = call.stringified();
         let Some(graph) = call.graph() else {
-            output.push_str("K()");
-            cursor = call.close + 1;
+            output.push_str(&source[cursor..call.name]);
+            output.push_str("K(");
+            restore_line_breaks(&mut output, &source[call.name..call.close]);
+            cursor = call.close;
             continue;
         };
-        let (template, patterns) = extract_pattern_placeholders(graph.trim());
-        let template = if patterns.is_empty() {
-            normalize_kabel_expression(&template)
-        } else {
-            template
+        let Some(graph) = KabelGraph::read(graph) else {
+            continue;
         };
+        // Text up to the `K` is kept, including any receiver.
+        output.push_str(&source[cursor..call.name]);
         output.push_str("worklet(");
-        output.push_str(&quote_single(&template));
-        for pattern in patterns {
+        output.push_str(&quote_single(&graph.template()));
+        let mut written = call.name;
+        for pattern in graph.patterns {
+            let pattern = stringified.start + pattern.start..stringified.start + pattern.end;
             output.push_str(", ");
-            output.push_str(&pattern);
+            restore_line_breaks(&mut output, &source[written..pattern.start]);
+            written = pattern.end;
+            output.push_str(&source[pattern]);
         }
+        restore_line_breaks(&mut output, &source[written..stringified.end]);
         // The later arguments and the closing paren are copied as written;
         // a KabelSalat call among them comes next in the list.
-        cursor = call.stringified().end;
+        cursor = stringified.end;
     }
     output.push_str(&source[cursor..]);
     output
@@ -4142,46 +4251,65 @@ impl<'a> Visit<'a> for KabelPatternCalls {
     }
 }
 
-fn extract_pattern_placeholders(expression: &str) -> (String, Vec<String>) {
-    let allocator = Allocator::default();
-    let mut calls = KabelPatternCalls::default();
-    if let Ok(parsed) = Parser::new(&allocator, expression, SourceType::mjs()).parse_expression() {
-        calls.visit_expression(&parsed);
-    }
-    calls.0.sort_unstable_by_key(|(call, _)| call.start);
-    let mut template = String::with_capacity(expression.len());
-    let mut patterns = Vec::with_capacity(calls.0.len());
-    let mut cursor = 0usize;
-    for (call, pattern) in calls.0 {
-        template.push_str(&expression[cursor..call.start]);
-        template.push_str(&format!("pat[{}]", patterns.len()));
-        patterns.push(expression[pattern].to_string());
-        cursor = call.end;
-    }
-    template.push_str(&expression[cursor..]);
-    (normalize_kabel_expression(&template), patterns)
+/// The graph of a KabelSalat call as `worklet()` takes it.
+struct KabelGraph {
+    /// The code that builds the graph as written, with `pat[0]`, `pat[1]` and
+    /// so on in place of the patterns.
+    code: String,
+    /// The place of each pattern in the text of the graph.
+    patterns: Vec<std::ops::Range<usize>>,
 }
 
-fn normalize_kabel_expression(expression: &str) -> String {
-    let trimmed = expression.trim();
-    // A comment beside a function must not hide it, or take its call along.
-    let code = &trimmed[skip_trivia(trimmed.as_bytes(), 0)..];
-    let should_call = (code.starts_with("() =>") || code.starts_with("()=>")) && code.contains('{');
-    let candidate = if should_call {
-        format!("({code}\n)()")
-    } else {
-        trimmed.to_string()
-    };
-    let parsed = parse_and_print(&candidate);
-    let mut normalized = parsed
-        .code
-        .strip_suffix(';')
-        .unwrap_or(&parsed.code)
-        .to_string();
-    if should_call {
-        normalized = normalized.replace('\t', "    ").replace(";\n}", "\n}");
+impl KabelGraph {
+    /// `None` when `graph` is not one expression.
+    ///
+    /// The worklet runs the template and does not read its value, so a graph
+    /// that is a function becomes a call of that function. Brackets and
+    /// comments around the expression are dropped.
+    fn read(graph: &str) -> Option<Self> {
+        let allocator = Allocator::default();
+        // In parentheses a leading function or string is an expression too.
+        // The closing one is on its own line, past a comment at the end.
+        let text = format!("({graph}\n)");
+        let parsed = Parser::new(&allocator, &text, SourceType::mjs()).parse();
+        if parsed.panicked || !parsed.diagnostics.is_empty() {
+            return None;
+        }
+        let [Statement::ExpressionStatement(statement)] = parsed.program.body.as_slice() else {
+            return None;
+        };
+        let expression = statement.expression.without_parentheses();
+        let mut calls = KabelPatternCalls::default();
+        calls.visit_expression(expression);
+        calls.0.sort_unstable_by_key(|(call, _)| call.start);
+        let mut code = String::with_capacity(text.len());
+        let mut patterns = Vec::with_capacity(calls.0.len());
+        let mut cursor = expression.span().start as usize;
+        for (call, pattern) in calls.0 {
+            code.push_str(&text[cursor..call.start]);
+            code.push_str(&format!("pat[{}]", patterns.len()));
+            // Without the opening parenthesis.
+            patterns.push(pattern.start - 1..pattern.end - 1);
+            cursor = call.end;
+        }
+        code.push_str(&text[cursor..expression.span().end as usize]);
+        if matches!(
+            expression,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        ) {
+            code = format!("({code})()");
+        }
+        Some(Self { code, patterns })
     }
-    normalized
+
+    /// The template that `worklet()` takes: the code reprinted.
+    fn template(&self) -> String {
+        let mut template = parse_and_print(&self.code).code;
+        if template.ends_with(';') {
+            template.pop();
+        }
+        template
+    }
 }
 
 fn matching_delimiter(
@@ -4386,19 +4514,25 @@ enum CallSite {
 
 /// The widget calls in `source` with their splice sites, in source order.
 ///
-/// Calls inside a recorded call's arguments or inside a KabelSalat graph are
+/// Calls inside a recorded call's arguments or in KabelSalat graph code are
 /// not recorded, so each site follows the closing paren of the previously
-/// recorded call. `kabelsalat` is `kabelsalat_calls` of the same source.
+/// recorded call. `graph_code` is the graph code of the source, in source
+/// order: it belongs to the worklet template, not to the score's controls.
 fn collect_widgets(
     source: &str,
     options: &TranspileOptions,
     regexes: &RegexLiteralRanges,
-    kabelsalat: &[KabelsalatCall],
+    graph_code: &[std::ops::Range<usize>],
 ) -> Vec<(WidgetRecord, CallSite)> {
     let bytes = source.as_bytes();
+    let mut graph_code = graph_code.iter().peekable();
     let mut widgets: Vec<(WidgetRecord, CallSite)> = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
+        if let Some(code) = graph_code.next_if(|code| code.start <= index) {
+            index = index.max(code.end);
+            continue;
+        }
         if matches!(bytes[index], b'\'' | b'"' | b'`') {
             index = scan_quoted(bytes, index, bytes[index]);
             continue;
@@ -4431,13 +4565,6 @@ fn collect_widgets(
         let Some(close) = matching_delimiter(bytes, open, b'(', b')', regexes) else {
             break;
         };
-        // Widgets inside a KabelSalat graph belong to its source template,
-        // not to the score's controls. Arguments after the graph are scanned,
-        // even when `K` is also a widget method.
-        if let Ok(call) = kabelsalat.binary_search_by_key(&name_start, |call| call.name) {
-            index = kabelsalat[call].stringified().end;
-            continue;
-        }
         let member = name_start >= 1
             && bytes[name_start - 1] == b'.'
             && !(name_start >= 3 && &bytes[name_start - 3..name_start] == b"...");
@@ -4479,17 +4606,21 @@ fn collect_widgets(
             let value_from = open + 1 + leading + options.block_offset;
             let value_to = value_from + args.first().map_or(0, |value| value.trim().len());
             let id = slider_widget_id(value_from..value_to);
-            // Missing bounds default to the 0..1 range. An explicit bound
-            // that is not a finite numeric literal must remain `None`, though:
-            // treating `slider(.5, low, high)` as 0..1 would advertise a UI
-            // control whose range does not describe the score. `inf` and
-            // `NaN` parse as floats but are not finite numeric literals.
-            let numeric_bound = |index: usize, default: f64| match args.get(index) {
-                Some(value) => value
-                    .trim()
-                    .parse::<f64>()
+            // `inf` and `NaN` parse as floats but are not numeric literals.
+            // `1e309` is one, past the largest float: it stays infinite for
+            // the check to refuse.
+            let literal = |text: &str| {
+                let text = text.trim();
+                text.parse::<f64>()
                     .ok()
-                    .filter(|bound| bound.is_finite()),
+                    .filter(|_| !text.ends_with(|end: char| end.is_ascii_alphabetic()))
+            };
+            // Missing bounds default to the 0..1 range. An explicit bound
+            // that is not a numeric literal must remain `None`, though:
+            // treating `slider(.5, low, high)` as 0..1 would advertise a UI
+            // control whose range does not describe the score.
+            let numeric_bound = |index: usize, default: f64| match args.get(index) {
+                Some(value) => literal(value),
                 None => Some(default),
             };
             let record = WidgetRecord {
@@ -4504,10 +4635,7 @@ fn collect_widgets(
                 value: args.first().map(|value| value.trim().to_string()),
                 min: numeric_bound(1, 0.0),
                 max: numeric_bound(2, 1.0),
-                step: args
-                    .get(3)
-                    .and_then(|value| value.trim().parse::<f64>().ok())
-                    .filter(|step| step.is_finite()),
+                step: args.get(3).and_then(|value| literal(value)),
                 options: None,
                 deferred_rendering: true,
                 frequency: false,
@@ -5802,6 +5930,32 @@ mod tests {
             "{}",
             output.output
         );
+    }
+
+    /// A quoted property key names the property, wherever a key can stand.
+    #[test]
+    fn a_quoted_property_key_is_no_rhythm() {
+        for source in [
+            r#"defaultmidimap({ "lpf": 74 })"#,
+            r#"const { "a b": x, y = "0 1" } = z"#,
+            r#"({ "a b" : x } = z)"#,
+            r#"const z = { "a b"() { return "0 1" } }"#,
+            r#"class Z { "a b" = "0 1"; "c d"() {} }"#,
+        ] {
+            let output = transpile(source, &TranspileOptions::default());
+            assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+            assert_eq!(
+                output.output.matches("m('").count(),
+                source.matches("0 1").count(),
+                "{}",
+                output.output
+            );
+        }
+        let output = transpile(
+            r#"const on = x ? "0 1" : "2"; const z = { ["a"]: 1 }"#,
+            &TranspileOptions::default(),
+        );
+        assert_eq!(output.output.matches("m('").count(), 3, "{}", output.output);
     }
 
     #[test]
@@ -7270,8 +7424,12 @@ mod tests {
             "m('b' + 'd')",
             "obj['S'](b)",
         ] {
-            let (_, patterns) = extract_pattern_placeholders(expression);
-            assert!(patterns.is_empty(), "{expression}: {patterns:?}");
+            let graph = KabelGraph::read(expression).expect("one expression");
+            assert!(
+                graph.patterns.is_empty(),
+                "{expression}: {:?}",
+                graph.patterns
+            );
         }
 
         let result = transpile_for_layout(
@@ -7286,6 +7444,28 @@ mod tests {
             "{}",
             result.output
         );
+    }
+
+    #[test]
+    fn an_error_in_a_kabelsalat_graph_or_after_it_is_marked_in_place() {
+        for (source, fault) in [
+            ("note('c3')\n  .K(\n    sine(sFreq) + \n  )", ")"),
+            (
+                "note('c3')\n  .K(\n    sine(S(\n      2\n    ))\n      .out()\n  );\nlet a = ;",
+                ";",
+            ),
+            ("K(\n);\nlet a = ;", ";"),
+        ] {
+            let result = transpile(source, &TranspileOptions::default());
+            let line = |offset: usize| source[..offset].matches('\n').count();
+            let marked = result.diagnostics.first().and_then(|first| first.offset);
+            assert_eq!(
+                marked.map(line),
+                source.rfind(fault).map(line),
+                "{source}: {:?}",
+                result.diagnostics
+            );
+        }
     }
 
     /// A KabelSalat call nested in a graph is stringified as written, so the
@@ -7916,6 +8096,35 @@ p._scope({ text: "/* not a comment */" });"#;
             )
         );
         assert_eq!(result.widgets.len(), 1, "{:?}", result.widgets);
+    }
+
+    /// `S(…)` lifts its pattern out of the graph as code of the score, so a
+    /// slider and a live number work there as they do beside the graph.
+    #[test]
+    fn a_pattern_lifted_out_of_a_kabelsalat_graph_has_live_widgets() {
+        let source = "K(saw(slider(9)).lpf(S(slider(0.5))).mul(S(sine.fast(2)), 3));";
+        let place = |number: &str| {
+            let start = source.find(number).expect("the number");
+            start..start + number.len()
+        };
+        let result = transpile(
+            source,
+            &TranspileOptions {
+                add_return: false,
+                live_numbers: vec![place("2"), place("3")],
+                ..TranspileOptions::default()
+            },
+        );
+        assert_eq!(
+            result.output,
+            format!(
+                "worklet('saw(slider(9)).lpf(pat[0]).mul(pat[1], 3)', \
+                 sliderWithID('{}', 0.5), sine.fast(sliderWithID('{}', 2)));",
+                slider_id(source, "0.5"),
+                slider_id(source, "2"),
+            )
+        );
+        assert_eq!(result.widgets.len(), 2, "{:?}", result.widgets);
     }
 
     #[test]

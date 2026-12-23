@@ -2,35 +2,37 @@
 //! DSP engines, [`rustel_core::Pattern`] event streams, [`BufferRequest`]s, and
 //! MIDI/OSC bridge registrations.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use rustel_core::{OrderedMap, Pattern, Value};
 
 use crate::ast::{
     Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Program, Stmt, UnaryOp,
+    is_class_name,
 };
 use crate::dsp::{PersistentNodeSpec, ScProgramSpec};
+use crate::event_tree::{EventPattern, KeyOp, MAX_PATTERN_LANES, Parts, unroll};
 use crate::jitlib::{
     JitState, MAX_BRIDGE_DEFS, MAX_JIT_ENTRIES, MidiDefKind, MidiDefSpec, MidiOutHandle,
-    NDEF_ORDER_BASE, NetAddrHandle, OscDefSpec,
+    NetAddrHandle, OscDefSpec,
 };
 use crate::lexer::{Diagnostic, Span};
 use crate::pattern::{
     EventPatternSpec, MAX_PAT_VAL_DEPTH, MAX_PAT_VAL_WEIGHT, MAX_PATTERN_PAIRS,
     MAX_PATTERN_STREAM_NODES, MAX_STREAM_DEPTH, MAX_STREAM_NODES, MaterializedEvent, PatFn, PatRng,
-    PatVal, StreamBinOp, UnaryStreamOp, ValueStream, charge_pat_val,
-    events_to_rustel_pattern_with_finite, fraction_from_f64, materialize_event_pattern_ex,
+    PatVal, StreamBinOp, UnaryStreamOp, ValueStream, charge_pat_val, event_value,
+    events_to_rustel_pattern_with_finite, fraction_from_f64, wrap_index_f64,
 };
 use crate::server::{
-    AddAction, BufferRequest, BusHandle, GroupHandle, MAX_PERSISTENT_NODES, MAX_SCHEDULED_EVENTS,
+    AddAction, BufferRequest, BusHandle, GroupHandle, MAX_SCHEDULED_EVENTS,
     MAX_WAVETABLE_HARMONICS, NodeState, ScScale, ScTuning, ServerState, clump, flop, lace, mirror,
     pyramid, scramble,
 };
 use crate::ugen::{BusOutMode, Rate, SynthDef, SynthGraph, UgenOp};
 use crate::ugen_compile::{
     DetRng, ImportedVal, compile_filter_block, compile_synthdef_block, compile_ugen_block,
-    ident_name,
+    ident_name, is_env_expr,
 };
 
 /// Cap on recursive playable-expression resolution (`a = a; a.play`, `Pdef` chains).
@@ -51,10 +53,6 @@ const MAX_SYNTH_DEFS: usize = 64;
 const MAX_PROGRAMS: usize = 96;
 /// Cap on top-level stacked playable lanes per compilation.
 const MAX_LANES: usize = 128;
-/// Cap on cumulative leaf pattern layers in a single `Ppar`/`Ptpar`/`Pspawner` tree.
-const MAX_PLAYABLE_LAYERS: usize = 256;
-/// Cap on materialized events combined inside `Pseq`/`Pn`/`Psym`.
-const MAX_SEQ_EVENTS: usize = 2_048;
 /// Cap on total materialized events converted across all lanes in one compilation.
 const MAX_TOTAL_MATERIALIZED_EVENTS: usize = 16_384;
 /// Cap on source byte spans collected for Studio highlight feedback.
@@ -67,13 +65,6 @@ const MAX_CALL_DEPTH: usize = 24;
 const MAX_ROUTINE_STEPS: usize = 256;
 /// Cap on lines emitted into the SuperCollider Post Window per compilation.
 const MAX_POST_LINES: usize = 256;
-
-/// Deferred `Pdef(\name).play` invocation resolved at finalization.
-struct DeferredPdefPlay {
-    name: String,
-    span: Span,
-    tempo_bps: Option<f64>,
-}
 
 /// Complete output of compiling a `.scd` source document.
 #[derive(Clone)]
@@ -183,12 +174,23 @@ mod synth;
 mod value;
 mod value_stream;
 
+use event_pattern::{is_event_class, is_list_class, layer_limit_err};
+use playable::{Lane, is_player_method};
 use routine::infer_callback_target;
+use routing::{NDEF_SYNTH, bus_set, parse_ndef_marker, program_reads};
+use synth::push_control_values;
 use value::{
     TopVal, checked_array_index, collect_free_vars, const_pat_fn, eval_top_binary, is_prime_u64,
-    parse_repeat_count, top_val_depth, top_val_eq, top_val_to_pat_val, top_val_weight,
-    value_limit_err, wrap_index_f64,
+    parse_repeat_count, pat_val_to_top_val, top_val_depth, top_val_eq, top_val_to_pat_val,
+    top_val_weight, value_limit_err,
 };
+
+fn lane_limit_err(span: Span) -> Diagnostic {
+    Diagnostic {
+        message: format!("supercollider: exceeds {MAX_LANES} playable lane limit"),
+        offset: Some(span.start),
+    }
+}
 
 struct ProgramCompiler {
     synth_defs: HashMap<String, SynthDef>,
@@ -197,14 +199,6 @@ struct ProgramCompiler {
     env_vars: HashMap<String, TopVal>,
     server: ServerState,
     jit: JitState,
-    /// Persistent inline `{ ... }.play` graphs.
-    inline_persistent: Vec<PersistentNodeSpec>,
-    /// `Pdef(\name).play` calls made before `Pdef(\name, ...)` was defined.
-    deferred_pdef_plays: Vec<DeferredPdefPlay>,
-    /// Composite `Pdef` bodies (`Ppar`, `Ptpar`, `Pspawner`) compiled directly to `Pattern`.
-    pdef_composites: HashMap<String, Pattern>,
-    /// Leaf layer counts for `pdef_composites` to prevent exponential `Ppar` DAG growth.
-    pdef_composite_weights: HashMap<String, usize>,
     /// Named value pattern proxies (`Pdefn(\key, stream)`).
     pdefns: HashMap<String, ValueStream>,
     /// Compiled `ScProgramSpec`s (indexed by `sc_synth` preset ID).
@@ -215,7 +209,7 @@ struct ProgramCompiler {
     program_cache: HashMap<(String, bool, bool), usize>,
     /// Explicit audio output buses targeted by polyphonic events for each `preset_id`.
     program_out_buses: HashMap<usize, HashSet<usize>>,
-    lanes: Vec<Pattern>,
+    lanes: Vec<Lane>,
     source_spans: Vec<(usize, usize)>,
     post_lines: Vec<String>,
     boot_posted: bool,
@@ -237,10 +231,6 @@ impl ProgramCompiler {
             env_vars: HashMap::new(),
             server: ServerState::default(),
             jit: JitState::default(),
-            inline_persistent: Vec::new(),
-            deferred_pdef_plays: Vec::new(),
-            pdef_composites: HashMap::new(),
-            pdef_composite_weights: HashMap::new(),
             pdefns: HashMap::new(),
             programs: Vec::new(),
             program_names: Vec::new(),
@@ -340,6 +330,19 @@ impl ProgramCompiler {
         Ok(())
     }
 
+    fn ensure_event_pattern(pattern: &EventPattern, span: Span) -> Result<(), Diagnostic> {
+        if pattern.node_count_capped(MAX_PATTERN_STREAM_NODES + 1) > MAX_PATTERN_STREAM_NODES {
+            return Err(value_limit_err(span));
+        }
+        if pattern.depth() > MAX_PLAYABLE_DEPTH {
+            return Err(Diagnostic {
+                message: "supercollider: pattern nesting limit exceeded".to_owned(),
+                offset: Some(span.start),
+            });
+        }
+        Ok(())
+    }
+
     fn charge_value_budget(&mut self, weight: usize, span: Span) -> Result<(), Diagnostic> {
         self.eval_value_budget = self.eval_value_budget.saturating_add(weight);
         if self.eval_value_budget > MAX_CUMULATIVE_VALUES {
@@ -378,53 +381,21 @@ impl ProgramCompiler {
     fn insert_pdef(
         &mut self,
         name: String,
-        spec: EventPatternSpec,
+        mut source: Arc<EventPattern>,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        Self::ensure_pattern_spec(&spec, span)?;
+        // A new source that plays its own name plays the source that it replaces.
+        if let Some(old) = self.jit.pdefs.get(&name) {
+            source = source.with_source(&name, old);
+            Self::ensure_event_pattern(&source, span)?;
+        }
         if !self.jit.pdefs.contains_key(&name) && self.jit.pdefs.len() >= MAX_JIT_ENTRIES {
             return Err(Diagnostic {
                 message: format!("supercollider: exceeds {MAX_JIT_ENTRIES} Pdef limit"),
                 offset: Some(span.start),
             });
         }
-        self.jit.pdefs.insert(name, spec);
-        Ok(())
-    }
-
-    fn insert_pdef_composite(
-        &mut self,
-        name: String,
-        lane: Pattern,
-        weight: usize,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        if !self.pdef_composites.contains_key(&name)
-            && self.pdef_composites.len() >= MAX_JIT_ENTRIES
-        {
-            return Err(Diagnostic {
-                message: format!("supercollider: exceeds {MAX_JIT_ENTRIES} Pdef limit"),
-                offset: Some(span.start),
-            });
-        }
-        self.pdef_composites.insert(name.clone(), lane);
-        self.pdef_composite_weights.insert(name, weight);
-        Ok(())
-    }
-
-    fn insert_tdef(
-        &mut self,
-        name: String,
-        events: Vec<MaterializedEvent>,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        if !self.jit.tdefs.contains_key(&name) && self.jit.tdefs.len() >= MAX_JIT_ENTRIES {
-            return Err(Diagnostic {
-                message: format!("supercollider: exceeds {MAX_JIT_ENTRIES} Tdef limit"),
-                offset: Some(span.start),
-            });
-        }
-        self.jit.tdefs.insert(name, events);
+        self.jit.pdefs.insert(name, source);
         Ok(())
     }
 
@@ -438,17 +409,6 @@ impl ProgramCompiler {
             });
         }
         self.jit.pdef_quants.insert(name, q);
-        Ok(())
-    }
-
-    fn push_lane(&mut self, lane: Pattern, span: Span) -> Result<(), Diagnostic> {
-        if self.lanes.len() >= MAX_LANES {
-            return Err(Diagnostic {
-                message: format!("supercollider: exceeds {MAX_LANES} playable lane limit"),
-                offset: Some(span.start),
-            });
-        }
-        self.lanes.push(lane);
         Ok(())
     }
 
@@ -636,12 +596,7 @@ impl ProgramCompiler {
         };
         let key = (resolved_name.to_owned(), mono, external_amp);
         if let Some(&preset_id) = self.program_cache.get(&key) {
-            let params = self.programs[preset_id]
-                .synth_def
-                .as_ref()
-                .map(|d| d.graph.param_names().into_iter().map(|(k, _)| k).collect())
-                .unwrap_or_default();
-            return Some((preset_id, params));
+            return Some((preset_id, self.programs[preset_id].param_names.clone()));
         }
         if self.programs.len() >= MAX_PROGRAMS {
             return None;
@@ -651,65 +606,39 @@ impl ProgramCompiler {
             .get(resolved_name)
             .cloned()
             .unwrap_or_else(|| self.default_synth_def());
-        let param_names: Vec<String> = def
-            .graph
-            .param_names()
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
+        let proxy = resolved_name
+            .strip_prefix(NDEF_SYNTH)
+            .and_then(|name| self.jit.ndefs.get(name));
+        let filters = proxy.iter().flat_map(|entry| &entry.filters);
+        let mut param_names: Vec<String> = Vec::new();
+        for graph in std::iter::once(&def.graph).chain(filters.map(|(_, graph)| graph)) {
+            for (name, _) in graph.param_names() {
+                // A control that stands for a proxy is gone when the synth plays.
+                if parse_ndef_marker(&name).is_none() && !param_names.contains(&name) {
+                    param_names.push(name);
+                }
+            }
+        }
         let preset_id = self.programs.len();
         self.program_names.push(resolved_name.to_owned());
         self.programs.push(ScProgramSpec {
             synth_def: Some(def),
-            post_filters: Vec::new(),
-            persistent_nodes: Vec::new(),
-            buffers: Arc::from([]),
+            param_names: param_names.clone(),
             mono,
             external_amp,
+            ..ScProgramSpec::default()
         });
         self.program_cache.insert(key, preset_id);
         Some((preset_id, param_names))
     }
 
     fn finalize(mut self) -> Result<CompiledProgram, Diagnostic> {
-        // Resolve any `Pdef(\name).play` calls that appeared before `Pdef(\name, ...)`.
-        let deferred = std::mem::take(&mut self.deferred_pdef_plays);
-        for DeferredPdefPlay {
-            name,
-            span,
-            tempo_bps,
-        } in deferred
-        {
-            let resolved_lane = if let Some(spec) = self.jit.pdefs.get(&name).cloned() {
-                Some(self.materialize_spec_to_pattern(&spec))
-            } else {
-                self.pdef_composites.get(&name).cloned()
-            };
-            if let Some(mut lane) = resolved_lane {
-                if let Some(bps) = tempo_bps
-                    && bps.is_finite()
-                    && bps > 0.0
-                {
-                    let base_bps = self
-                        .server
-                        .tempo_bps
-                        .filter(|t| t.is_finite())
-                        .unwrap_or(1.0)
-                        .max(0.05);
-                    let scale = (bps / base_bps).clamp(0.1, 8.0);
-                    if (scale - 1.0).abs() > 1e-4 {
-                        lane = lane.fast(fraction_from_f64(scale));
-                    }
-                }
-                if self.lanes.len() < MAX_LANES {
-                    self.lanes.push(lane);
-                    self.push_span(span);
-                }
-            }
-        }
+        self.play_proxies()?;
+        let mut lanes = self.playing_lanes()?;
 
         // Apply Ndef `<>>` routing before collecting persistent nodes.
         self.apply_ndef_routing();
+        self.finish_ndef_programs();
 
         // Materialize local buffers (Alloc/Collection/SineTable/fallback Read) once and share via Arc.
         let shared_buffers: Arc<[crate::dsp::ScBuffer]> = Arc::from(
@@ -720,34 +649,13 @@ impl ProgramCompiler {
                 .collect::<Vec<_>>(),
         );
 
-        // Collect all persistent nodes: inline `{ ... }.play`, imperative `Synth(...)`, and playing `Ndef`s.
-        let mut persistent_nodes = Vec::new();
-        persistent_nodes.extend(std::mem::take(&mut self.inline_persistent));
-        persistent_nodes.extend(self.server.active_persistent_nodes());
+        // Collect all persistent nodes: `{ ... }.play`, imperative `Synth(...)`, and playing `Ndef`s.
+        let mut persistent_nodes = self.server.active_persistent_nodes();
         persistent_nodes.extend(self.jit.playing_ndef_nodes());
 
         // Route persistent FX nodes (`In.ar` / `InFeedback.ar`) only to polyphonic programs that
         // write to the same audio bus, keeping standalone `Ndef` chains and bus-0 sources
         // in their own dedicated persistent engine.
-        let resolve_bus_id = |graph: &crate::ugen::SynthGraph,
-                              params: &[(String, f64)],
-                              node_idx: usize|
-         -> Option<usize> {
-            match graph.nodes.get(node_idx).map(|n| &n.op) {
-                Some(UgenOp::Const(v)) if v.is_finite() && *v >= 0.0 => Some(v.round() as usize),
-                Some(UgenOp::Param { name, default }) => {
-                    let val = params
-                        .iter()
-                        .rev()
-                        .find(|(k, _)| k == name)
-                        .map(|(_, v)| *v)
-                        .unwrap_or(*default);
-                    (val.is_finite() && val >= 0.0).then_some(val.round() as usize)
-                }
-                _ => None,
-            }
-        };
-
         let mut node_in_buses: Vec<Option<std::collections::HashSet<usize>>> =
             Vec::with_capacity(persistent_nodes.len());
         let mut node_out_buses: Vec<std::collections::HashSet<usize>> =
@@ -770,7 +678,7 @@ impl ProgramCompiler {
                     }
                     | UgenOp::InFeedback { bus, .. } => {
                         any_in = true;
-                        match resolve_bus_id(&node.graph, &node.params, *bus) {
+                        match node.graph.bus_index(*bus, &node.params) {
                             Some(b) => {
                                 in_set.insert(b);
                             }
@@ -784,7 +692,7 @@ impl ProgramCompiler {
                         is_control: false,
                         ..
                     } => {
-                        if let Some(b) = resolve_bus_id(&node.graph, &node.params, *bus) {
+                        if let Some(b) = node.graph.bus_index(*bus, &node.params) {
                             out_set.insert(b);
                         }
                     }
@@ -828,7 +736,6 @@ impl ProgramCompiler {
             }
         }
 
-        let mut attached_preset_ids: Vec<usize> = Vec::new();
         let mut consumed_fx: Vec<bool> = vec![false; persistent_nodes.len()];
         let any_fx_node = is_fx_node.iter().any(|&v| v);
 
@@ -853,7 +760,7 @@ impl ProgramCompiler {
                         } = &n.op
                         {
                             saw_out = true;
-                            match resolve_bus_id(&def.graph, &[], *bus) {
+                            match def.graph.bus_index(*bus, &[]) {
                                 Some(b) => {
                                     prog_buses.insert(b);
                                 }
@@ -908,10 +815,11 @@ impl ProgramCompiler {
                             consumed_fx[idx] = true;
                         }
                     }
-                    attached_preset_ids.push(preset_id);
                 }
             }
         }
+
+        self.add_sources(&persistent_nodes)?;
 
         // Share local buffers across all instrument programs with zero deep-cloning.
         for prog in &mut self.programs {
@@ -919,18 +827,19 @@ impl ProgramCompiler {
         }
 
         // Keep attached persistent FX engines alive from frame 0 so `SuperColliderInsert`
-        // renders reverb and delay tails between pattern notes without spamming Post Window.
-        for preset_id in attached_preset_ids {
-            if self.lanes.len() >= MAX_LANES {
-                break;
+        // renders reverb and delay tails between pattern notes without spamming Post Window,
+        // and so that each copy of a node runs in time with the others. There is one lane for
+        // a program at most, on top of the limit for the lanes of the score.
+        for (preset_id, prog) in self.programs.iter().enumerate() {
+            if prog.persistent_nodes.is_empty() {
+                continue;
             }
             let mut map = OrderedMap::new();
             map.insert("sc_synth".to_owned(), Value::F64(preset_id as f64));
             map.insert("_sc_persistent".to_owned(), Value::F64(1.0));
             map.insert("_sc_fx_keepalive".to_owned(), Value::F64(1.0));
             map.insert("gain".to_owned(), Value::F64(1.0));
-            self.lanes
-                .push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
+            lanes.push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
         }
 
         // Emit a dedicated continuous lane for all remaining standalone persistent nodes
@@ -950,12 +859,9 @@ impl ProgramCompiler {
                 .to_owned();
             self.program_names.push(label);
             self.programs.push(ScProgramSpec {
-                synth_def: None,
-                post_filters: Vec::new(),
                 persistent_nodes: remaining_persistent,
                 buffers: shared_buffers,
-                mono: false,
-                external_amp: false,
+                ..ScProgramSpec::default()
             });
             let mut map = OrderedMap::new();
             map.insert("sc_synth".to_owned(), Value::F64(preset_id as f64));
@@ -963,8 +869,23 @@ impl ProgramCompiler {
             map.insert("gain".to_owned(), Value::F64(1.0));
             // Ping 32x per cycle (~62.5 ms at 120 BPM) with exact slot duration so live `Ndef`
             // edits crossfade cleanly with zero dropout and `.stop`/`.clear` releases quickly.
-            self.lanes
-                .push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
+            lanes.push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
+        }
+
+        // Number the nodes of each program on their own, so that a live edit of the tree does
+        // not restart a program that keeps its nodes. For the same reason a program gets only
+        // the values of the control buses that it reads.
+        for prog in &mut self.programs {
+            let reads = program_reads(prog);
+            let values = self.server.control_values.iter();
+            prog.control_values = values
+                .filter(|(bus, _)| bus_set([(true, Some(**bus))]) & reads != 0)
+                .map(|(&bus, &value)| (bus, value))
+                .collect();
+            prog.persistent_nodes[prog.sources..].sort_by_key(|node| node.order);
+            for (order, node) in (0..).zip(&mut prog.persistent_nodes) {
+                node.order = order;
+            }
         }
 
         // Convert any top-level `TempoClock.sched` / `NetAddr.sendMsg` / `MIDIOut` events.
@@ -975,16 +896,16 @@ impl ProgramCompiler {
                 .map(|e| e.start_beat + e.dur_beats)
                 .fold(4.0_f64, f64::max);
             let lane = self.materialized_events_to_pattern(events, loop_beats, 0.0, false);
-            if self.lanes.len() < MAX_LANES {
-                self.lanes.push(lane);
+            if lanes.len() < MAX_LANES {
+                lanes.push(lane);
             }
         }
 
-        let has_pattern = !self.lanes.is_empty();
-        let pattern = match self.lanes.len() {
+        let has_pattern = !lanes.is_empty();
+        let pattern = match lanes.len() {
             0 => rustel_core::silence(),
-            1 => self.lanes.remove(0),
-            _ => rustel_core::stack(self.lanes),
+            1 => lanes.remove(0),
+            _ => rustel_core::stack(lanes),
         };
 
         // TempoClock.default.tempo is beats/sec; Rustel cps = beats/sec / 4.0 (4 beats/cycle).

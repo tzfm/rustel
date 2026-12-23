@@ -27,7 +27,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "polyBind",
         synonyms: &[],
         summary: "map each value through a function that returns patterns, joined polyrhythmically",
-        description: "Applies fmap, then polyJoin. Each returned pattern is extended to the outer pattern's step count before joining. A non-function argument produces a pattern whose queries return no events.",
+        description: "Applies fmap, then polyJoin. Each returned pattern is extended to the outer pattern's step count before joining. An argument that is no function is an error, and so is an exception inside the callback.",
         params: super::native_surface::bindings::BIND_FUNC,
         examples: &[],
         tags: &["functional", "bind"],
@@ -71,7 +71,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "stepBind",
         synonyms: &[],
         summary: "map each value through a function that returns patterns, joined by steps",
-        description: "Applies the callback and joins the resulting patterns with stepJoin. The callback runs during pattern construction. Returning a non-pattern value causes a construction error; an exception thrown inside the callback is caught and produces an empty join.",
+        description: "Applies the callback and joins the resulting patterns with stepJoin. The callback runs during pattern construction. An argument that is no function is an error, and so is a callback that throws or that returns no pattern.",
         params: super::native_surface::bindings::BIND_FUNC,
         examples: &[],
         tags: &["functional", "bind"],
@@ -121,7 +121,25 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
 /// single value, so a literal string reaches the hap unparsed. A
 /// double-quoted string is already a pattern when it arrives (the transpiler
 /// rewrote it), so this sees only the single-quoted form the docs use.
-const LITERAL_STRING_CONTROLS: &[&str] = &["byteBeatExpression", "bbexpr", "bb"];
+pub(super) const LITERAL_STRING_CONTROLS: &[&str] = &["byteBeatExpression", "bbexpr", "bb"];
+
+/// The step functions under their older names, each with the name it has now.
+pub(super) const OLD_STEP_NAMES: [(&str, &str); 14] = [
+    ("timeCat", "stepcat"),
+    ("s_cat", "stepcat"),
+    ("s_taper", "shrink"),
+    ("s_taperlist", "shrinklist"),
+    ("s_add", "take"),
+    ("s_alt", "stepalt"),
+    ("s_polymeter", "polymeter"),
+    ("s_sub", "drop"),
+    ("s_expand", "expand"),
+    ("s_extend", "extend"),
+    ("s_contract", "contract"),
+    ("s_tour", "tour"),
+    ("s_zip", "zip"),
+    ("steps", "pace"),
+];
 
 fn hr_value_opt_pat<F>(f: F) -> F
 where
@@ -354,22 +372,7 @@ pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Res
     // share identity and do not acquire private `_alias` methods.
     // In particular, registering `steps` would overwrite the real
     // `_steps` accessor with a raw method.
-    for (alias, canonical) in [
-        ("timeCat", "stepcat"),
-        ("s_cat", "stepcat"),
-        ("s_taper", "shrink"),
-        ("s_taperlist", "shrinklist"),
-        ("s_add", "take"),
-        ("s_alt", "stepalt"),
-        ("s_polymeter", "polymeter"),
-        ("s_sub", "drop"),
-        ("s_expand", "expand"),
-        ("s_extend", "extend"),
-        ("s_contract", "contract"),
-        ("s_tour", "tour"),
-        ("s_zip", "zip"),
-        ("steps", "pace"),
-    ] {
+    for (alias, canonical) in OLD_STEP_NAMES {
         let value: rquickjs::Value = globals.get(canonical).map_err(|error| error.to_string())?;
         globals
             .set(alias, value)
@@ -548,23 +551,14 @@ pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Res
                 let borrowed = this.0.borrow();
                 (borrowed.pattern.clone(), vec![Sidecar::of(&borrowed)])
             };
-            if args.0.is_empty() {
-                return Err(refuse_empty_call(&ctx, ".bite", 2));
-            }
-            let npat = if let Some(value) = args.0.first() {
-                let (pattern, sidecar) = reify_bridged(&ctx, value)?;
-                sidecars.push(sidecar);
-                pattern
-            } else {
-                rustel_core::silence()
+            let [npat, ipat] = args.0.as_slice() else {
+                let message = format!(".bite() expects 2 inputs but got {}.", args.0.len());
+                return Err(throw_type_error(&ctx, &message));
             };
-            let ipat = if let Some(value) = args.0.get(1) {
-                let (pattern, sidecar) = reify_bridged(&ctx, value)?;
-                sidecars.push(sidecar);
-                pattern
-            } else {
-                rustel_core::silence()
-            };
+            let (npat, sidecar) = reify_bridged(&ctx, npat)?;
+            sidecars.push(sidecar);
+            let (ipat, sidecar) = reify_bridged(&ctx, ipat)?;
+            sidecars.push(sidecar);
             let pattern = rustel_core::combinators::bite(&receiver, &npat, &ipat);
             derive_wrapper(ctx, pattern, &sidecars)
         }),

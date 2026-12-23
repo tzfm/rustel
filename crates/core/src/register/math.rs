@@ -66,7 +66,7 @@ const LOG2: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
 const TO_BIPOLAR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "toBipolar",
     synonyms: &[],
-    summary: "Assumes a numerical pattern, containing unipolar values in the range 0 ..",
+    summary: "Assumes a numerical pattern, containing unipolar values in the range 0 .. 1.",
     description: "Assumes a numerical pattern, containing unipolar values in the range 0 ..\n1. Returns a new pattern with values scaled to the bipolar range -1 .. 1",
     params: &[],
     examples: &[],
@@ -80,7 +80,7 @@ const TO_BIPOLAR: crate::reference::ReferenceEntry = crate::reference::Reference
 const FROM_BIPOLAR: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "fromBipolar",
     synonyms: &[],
-    summary: "Assumes a numerical pattern, containing bipolar values in the range -1 ..",
+    summary: "Assumes a numerical pattern, containing bipolar values in the range -1 .. 1.",
     description: "Assumes a numerical pattern, containing bipolar values in the range -1 .. 1\nReturns a new pattern with values scaled to the unipolar range 0 .. 1",
     params: &[],
     examples: &[],
@@ -122,7 +122,7 @@ const INVERT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
 const RANGE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "range",
     synonyms: &[],
-    summary: "Assumes a numerical pattern, containing unipolar values in the range 0 ..",
+    summary: "Assumes a numerical pattern, containing unipolar values in the range 0 .. 1.",
     description: "Assumes a numerical pattern, containing unipolar values in the range 0 .. 1.\nReturns a new pattern with values scaled to the given min/max range.\nMost useful in combination with continuous patterns.",
     params: &[
         crate::reference::ReferenceParam {
@@ -147,7 +147,7 @@ const RANGE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
 const RANGEX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "rangex",
     synonyms: &[],
-    summary: "Assumes a numerical pattern, containing unipolar values in the range 0 ..",
+    summary: "Assumes a numerical pattern, containing unipolar values in the range 0 .. 1.",
     description: "Assumes a numerical pattern, containing unipolar values in the range 0 .. 1\nReturns a new pattern with values scaled to the given min/max range,\nfollowing an exponential curve.",
     params: &[
         crate::reference::ReferenceParam {
@@ -172,7 +172,7 @@ const RANGEX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
 const RANGE2: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "range2",
     synonyms: &[],
-    summary: "Assumes a numerical pattern, containing bipolar values in the range -1 ..",
+    summary: "Assumes a numerical pattern, containing bipolar values in the range -1 .. 1.",
     description: "Assumes a numerical pattern, containing bipolar values in the range -1 .. 1\nReturns a new pattern with values scaled to the given min/max range.",
     params: &[
         crate::reference::ReferenceParam {

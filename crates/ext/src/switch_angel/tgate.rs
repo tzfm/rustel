@@ -97,7 +97,7 @@ fn apply<P: PatOps + NativeExtensionOperand>(args: &[P], pattern: &P) -> P {
         ComposeOp::Add,
     );
     let gate = amount.inner_bind(move |amount| c::degrade_by(&base, number(amount)));
-    let gate = ribbon_pattern(&gate, &cycle, length);
+    let gate = ribbon_pattern("tgate", &gate, &cycle, length);
     clip(&fill_pattern(&c::struct_with(pattern, &gate)), 0.7)
 }
 

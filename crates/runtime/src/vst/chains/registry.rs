@@ -117,6 +117,16 @@ pub(super) fn instrument_call(value: &serde_json::Value) -> Option<&serde_json::
     value.get("vsti").filter(|_| !csound)
 }
 
+/// The name of each plugin call of a note, with true for `.vsti()`.
+pub(crate) fn called_plugins(value: &serde_json::Value) -> impl Iterator<Item = (&str, bool)> {
+    let effects = value.get("vst").and_then(serde_json::Value::as_array);
+    let effects = effects.into_iter().flatten().map(|plugin| (plugin, false));
+    let instrument = instrument_call(value).map(|plugin| (plugin, true));
+    effects
+        .chain(instrument)
+        .filter_map(|(plugin, instrument)| Some((plugin.get("name")?.as_str()?, instrument)))
+}
+
 impl ChainOwner {
     /// The owner of the chain of a note with a plugin. `lanes` are the lanes
     /// of the text of the note: see [`OwnerLane::of`].

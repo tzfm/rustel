@@ -1,5 +1,8 @@
 use super::*;
 
+/// A call with settings, for a refusal to show.
+const EXAMPLE: &str = "talkit('hello', { pitch: 120 })";
+
 /// What one argument of a talkit call sets in the speech object of a hap.
 enum Field {
     /// The text. It replaces the whole speech object, so a second text on
@@ -88,7 +91,7 @@ pub(super) fn speech_free<'js>(
         );
         Some(Value::object([("talkit".into(), Value::Object(speech))]))
     });
-    if let Some(config) = args.0.get(1).and_then(rquickjs::Value::as_object) {
+    if let Some(config) = super::settings(&ctx, &args.0, "talkit", EXAMPLE)? {
         output = speech_options(&ctx, output, &mut sidecars, config)?;
     }
     derive_wrapper(ctx, output, &sidecars)
@@ -179,7 +182,7 @@ fn install_speech<'js>(
         move |hap, text| set_speech_field(hap, &Field::Text, text),
         rustel_core::LookupFlow::Left,
     );
-    if let Some(config) = args.0.get(1).and_then(rquickjs::Value::as_object) {
+    if let Some(config) = super::settings(&ctx, &args.0, "talkit", EXAMPLE)? {
         output = speech_options(&ctx, output, &mut sidecars, config)?;
     }
     derive_wrapper(ctx, output, &sidecars)
@@ -352,8 +355,8 @@ pub(super) fn speak_method<'js>(
     apply_speak(ctx, receiver, sidecars, args.0.first(), args.0.get(1))
 }
 
-/// `speak(lang, voice, pat)` (or curried `speak(lang, voice)(pat)`), matching
-/// strudel.cc's `register('speak', (lang, voice, pat) => ...)`.
+/// `speak(lang, voice, pat)`, or curried `speak(lang, voice)(pat)`. The voice
+/// can be left out, as in `speak('es', s("hola"))`.
 pub(super) fn speak_free<'js>(
     ctx: Ctx<'js>,
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
@@ -361,6 +364,10 @@ pub(super) fn speak_free<'js>(
     if args.0.len() >= 3 {
         let (receiver, sidecar) = reify_bridged(&ctx, &args.0[2])?;
         let wrapped = apply_speak(ctx, receiver, vec![sidecar], args.0.first(), args.0.get(1))?;
+        return Ok(wrapped.into_value());
+    }
+    if let (Some((receiver, sidecar)), before) = super::piped_controls(&args.0)? {
+        let wrapped = apply_speak(ctx, receiver, vec![sidecar], before.first(), None)?;
         return Ok(wrapped.into_value());
     }
     let lang = args.0.first().cloned();

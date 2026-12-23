@@ -195,6 +195,55 @@ impl<'r> GraphBuilder<'r> {
             .unwrap_or(default)
     }
 
+    /// Pushes a node for each of `count` channels.
+    pub(super) fn push_channels(
+        &mut self,
+        count: usize,
+        rate: Rate,
+        span: Span,
+        op: impl Fn(usize) -> UgenOp,
+    ) -> Result<Signal, Diagnostic> {
+        let mut channels = Vec::with_capacity(count);
+        for channel in 0..count {
+            channels.push(self.push(rate, op(channel), span)?);
+        }
+        match Signal::from_ids(channels) {
+            Some(sig) => Ok(sig),
+            None => Ok(Signal::Mono(self.push_const(0.0, span)?)),
+        }
+    }
+
+    /// Reads an argument without a node for it when it is a number.
+    pub(super) fn num_or_node_arg(
+        &mut self,
+        args: &[Arg],
+        pos: usize,
+        name: &str,
+        default: f64,
+    ) -> Result<NumOrNode, Diagnostic> {
+        let Some(expr) = find_arg(args, pos, name) else {
+            return Ok(NumOrNode::Num(default));
+        };
+        if let Some(n) = eval_literal_num(expr) {
+            return Ok(NumOrNode::Num(n));
+        }
+        let val = self.eval_val(expr)?;
+        if let Some(n) = self.try_const_num_val(&val) {
+            return Ok(NumOrNode::Num(n));
+        }
+        Ok(match val.into_signal() {
+            Some(sig) => NumOrNode::Node(sig.first()),
+            None => NumOrNode::Num(default),
+        })
+    }
+
+    pub(super) fn num_node(&mut self, input: NumOrNode, span: Span) -> Result<usize, Diagnostic> {
+        match input {
+            NumOrNode::Num(n) => self.push_const(n, span),
+            NumOrNode::Node(id) => Ok(id),
+        }
+    }
+
     pub(super) fn apply_mul_add(
         &mut self,
         sig: Signal,

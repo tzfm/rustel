@@ -1042,6 +1042,7 @@ impl App {
                     // the one before, else a pack. On the cache controls
                     // two Enters would clear the cache.
                     let imports = self.prefs.sample_sources.len();
+                    sheet.source_count = imports;
                     sheet.selected = if imports + self.shipped_sources.len() == 0 {
                         0
                     } else {
@@ -1586,6 +1587,23 @@ mod tests {
             assert_eq!(app.ui_settings.animation, before);
         }
 
+        /// The row of a folder just added is an import at once: its keys
+        /// work before the cursor moves.
+        #[test]
+        fn a_folder_just_added_takes_the_keys_of_an_import() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            let kit = directory.path().join("kit");
+            std::fs::create_dir(&kit).expect("kit");
+            std::fs::write(kit.join("kick.wav"), b"fixture").expect("sample");
+            app.toggle_settings_sheet();
+            let sheet = app.settings_sheet.as_mut().expect("sheet open");
+            sheet.show_page(crate::settings::SettingsPage::Sources);
+
+            app.add_sample_source(&kit.display().to_string());
+            assert_eq!(app.selected_sample_source_folder(), Some(kit));
+        }
+
         /// `d` on an import keeps the cursor on the list, never on the
         /// cache controls, where two Enters clear the whole cache. The
         /// source's bank aliases go with it. Vim keys act the same.
@@ -1639,6 +1657,8 @@ mod tests {
                     selected(&app) >= SOURCE_CONTROL_COUNT,
                     "not on the cache controls, vim {vim}"
                 );
+                let sheet = app.settings_sheet.as_ref().expect("sheet");
+                assert_eq!(sheet.source_count, 0, "a pack has the row, vim {vim}");
 
                 press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
                 press(&mut app, KeyCode::Enter, KeyModifiers::NONE);

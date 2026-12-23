@@ -44,7 +44,9 @@ $: note("c a f e").midiport("<0 1>").midi()
 Either quote style works for device names. `.midi()` defaults to output 0.
 A blank selector is refused. Per-event `midiport` overrides the `.midi()`
 selector. A pattern with only `ccn` and `ccv` sends control changes and no
-sound. To hear a pattern and send it to MIDI too, stack the two:
+sound. The control named first sets the rhythm: `ccv("0 .5 1").ccn(1)` sends
+three values a cycle, `ccn(1).ccv("0 .5 1")` only the first. To hear a pattern
+and send it to MIDI too, stack the two:
 
 ```javascript
 $: stack(note("c3 e3"), note("c3 e3").midi())
@@ -91,10 +93,13 @@ const cc = await midin('MiniLab')
 $: note("c2 c3").s("sawtooth").lpf(cc(74).range(200, 8000))
 ```
 
-Use `cc(74, 2)` to read channel 2; channels are 1-16. A missing input leaves
-controls at their low/default value. Scores can read CC values and note hits.
-Pitch bend, aftertouch, program changes, and clock appear in the monitor but
-cannot be read by a score. `midikeys` uses its length argument, not note release.
+Use `cc(74, 2)` to read channel 2; channels are 1-16. An input that is not
+plugged in stops `rustel play` and refuses the update in Studio. The message
+lists the inputs that are plugged in. `rustel export` and `rustel query` open
+no input, so each control stays at its low value there. Scores can read CC
+values and note hits. Pitch bend, aftertouch, program changes, and clock appear
+in the monitor but cannot be read by a score. `midikeys` uses its length
+argument, not note release.
 
 Studio can use learned pads to launch scenes. A MIDI knob or fader can move
 a [slider](studio.md#sliders). The sliders page of Settings has 12 slots.
@@ -125,8 +130,10 @@ rustel play song.strudel --midi-clock-in MiniLab
 Output sends 24 pulses per beat, plus Start, Continue, and Stop messages.
 Input follows the external tempo and overrides `setcps` while clock arrives.
 An incoming Start does not start playback. A clock without a Start message
-sets tempo without setting song position. A clock silent for half a second
-is dropped, and the score's own tempo plays again.
+sets tempo without setting song position. A clock that sends Stop, or is
+silent for half a second, is dropped, and the score's own tempo plays again.
+Rustel does not follow its own clock out when a virtual port or a device sends
+it back, and a message says so.
 
 In Studio, press Ctrl+P and use Tab to select the `midi` tab. The `clock in`,
 `clock out`, and `offset` rows are below the port list. Left and Right step a
@@ -162,10 +169,12 @@ already running and takes its tempo and grid. A participant that starts
 after rustel joins the rustel session the same way.
 
 A session that is playing starts rustel, and a session that stops stops it.
-When rustel starts or stops, the session is told the same. A tempo from a
-fresh evaluation is given to the session, and a tempo change made elsewhere
-is followed. The Link session and the MIDI clock in do not run at the same
-time: join the session, and the clock in is released.
+When rustel starts or stops, the session is told the same: `rustel play
+--link` starts a stopped session. A run that the session stops ends with exit
+status 0. A tempo from a fresh evaluation is given to the session, and a tempo
+change made elsewhere is followed. The Link session and the MIDI clock in do
+not run at the same time: join the session, and the clock in is released.
+Select a clock in, and Studio leaves the session.
 
 macOS asks once, the first time, to let rustel take incoming network
 connections. Answer yes: that is what lets the other participants reach it.
@@ -473,12 +482,12 @@ out latency one rung and listen: cleaner at 2048 than at 256 says the machine
 needs the room, and the sections above say why.
 
 Speed last, and only now blame the score. `rustel doctor --json` reports the
-DSP kernels the machine selected and the deadline misses of the last stream.
-The studio log names its own trouble: "the producer fell behind the audio
-clock" says scheduling could not keep the ring fed, and "replacement prefill
-finished after its takeover" says an edit outran its window. A score that
-needs more than the machine has slows at the same place every time, rather
-than at random.
+DSP kernels the machine selected. It opens a silent stream of its own, so its
+deadline misses are not the misses of your set. The studio log names its own
+trouble: "the producer fell behind the audio clock" says scheduling could not
+keep the ring fed, and "replacement prefill finished after its takeover" says
+an edit outran its window. A score that needs more than the machine has slows
+at the same place every time, rather than at random.
 
 ## Trust boundary
 

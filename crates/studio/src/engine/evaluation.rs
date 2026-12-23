@@ -245,7 +245,7 @@ impl StudioEngine {
         // followed the next tick puts it straight back, not a fifth of a
         // second later.
         if self.clock_in.is_some() {
-            self.clock_followed_at = Instant::now() - midi_clock::FOLLOW_INTERVAL;
+            self.follower.hurry();
         }
         self.shield_evaluation()?;
         #[cfg(feature = "vst")]
@@ -310,7 +310,7 @@ impl StudioEngine {
         // silent device an audition opened, but the score's cycle must keep
         // running after the audition finishes.
         live.audition_owned = false;
-        self.warm_source(source, LIVE_RELOAD_SAMPLE_WARM_BUDGET)?;
+        self.warm_source(source, language, LIVE_RELOAD_SAMPLE_WARM_BUDGET)?;
         self.note_install_for_played(generation_after, mark.preview, source);
         self.follow_edit(source, language);
         // The room has been replaced by `source`, whatever the launch or edit
@@ -643,7 +643,7 @@ impl StudioEngine {
         }
 
         if let Err(error) = self
-            .warm_source(source, STARTUP_SAMPLE_WARM_BUDGET)
+            .warm_source(source, language, STARTUP_SAMPLE_WARM_BUDGET)
             .and_then(|_| self.follow_start(source, language))
         {
             transport.stop();
@@ -790,8 +790,10 @@ impl StudioEngine {
         let generation = self.session.generation();
         if self.current_score != source {
             let source = source.to_owned();
+            let language = self.active_language();
             self.restore_played_score(&source);
-            if let Err(error) = self.warm_source(&source, LIVE_RELOAD_SAMPLE_WARM_BUDGET) {
+            if let Err(error) = self.warm_source(&source, language, LIVE_RELOAD_SAMPLE_WARM_BUDGET)
+            {
                 self.sync_recovered_session();
                 queue_diagnostic(
                     &mut self.pending_diagnostics,
@@ -808,6 +810,12 @@ impl StudioEngine {
             self.protection_generation = self.protection_generation.wrapping_add(1);
             self.idle_swept = false;
         }
+    }
+
+    /// The language of [`Session::active_source`].
+    pub(super) fn active_language(&self) -> Language {
+        let score = self.session.active_score();
+        score.map(|(_, language)| language).unwrap_or_default()
     }
 
     pub(super) fn restore_played_score(&mut self, source: &str) {

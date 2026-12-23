@@ -137,11 +137,17 @@ pub(super) fn install<'js>(
             .set(format!("_{name}"), raw_method)
             .map_err(|error| error.to_string())?;
 
+        // The arguments of `pick` were once the other way round, and a list
+        // still tells which one is the lookup.
+        let either_order = name == "pick";
         let raw_free = Function::new(
             ctx.clone(),
             hr_rest(move |ctx, args| {
-                let lookup = argument(&ctx, &args.0, 0);
-                let selector = argument(&ctx, &args.0, 1);
+                let mut lookup = argument(&ctx, &args.0, 0);
+                let mut selector = argument(&ctx, &args.0, 1);
+                if either_order && is_array(&ctx, &selector)? {
+                    std::mem::swap(&mut lookup, &mut selector);
+                }
                 native_pick(ctx, lookup, selector, index_mode, join_mode)
             }),
         )
@@ -151,29 +157,9 @@ pub(super) fn install<'js>(
         globals.set(name, free).map_err(|error| error.to_string())?;
     }
 
-    let pick = Function::new(
-        ctx.clone(),
-        hr_rest(move |ctx, args| {
-            let mut lookup = argument(&ctx, &args.0, 0);
-            let mut selector = argument(&ctx, &args.0, 1);
-            if is_array(&ctx, &selector)? {
-                std::mem::swap(&mut lookup, &mut selector);
-            }
-            native_pick(ctx, lookup, selector, PickIndexMode::Clamp, JoinMode::Inner)
-        }),
-    )
-    .map_err(|error| error.to_string())?;
-    configure_function(&pick, "pick", 2, true).map_err(|error| error.to_string())?;
-    globals
-        .set("pick", pick)
-        .map_err(|error| error.to_string())?;
-
     let squeeze = Function::new(
         ctx.clone(),
         hr_rest(move |ctx, args| {
-            if args.0.is_empty() {
-                return Err(refuse_empty_call(&ctx, "squeeze", 2));
-            }
             let selector = argument(&ctx, &args.0, 0);
             let lookup = argument(&ctx, &args.0, 1);
             let (selector, selector_sidecar) = reify_bridged(&ctx, &selector)?;
@@ -187,7 +173,8 @@ pub(super) fn install<'js>(
         }),
     )
     .map_err(|error| error.to_string())?;
-    configure_function(&squeeze, "squeeze", 2, false).map_err(|error| error.to_string())?;
+    let squeeze = native_named_curry(ctx, squeeze, 2, "squeeze", "partial", false)
+        .map_err(|error| describe_js_error(ctx, error))?;
     globals
         .set("squeeze", squeeze)
         .map_err(|error| error.to_string())?;

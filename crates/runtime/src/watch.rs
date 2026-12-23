@@ -156,6 +156,15 @@ impl FileWatch {
         &self.path
     }
 
+    /// The language the watched file is read in: a setup is Strudel.
+    #[cfg(feature = "device-audio")]
+    pub(crate) fn language(&self) -> Language {
+        match self.target {
+            WatchTarget::Score(language) => language,
+            WatchTarget::Prebake => Language::Strudel,
+        }
+    }
+
     /// The text of a score save observed since this was last asked, once.
     ///
     /// Handed over while the save is still debouncing, so the producer can

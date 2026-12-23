@@ -99,7 +99,13 @@ fn install_pattern_callable<'js>(
             let function = Function::new(
                 ctx.clone(),
                 move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
-                    call_pattern_callable(ctx, call, &cycle_time, &args.0, None)
+                    // Piped, a call that is a method too acts as the method.
+                    let (receiver, args) = if call.surface.method {
+                        native_surface::piped_controls(&args.0)?
+                    } else {
+                        (None, args.0.as_slice())
+                    };
+                    call_pattern_callable(ctx, call, &cycle_time, args, receiver)
                 },
             )
             .map_err(|error| error.to_string())?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::install::native_surface::gain_curve;
 
 mod voicing_surface;
 
@@ -589,6 +590,14 @@ impl JsRuntime {
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
+        let faulty = |slider: &rustel_transpiler::WidgetRecord| {
+            let at = slider.from.saturating_sub(options.block_offset);
+            Some((at, slider.slider_fault()?))
+        };
+        if let Some((at, fault)) = output.widgets.iter().find_map(faulty) {
+            let breaks = source.bytes().take(at).filter(|byte| *byte == b'\n');
+            return Err(format!("{fault} - line {}", breaks.count() + 1));
+        }
         Ok(output)
     }
 
@@ -718,6 +727,8 @@ impl JsRuntime {
                 {
                     self.last_good_timeline.borrow_mut().get_or_insert(offsets);
                 }
+                gain_curve::begin_score(&ctx)
+                    .map_err(|error| QueryError::Message(error.to_string()))?;
                 // setDefaultJoin is score-scoped: reset before user code.
                 rustel_core::compose::set_default_alignment(rustel_core::compose::Alignment::In);
                 // Scores containing `await` (the transpiler awaits bare
@@ -1070,6 +1081,22 @@ impl JsRuntime {
         self.core_settings.clone()
     }
 
+    /// Play `pattern`, which reaches no callback of a script, beside the
+    /// score in the active slot. The new wrapper there owns the callbacks and
+    /// the shadow of the score.
+    pub fn stack_on_active(&self, pattern: Pattern) -> Result<(), QueryError> {
+        self.with_heap_boundary(|| {
+            with_ctx_running_no_script(self, |ctx| -> rquickjs::Result<()> {
+                let active = host_active(&ctx)?;
+                let score: rquickjs::Class<NativePatternWrapper> = active.get(0)?;
+                let mut both = NativePatternWrapper::clone(&score.borrow());
+                both.pattern = rustel_core::stack(vec![both.pattern, pattern]);
+                active.set(0, new_wrapper(&ctx, both)?)
+            })
+            .map_err(|error| QueryError::Message(error.to_string()))
+        })
+    }
+
     /// Hand the answer tables of the outgoing active graph to the graph that
     /// replaces it. Only the new graph's nodes take over tables that still
     /// answer for them; both wrappers are left exactly as they were.
@@ -1411,7 +1438,7 @@ impl JsRuntime {
         // scope, and both outlive the evaluation that wrote them. Give the
         // names back before the NEXT score runs, so deleting a `register`
         // line and playing again means what it says: the engine's name
-        // answers again, and a name of the score's own goes away with it.
+        // answers again. A name of the score's own stays for later scores.
         // A runtime with no realm ran no score, so no score wrote a name.
         if allow_score_effects && self.realm.get().is_some() {
             with_ctx(self, |ctx| restore_registration_surface(&ctx))
@@ -1570,6 +1597,7 @@ impl JsRuntime {
             self.discard_slider_candidate();
             self.discard_voicing_candidate();
             self.restore_last_good_timeline();
+            self.restore_last_good_gain_curve();
             return Err(error);
         }
         if let Err(error) = self.commit_score_candidates() {
@@ -1618,12 +1646,14 @@ impl JsRuntime {
                 self.discard_slider_candidate();
                 self.discard_voicing_candidate();
                 self.restore_last_good_timeline();
+                self.restore_last_good_gain_curve();
                 Err(policy)
             }
             (Err(error), None) => {
                 self.discard_slider_candidate();
                 self.discard_voicing_candidate();
                 self.restore_last_good_timeline();
+                self.restore_last_good_gain_curve();
                 Err(error)
             }
             (Ok(()), None) => {

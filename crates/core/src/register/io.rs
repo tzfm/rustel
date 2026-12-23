@@ -63,7 +63,7 @@ const MIDI: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     ],
     examples: &[
         "note(\"c4\").midichan(1).midi('IAC Driver Bus 1')",
-        "note(\"c4\").midichan(1).midi('IAC Driver Bus 1', { controller: true, latency: 50 })",
+        "note(\"c4\").midichan(1).midi('IAC Driver Bus 1', { isController: true, latencyMs: 50 })",
     ],
     tags: &["external_io"],
     no_autocomplete: false,
@@ -218,7 +218,7 @@ const SCSYNTH: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     params: &[crate::reference::ReferenceParam {
         name: "instrument",
         r#type: "string | Pattern",
-        description: "SuperCollider SynthDef name.",
+        description: "SuperCollider SynthDef name. Defaults to default.",
     }],
     examples: &[
         "scd`SynthDef(\\sawtooth, { |out=0, freq=220, amp=0.25, cutoff=1200|\n  var env = EnvGen.kr(Env.perc(0.005, 0.25), doneAction: 2);\n  Out.ar(out, Pan2.ar(RLPF.ar(Saw.ar(freq), cutoff, 0.25) * env * amp, 0));\n}).add;`\nnote(\"c2 eb2 f2 g2\").scsynth(\"sawtooth\")",

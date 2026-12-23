@@ -11,6 +11,8 @@
 mod bus_names;
 mod csound;
 
+use std::borrow::Cow;
+
 pub use bus_names::BusNames;
 pub use csound::CsoundRequest;
 
@@ -31,8 +33,8 @@ use modulators::modulator_controls_with_samples;
 use modulators::{filter_lfo_control, modulator_controls};
 pub use reference::SOUND_REFERENCE;
 pub use sources::{
-    bank_prefixed, banked_name, ignored_loop_points, js_number_spelling, sample_default_midi,
-    talkit_refusal,
+    ZZFX_NEEDS_A_LIST, bank_prefixed, banked_name, ignored_loop_points, is_wavetable_name,
+    js_number_spelling, sample_default_midi, talkit_refusal,
 };
 use sources::{
     fm_controls, oscillator_waveform, partials_controls, pulse_width_lfo_controls,
@@ -43,9 +45,10 @@ mod classification_tests {
     //! Native resolver policy tests; no scheduler, callback, or JavaScript execution.
 
     use super::{
-        BundledOnly, SampleLookup, SampleResolution, VoiceError, resolve_voice_with_samples,
-        resolve_voice_with_samples_detailed,
+        BundledOnly, SampleLookup, SampleResolution, ScConsumedControls, ScVoiceRequest,
+        VoiceError, resolve_voice_with_samples, resolve_voice_with_samples_detailed,
     };
+    use rustel_audio::{InsertControls, InsertKey, InsertNote};
     use serde_json::{Value, json};
 
     #[derive(Clone, Copy)]
@@ -265,11 +268,108 @@ mod classification_tests {
             (json!("0.25"), 0.25),
             (json!(0.5), 0.5),
             (json!(true), 1.0),
-            (json!(null), 0.8),
         ] {
-            assert_eq!(super::gain_control(Some(&gain)), expected, "{gain}");
+            assert_eq!(super::gain_control(Some(&gain)), Some(expected), "{gain}");
         }
-        assert_eq!(super::gain_control(None), 0.8);
+        assert_eq!(super::gain_control(Some(&json!(null))), None);
+        assert_eq!(super::gain_control(None), None);
+    }
+
+    /// A host with a SynthDef that applies its own pan and distortion.
+    struct SynthDef;
+
+    impl SampleLookup for SynthDef {
+        fn resolve(&self, _: &str, _: f64, _: f64) -> SampleResolution {
+            SampleResolution::Unknown
+        }
+
+        fn supercollider(&self, request: &ScVoiceRequest<'_>) -> Result<InsertControls, String> {
+            Ok(
+                InsertControls::new(InsertKey::default()).with_note(InsertNote {
+                    pitch: 60.0,
+                    velocity: (request.gain.unwrap_or(0.5) * request.velocity) as f32,
+                    frames: 1,
+                }),
+            )
+        }
+
+        fn supercollider_consumed_controls(
+            &self,
+            _: &serde_json::Map<String, Value>,
+            _: f64,
+        ) -> ScConsumedControls {
+            ScConsumedControls {
+                pan: true,
+                distort: true,
+                ..ScConsumedControls::default()
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_in_a_modulator_or_a_duck_is_refused() {
+        let duck = json!({ "s": "saw", "duckorbit": 2 });
+        let filter = json!({ "s": "saw", "cutoff": 800, "lpshape": "sine" });
+        let lfo = json!({ "s": "saw", "cutoff": 800, "lfo": { "a": { "control": "cutoff" } } });
+        let env = json!({ "s": "saw", "cutoff": 800, "env": { "a": { "control": "cutoff" } } });
+        let bus =
+            json!({ "s": "saw", "bmod": { "a": { "control": "gain", "bus": 1 } }, "gain": 1 });
+        for (value, settings, names) in [
+            (duck, "", "duckonset duckattack duckdepth"),
+            (
+                filter,
+                "",
+                "lprate lpsync lpdepth lpdepthfrequency lpskew lpdc",
+            ),
+            (
+                lfo,
+                "/lfo/a",
+                "rate sync depth depthabs dcoffset skew curve retrig phaseoffset",
+            ),
+            (
+                env,
+                "/env/a",
+                "attack decay sustain release acurve dcurve rcurve depth depthabs",
+            ),
+            (bus, "/bmod/a", "depth depthabs dc"),
+        ] {
+            let kind = settings.split('/').nth(1);
+            for name in names.split(' ') {
+                let mut value = value.clone();
+                value.pointer_mut(settings).expect("the settings")[name] = json!("bogus");
+                let name = kind.map_or(name.to_owned(), |kind| format!("{kind} {name}"));
+                assert_eq!(
+                    refusal(&value, &BundledOnly),
+                    VoiceError::InvalidControl(format!("{name} must be a finite number"))
+                );
+            }
+        }
+    }
+
+    /// A control that a SynthDef applies itself is checked as on a synth.
+    #[test]
+    fn a_synthdef_takes_checked_controls() {
+        for name in ["velocity", "pan", "distort"] {
+            assert_eq!(
+                refusal(&json!({ "scsynth": "x", name: "bogus" }), &SynthDef),
+                VoiceError::InvalidControl(format!("{name} must be a finite number"))
+            );
+        }
+        for (gain, velocity, expected) in [
+            (json!(null), json!(1), 0.5),
+            (json!("bogus"), json!(0.5), 0.5),
+            (json!("0.25"), json!(true), 0.25),
+        ] {
+            let value = json!({ "scsynth": "x", "gain": gain, "velocity": velocity, "pan": 0.1 });
+            let event = detailed(&value, &SynthDef).expect("the SynthDef plays");
+            let note = event
+                .controls
+                .instrument
+                .and_then(|instrument| instrument.note());
+            assert_eq!(note.map(|note| note.velocity), Some(expected), "{value}");
+            assert_eq!((event.gain, event.controls.velocity), (1.0, 1.0));
+            assert_eq!(event.controls.pan, None);
+        }
     }
 
     #[test]
@@ -281,6 +381,9 @@ mod classification_tests {
                 "s": "sine", "room": 1,
                 "roomsize": rustel_audio::reverb::MAX_REVERB_SECONDS + 1.0
             }),
+            // Also while the impulse response is no sound yet.
+            json!({ "s": "sine", "room": 1, "ir": "hall", "irspeed": "bad" }),
+            json!({ "s": "sine", "room": 1, "ir": "hall", "irbegin": "bad" }),
         ] {
             assert!(matches!(
                 refusal(&value, &BundledOnly),
@@ -387,6 +490,47 @@ mod tests {
             12,
             "a short note keeps half"
         );
+    }
+
+    /// A controller beside a value of the plugin reaches the plugin, unless
+    /// that value is the one that the controller moves.
+    #[test]
+    fn a_controller_is_left_out_only_when_the_score_sets_its_value() {
+        struct Plugin(std::cell::RefCell<Vec<(String, f64)>>);
+        impl super::SampleLookup for Plugin {
+            fn resolve(&self, _s: &str, _n: f64, _midi: f64) -> super::SampleResolution {
+                super::SampleResolution::Unknown
+            }
+            fn insert(
+                &self,
+                request: &super::PluginRequest<'_>,
+            ) -> Result<Option<rustel_audio::InsertControls>, String> {
+                let values = request.params.iter();
+                *self.0.borrow_mut() = values.map(|(key, v)| (key.to_string(), *v)).collect();
+                Ok(None)
+            }
+            fn insert_param(&self, _: &str, _: bool, param: &str) -> Option<(u32, f64)> {
+                // `modulation` is a knob of this plugin.
+                let id = match param {
+                    "modulation" => 7,
+                    "modwheel" | "cc1" => 100,
+                    _ => return None,
+                };
+                Some((id, 0.0))
+            }
+        }
+        for (key, sent) in [("modulation", 2), ("modwheel", 1)] {
+            let plugin = Plugin(Default::default());
+            let value = serde_json::json!({
+                "note": 60, "ccn": 1, "ccv": 0.8,
+                "vsti": { "name": "piano", "params": { key: 0.9 } },
+            });
+            super::resolve_voice_with_samples(&value, 1, 0.5, 0.0, 48_000, 0.5, &plugin)
+                .expect("the note plays");
+            let values = plugin.0.into_inner();
+            assert_eq!(values.len(), sent, "{key}: {values:?}");
+            assert_eq!(values[0], (key.to_owned(), 0.9));
+        }
     }
 
     /// A library still fetching a manifest answers Loading for every name
@@ -1397,6 +1541,76 @@ mod tests {
         }
     }
 
+    /// A modulator finds the value the voice plays, however the score set it.
+    #[test]
+    fn a_modulator_rides_the_value_the_voice_plays() {
+        use rustel_audio::ModTarget;
+        let aim = |sound: &str, control: &str| {
+            let json = format!(
+                r#"{{"s": "sine", {sound}, "lfo": {{"a": {{"control": "{control}", "rate": 2}}}}}}"#
+            );
+            let (lfos, _, _) =
+                modulator_controls(&object(&json), 1.0, 0.1, 0.0, 0.5, 220.0).expect("no refusal");
+            lfos[0].map(|lfo| (lfo.target, lfo.param_base))
+        };
+
+        let sweep = r#""cutoff": 600, "lpshape": "saw""#;
+        let lowpass = rustel_audio::FilterLfoKind::Lowpass;
+        let matrix = r#""fmi80": 2, "fmh8": 1.5"#;
+        let diode = r#""distort": 2, "distorttype": "diode""#;
+        let pair = r#""diode": [2, 0.5]"#;
+        for (sound, control, found) in [
+            (
+                sweep,
+                "lpdepth",
+                Some((ModTarget::FilterLfoDepth(lowpass), 600.0)),
+            ),
+            (matrix, "fmh8", Some((ModTarget::FmFreq(7), 330.0))),
+            (matrix, "fmi8", None),
+            (diode, "diode", Some((ModTarget::Distort, 2.0))),
+            (diode, "distorttype", Some((ModTarget::Distort, 2.0))),
+            (pair, "distort", Some((ModTarget::Distort, 2.0))),
+            (pair, "distortvol", Some((ModTarget::DistortVol, 0.5))),
+            (r#""distort": 2"#, "diode", None),
+            (
+                r#""s": "supersaw", "n": 2"#,
+                "detune",
+                Some((ModTarget::SourceFreqspread, 2.0)),
+            ),
+        ] {
+            assert_eq!(aim(sound, control), found, "{control} on {sound}");
+        }
+    }
+
+    /// A bus modulator aims as an LFO does: at a stage by its number, and at
+    /// another modulator by its name.
+    #[test]
+    fn a_bus_modulator_reaches_a_stage_and_another_modulator() {
+        use rustel_audio::{ModTarget, ModulatorParam};
+        let aim = |bmod: &str| {
+            let json = format!(
+                r#"{{"cutoff": 1200, "FX": [{{"cutoff": 400}}],
+                    "lfo": {{"wob": {{"control": "cutoff", "rate": 2}}}}, "bmod": {{"a": {bmod}}}}}"#
+            );
+            let (_, _, buses) =
+                modulator_controls(&object(&json), 1.0, 0.1, 0.0, 0.5, 220.0).expect("no refusal");
+            buses[0].map(|bus| (bus.fxi, bus.target, bus.param_base))
+        };
+
+        assert_eq!(
+            aim(r#"{"bus": 1, "control": "cutoff"}"#),
+            Some((None, ModTarget::LowpassFreq, 1200.0))
+        );
+        assert_eq!(
+            aim(r#"{"bus": 1, "control": "cutoff", "fxi": 0}"#),
+            Some((Some(0), ModTarget::LowpassFreq, 400.0))
+        );
+        assert_eq!(
+            aim(r#"{"bus": 1, "control": "lfo_wob", "subControl": "rate"}"#),
+            Some((None, ModTarget::LfoParam(0, ModulatorParam::Rate), 2.0))
+        );
+    }
+
     // Synth pitch modulation uses frequency; samples use detune in cents with base 0.
     #[test]
     fn a_pitch_modulator_rides_detune_on_a_sample_and_frequency_on_a_synth() {
@@ -1480,11 +1694,11 @@ mod tests {
         );
     }
 
-    /// The pulse-width LFO exists only for a nonzero resolved sweep. Its
-    /// paired defaults are already installed when a modulator reads either
-    /// worklet param.
+    /// Each pulse has a width, 0.5 by default. The pulse-width LFO exists
+    /// only for a nonzero resolved sweep. Its paired defaults are already
+    /// installed when a modulator reads either worklet param.
     #[test]
-    fn the_pulse_width_lfo_params_are_modulatable_when_that_lfo_exists() {
+    fn the_pulse_width_and_its_lfo_are_modulatable_when_they_exist() {
         let mods = |control: &str, extra: &str| {
             let json =
                 format!(r#"{{{extra}"lfo": {{"a": {{"control": "{control}", "rate": 2}}}}}}"#);
@@ -1492,6 +1706,16 @@ mod tests {
                 .expect("no refusal")
                 .0[0]
         };
+
+        let width = |extra: &str| {
+            mods("pw", extra).map(|slot| {
+                assert_eq!(slot.target, rustel_audio::ModTarget::PulseWidth);
+                slot.param_base
+            })
+        };
+        assert_eq!(width(r#""s": "pulse", "#), Some(0.5));
+        assert_eq!(width(r#""s": "pulse", "pw": 0.25, "#), Some(0.25));
+        assert_eq!(width(r#""s": "sine", "pw": 0.25, "#), None);
 
         let rate =
             mods("pwrate", r#""s": "pulse", "pwrate": 40, "#).expect("pwrate should resolve");
@@ -2356,7 +2580,7 @@ pub fn onset_host_lookup_need(value: &serde_json::Value) -> HostLookupNeed {
     match object.get("s") {
         None => HostLookupNeed::None,
         Some(serde_json::Value::String(name)) => {
-            if !name.starts_with("wt_") && is_synth_only_sound(name) {
+            if !is_wavetable_name(name) && is_synth_only_sound(name) {
                 HostLookupNeed::None
             } else {
                 HostLookupNeed::Probe
@@ -2377,7 +2601,10 @@ pub fn onset_host_lookup_need(value: &serde_json::Value) -> HostLookupNeed {
 ///
 /// Samples and soundfonts land here. The oscillators, the wavetable and the
 /// other worklet synths all declare a real `frequency`.
-fn source_pitch_rides_detune(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+fn source_pitch_rides_detune(
+    object: &serde_json::Map<String, serde_json::Value>,
+    samples: &dyn SampleLookup,
+) -> bool {
     match object.get("s").and_then(serde_json::Value::as_str) {
         // No sound named at all is the default oscillator.
         None => false,
@@ -2387,11 +2614,8 @@ fn source_pitch_rides_detune(object: &serde_json::Map<String, serde_json::Value>
             // under a bank that lacks it, and an oscillator rides its
             // frequency: only a sample rides detune.
             let banked = bank_prefixed(object, name).ok().flatten();
-            let wavetable = name.starts_with("wt_")
-                || banked
-                    .as_deref()
-                    .is_some_and(|banked| banked.starts_with("wt_"));
-            !wavetable && !is_native_synth_sound(name)
+            let wavetable = samples.wavetable_name(banked.as_deref().unwrap_or(name));
+            wavetable.is_none() && !is_native_synth_sound(name)
         }
     }
 }
@@ -2517,6 +2741,12 @@ pub trait SampleLookup {
         SampleResolution::Unknown
     }
 
+    /// The name of the wavetable that `name` plays, or `None` when `name` is
+    /// another sound. A host with bank aliases gives the name they stand for.
+    fn wavetable_name<'a>(&self, name: &'a str) -> Option<Cow<'a, str>> {
+        is_wavetable_name(name).then_some(Cow::Borrowed(name))
+    }
+
     /// The bus names of this host. Without them a named bus is refused.
     fn bus_names(&self) -> Option<&BusNames> {
         None
@@ -2612,6 +2842,10 @@ pub const fn sc_chain_id(preset: u32) -> u64 {
 
 pub struct ScVoiceRequest<'a> {
     pub value: &'a serde_json::Map<String, serde_json::Value>,
+    /// The checked `gain`, `None` when the note has none.
+    pub gain: Option<f64>,
+    /// The checked `velocity`.
+    pub velocity: f64,
     pub frequency: f64,
     pub duration_secs: f64,
     pub sample_rate: u32,
@@ -2940,6 +3174,8 @@ fn resolve_voice_at(
     let mut plays_plugin = false;
     let mut plays_csound = false;
     let mut plays_sc = false;
+    // The gain and velocity for a SynthDef, which applies both itself.
+    let mut sc_level = (None, 1.0);
     let (frequency, gain, controls, sample, wavetable, synth) = 'sound: {
         match value {
             serde_json::Value::Number(midi) => (
@@ -3032,22 +3268,24 @@ fn resolve_voice_at(
                 } else {
                     ScConsumedControls::default()
                 };
-                let (gain, velocity) = if plays_csound || plays_sc {
+                // Csound reads its own gain and velocity.
+                let (gain, velocity) = if plays_csound {
                     (1.0, 1.0)
                 } else {
-                    (
-                        gain_control(object.get("gain")),
-                        optional_f64(object.get("velocity"), "velocity")?.unwrap_or(1.0),
-                    )
+                    let gain = gain_control(object.get("gain"));
+                    let velocity = optional_f64(object.get("velocity"), "velocity")?.unwrap_or(1.0);
+                    if plays_sc {
+                        sc_level = (gain, velocity);
+                        (1.0, 1.0)
+                    } else {
+                        (gain.unwrap_or(DEFAULT_GAIN), velocity)
+                    }
                 };
                 let postgain = optional_f64(object.get("postgain"), "postgain")?.unwrap_or(1.0);
-                let pan = if plays_sc && sc_consumed.pan {
-                    None
-                } else {
-                    optional_f64(object.get("pan"), "pan")?
-                        .map(|pan| checked_f32(pan.clamp(0.0, 1.0), "pan"))
-                        .transpose()?
-                };
+                let pan = optional_f64(object.get("pan"), "pan")?
+                    .map(|pan| checked_f32(pan.clamp(0.0, 1.0), "pan"))
+                    .transpose()?
+                    .filter(|_| !sc_consumed.pan);
                 // An external or native insert instrument needs no default oscillator source.
                 plays_plugin = plays_csound || plays_sc || object.contains_key("vsti");
                 // A `talkit` hap speaks its own sound the same way: the host
@@ -3072,11 +3310,7 @@ fn resolve_voice_at(
                 } else {
                     sample_controls(object, samples)?
                 };
-                let distort = if plays_sc && sc_consumed.distort {
-                    None
-                } else {
-                    distort_controls(object)?
-                };
+                let distort = distort_controls(object)?.filter(|_| !sc_consumed.distort);
                 let limit = limit_controls(object)?;
                 let delay = delay_controls(object, cps)?;
                 let duck = duck_controls(object)?;
@@ -3501,9 +3735,12 @@ fn resolve_voice_at(
                 .with_clock(musical_time * cps * 4.0, (cps * 240.0) as f32),
         );
     } else if plays_sc {
+        let (gain, velocity) = sc_level;
         let insert = samples
             .supercollider(&ScVoiceRequest {
                 value: value.as_object().expect("checked control map"),
+                gain,
+                velocity,
                 frequency,
                 duration_secs,
                 sample_rate,
@@ -3695,6 +3932,13 @@ fn checked_f32(value: f64, name: &str) -> Result<f32, String> {
     }
 }
 
+/// A control value as a number. The booleans of `pan(brand)` are 0 and 1.
+pub fn numeric(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_bool().map(|flag| f64::from(u8::from(flag))))
+}
+
 fn optional_f64(value: Option<&serde_json::Value>, name: &str) -> Result<Option<f64>, String> {
     match value {
         None => Ok(None),
@@ -3703,43 +3947,40 @@ fn optional_f64(value: Option<&serde_json::Value>, name: &str) -> Result<Option<
         // arithmetic; treating an explicit null as absent matches the
         // audible result (e.g. bare `.delay()`).
         Some(serde_json::Value::Null) => Ok(None),
-        // JS numeric coercion: `2 * true - 1` pans right. `pan(brand)`
-        // patterns booleans through controls.
-        Some(serde_json::Value::Bool(b)) => Ok(Some(if *b { 1.0 } else { 0.0 })),
-        Some(value) => value
-            .as_f64()
+        Some(value) => numeric(value)
             .filter(|value| value.is_finite())
             .ok_or_else(|| format!("{name} must be a finite number"))
             .map(Some),
     }
 }
 
-/// The `gain` of a voice, 0.8 when it has none. As on strudel.cc, a gain
-/// JavaScript cannot read as a number, such as `"0.1..0.4"` or the pair
-/// `"0.2:0.4"` makes, plays at 1 and says so (`nanFallback(gain, 1)`).
-fn gain_control(value: Option<&serde_json::Value>) -> f64 {
+/// The gain of a voice with no `gain`.
+const DEFAULT_GAIN: f64 = 0.8;
+
+/// The `gain` of a voice, `None` when it has none. A gain that JavaScript
+/// cannot read as a number, such as `"0.1..0.4"` or the pair `"0.2:0.4"`
+/// makes, plays at 1 and says so (`nanFallback(gain, 1)` upstream).
+fn gain_control(value: Option<&serde_json::Value>) -> Option<f64> {
+    let value = value.filter(|value| !value.is_null())?;
     let number = match value {
-        None | Some(serde_json::Value::Null) => return 0.8,
-        Some(serde_json::Value::Bool(flag)) => Some(f64::from(u8::from(*flag))),
-        Some(serde_json::Value::Number(number)) => number.as_f64(),
-        Some(serde_json::Value::String(text)) => match text.trim() {
+        serde_json::Value::String(text) => match text.trim() {
             "" => Some(0.0),
             text => text.parse::<f64>().ok().filter(|number| number.is_finite()),
         },
-        Some(_) => None,
+        value => numeric(value),
     };
-    number.unwrap_or_else(|| {
-        let shown = value.map_or_else(String::new, |value| match value {
+    Some(number.unwrap_or_else(|| {
+        let shown = match value {
             serde_json::Value::String(text) => text.clone(),
             other => other.to_string(),
-        });
+        };
         let message = format!("gain \"{shown}\" is not a number, falling back to 1");
         report_notice(
             message.clone(),
             serde_json::json!({ "gain_fallback": { "message": message } }),
         );
         1.0
-    })
+    }))
 }
 
 fn checked_frequency(frequency: f64) -> Result<f64, String> {

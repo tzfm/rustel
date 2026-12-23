@@ -176,10 +176,13 @@ impl OrbitDuck {
             capture_frame: capture,
             from,
             ducked,
-            mid_frame: t0 + (f64::from(duck.onset_secs.max(0.0)) * sr) as u64,
+            mid_frame: t0.saturating_add((f64::from(duck.onset_secs.max(0.0)) * sr) as u64),
             end_frame: 0, // filled below
         };
-        self.current.end_frame = self.current.mid_frame + (f64::from(attack) * sr) as u64;
+        self.current.end_frame = self
+            .current
+            .mid_frame
+            .saturating_add((f64::from(attack) * sr) as u64);
     }
 }
 

@@ -30,7 +30,7 @@ pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = 
             description: "WebSocket address such as 'ws://127.0.0.1:8080'",
         }],
         examples: &[
-            "s(\"sawtooth\").note(\"c3 e3 g3\").lpf(websocket('ws://127.0.0.1:8080').fmap(m => m.cutoff ?? 800))",
+            "note(\"c3 e3 g3\").s(\"sawtooth\").lpf(websocket('ws://127.0.0.1:8080').fmap(m => m.cutoff ?? 800))",
         ],
         tags: &["io", "input"],
         no_autocomplete: false,

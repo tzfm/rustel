@@ -210,13 +210,14 @@ impl ScoreSampleAccess {
     /// Read a score's Hydra image or video from the local sample root, the
     /// folder `samples('local:')` reads. `path` is relative to that root,
     /// under the same rules: no absolute path, no `..`, no hidden or linked
-    /// entry, and no read outside the root.
+    /// entry, and no read outside the root. `None` when the root has no such
+    /// file.
     #[cfg(feature = "hydra")]
     pub(crate) fn read_hydra_local_media(
         &self,
         path: &str,
         media: sample_fetch::HydraMedia,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Option<Vec<u8>>, String> {
         let root = self.local_root.as_ref().ok_or_else(|| {
             self.note_local_refused();
             format!(
@@ -254,13 +255,14 @@ impl ScoreSampleAccess {
 /// Read a Hydra image or video at `path` beneath `root`. The path is
 /// relative and made of plain names: no absolute path, no `..`, and no
 /// hidden entry. The open is confined to the root the same way a local
-/// sample's is, so a link or a rename cannot lead a read outside it.
+/// sample's is, so a link or a rename cannot lead a read outside it. `None`
+/// when `root` has no such file.
 #[cfg(feature = "hydra")]
 pub(crate) fn read_local_media(
     root: &crate::sample_server::ServedRoot,
     path: &str,
     media: sample_fetch::HydraMedia,
-) -> Result<Vec<u8>, String> {
+) -> Result<Option<Vec<u8>>, String> {
     let label = media.label();
     // `./clip.webm` names the same file as `clip.webm`.
     let relative = Path::new(path);
@@ -283,9 +285,9 @@ pub(crate) fn read_local_media(
             format!("{label} {path:?} must be a relative path inside the folder, without `..`")
         });
     }
-    let (file, length) = root
-        .open_score_file(&root.path().join(relative))
-        .map_err(|_| format!("{label} {path:?} is not a file in the permitted folder"))?;
+    let Ok((file, length)) = root.open_score_file(&root.path().join(relative)) else {
+        return Ok(None);
+    };
     let limit = media.limit();
     let too_large = || format!("{label} {path:?} exceeds the {} MiB limit", limit >> 20);
     if length > limit as u64 {
@@ -301,7 +303,7 @@ pub(crate) fn read_local_media(
     if bytes.len() > limit {
         return Err(too_large());
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 pub(super) fn fetch_manifest_located_with_budget(
@@ -856,10 +858,29 @@ fn is_web_address(entry: &str) -> bool {
 pub(super) enum EntryBase<'a> {
     /// An address prefix such as `https://example.com/kits/`.
     Web(&'a str),
-    /// A folder beneath the local root, for a map read from that root.
-    /// Only a map read with `local:` gets one, so a fetched map never
-    /// reaches local files.
-    Local(&'a str),
+    /// A folder beneath the local root, for a map read from that root, and
+    /// the path that a `_base` puts in front of each entry. Only a map read
+    /// with `local:` gets one, so a fetched map never reaches local files.
+    Local { folder: &'a str, prefix: &'a str },
+}
+
+impl<'a> EntryBase<'a> {
+    /// The base of a map that names `written` as its base, such as with
+    /// `_base`. In a map read with `local:`, a base with no scheme is a path,
+    /// as its entries are.
+    pub(super) fn with_written(self, written: &'a str) -> Self {
+        match self {
+            Self::Local { folder, .. }
+                if Url::parse(written) == Err(url::ParseError::RelativeUrlWithoutBase) =>
+            {
+                Self::Local {
+                    folder,
+                    prefix: written,
+                }
+            }
+            _ => Self::Web(written),
+        }
+    }
 }
 
 fn approve_score_url(
@@ -877,8 +898,10 @@ fn approve_score_url(
         .try_reserve(1)
         .map_err(|_| "not enough host memory for sample sources".to_owned())?;
     let (url, source_access) = match base {
-        EntryBase::Local(folder) if !is_web_address(file) => access.approve_local(folder, file)?,
-        EntryBase::Local(_) => access.approve_remote(file)?,
+        EntryBase::Local { folder, prefix } if !is_web_address(file) => {
+            access.approve_local(folder, &join_url(prefix, file))?
+        }
+        EntryBase::Local { .. } => access.approve_remote(file)?,
         EntryBase::Web(base) => access.approve_remote(&join_url(base, file))?,
     };
     sources.push((url.clone(), source_access));

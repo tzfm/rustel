@@ -188,7 +188,7 @@ impl StudioEngine {
         // Warming does not install. Until the launch lands, the playing
         // score stays the current score and the sample sweep keeps what
         // it names.
-        self.warm_incoming(source);
+        self.warm_incoming(source, language);
         self.look_up_imports_of(source);
         self.pending_launch = Some(PendingLaunch {
             source: source.to_owned(),

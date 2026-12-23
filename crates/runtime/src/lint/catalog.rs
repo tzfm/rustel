@@ -265,8 +265,8 @@ pub(super) fn refused_setup_calls(source: &str) -> Vec<(usize, usize, String)> {
 /// legitimate and kept, and knowing that `window.note = …` changed what
 /// every later score means by `note` is the useful part. A score's own
 /// writes are restored on its next turn, so it says only that they replace
-/// it. `register(...)` is not read here: the engine seals its own names and
-/// answers a sealed one with a refusal of its own.
+/// it. `register(...)` is not read here: the engine names each built-in name
+/// that a call takes in its log.
 pub(super) fn replaced_engine_names(source: &str, mode: LintMode) -> Vec<(usize, usize, String)> {
     let known = known_names();
     let once = match mode {

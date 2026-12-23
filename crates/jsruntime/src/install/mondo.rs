@@ -19,14 +19,14 @@ use rustel_core::{Pattern, Value};
 use rustel_transpiler::{MAX_MONDO_SOURCE_BYTES, MondoExpr, parse_mondo};
 
 use super::native_surface::plugin_from_words;
+use super::notation::{
+    Reading, ScoreCall, clone_scope, constant, first_value, holds, holds_controls, new_scope,
+    reading,
+};
 use super::*;
 
 const MAX_MONDO_EVAL_DEPTH: usize = 128;
 const MAX_MONDO_RANGE_ITEMS: usize = 1024;
-
-const UNREIFIED: &[&str] = &[
-    "!", "extend", "@", "expand", "square", "angle", "all", "setcpm", "setcps", "vst", "vsti",
-];
 
 pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = &[
     rustel_core::reference::ReferenceEntry {
@@ -130,6 +130,7 @@ impl_callable_js_class!(MondoClosure<'js>, "MondoClosure", |this, params| {
             .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
         child_env.set(name.as_str(), value)?;
     }
+    let _call = ScoreCall::enter(ctx, "mondo")?;
     eval_body(ctx, &body, &child_env, 0)
 });
 
@@ -141,40 +142,45 @@ struct MondoCallMapper<'js> {
 
 impl_callable_js_class!(MondoCallMapper<'js>, "MondoCallMapper", |this, params| {
     let ctx = params.ctx();
-    let fn_val = params
+    let callee = params
         .arg(0)
         .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-    let Some(func) = fn_val.as_function().cloned() else {
-        let text = rquickjs::Coerced::<String>::from_js(ctx, fn_val)
-            .map(|c| c.0)
-            .unwrap_or_default();
-        return Err(throw_type_error(
-            ctx,
-            &format!("mondo: expected function, got {text}"),
-        ));
-    };
-    let captured = this.borrow().args.clone();
-    let mut call_args = Args::new(ctx.clone(), captured.len());
-    call_args.push_args(captured)?;
-    call_args.apply(&func)
+    let args = this.borrow().args.clone();
+    let result = call_function(ctx, &function_of(ctx, callee)?, args)?;
+    reify_js(ctx, result)
 });
 
-fn new_scope<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
-    let scope = rquickjs::Object::new(ctx.clone())?;
-    scope.set_prototype(None)?;
-    Ok(scope)
+/// The function a callee holds.
+fn function_of<'js>(
+    ctx: &Ctx<'js>,
+    callee: rquickjs::Value<'js>,
+) -> rquickjs::Result<Function<'js>> {
+    if let Some(function) = callee.as_function() {
+        return Ok(function.clone());
+    }
+    let text = rquickjs::Coerced::<String>::from_js(ctx, callee)
+        .map(|c| c.0)
+        .unwrap_or_default();
+    Err(throw_type_error(
+        ctx,
+        &format!("mondo: expected function, got {text}"),
+    ))
 }
 
-fn clone_scope<'js>(
+/// The result of a call. A call that sets up the score, as `(setCpm 30)`,
+/// has nothing to play and is silence.
+fn call_function<'js>(
     ctx: &Ctx<'js>,
-    parent: &rquickjs::Object<'js>,
-) -> rquickjs::Result<rquickjs::Object<'js>> {
-    let child = new_scope(ctx)?;
-    for entry in parent.props::<String, rquickjs::Value>() {
-        let (key, value) = entry?;
-        child.set(key.as_str(), value)?;
+    function: &Function<'js>,
+    args: Vec<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let mut call = Args::new(ctx.clone(), args.len());
+    call.push_args(args)?;
+    let result: rquickjs::Value = call.apply(function)?;
+    if result.is_undefined() || result.is_null() || result.is_promise() {
+        return ctx.globals().get("silence");
     }
-    Ok(child)
+    Ok(result)
 }
 
 fn reify_js<'js>(
@@ -437,31 +443,107 @@ fn global_binding<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<rquickjs:
     ctx.globals().get(name)
 }
 
+/// What the score binds to `name`, with `def`, `let` or a parameter of `fn`.
+fn local<'js>(
+    scope: &rquickjs::Object<'js>,
+    name: &str,
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    if !scope.contains_key(name)? {
+        return Ok(None);
+    }
+    let value: rquickjs::Value = scope.get(name)?;
+    Ok((!value.is_undefined()).then_some(value))
+}
+
 fn eval_symbol<'js>(
     ctx: &Ctx<'js>,
     name: &str,
     loc: Option<(usize, usize)>,
     scope: &rquickjs::Object<'js>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    if scope.contains_key(name)? {
-        let local: rquickjs::Value = scope.get(name)?;
-        if !local.is_undefined() {
-            return reify_js(ctx, local);
-        }
+    if let Some(local) = local(scope, name)? {
+        // A function stays one, for a call that takes a function.
+        return if local.is_function() {
+            Ok(local)
+        } else {
+            reify_js(ctx, local)
+        };
     }
     let variable = global_binding(ctx, name)?;
-    let pat = if !variable.is_undefined() {
-        if UNREIFIED.contains(&name) {
-            return Ok(variable);
+    if variable.is_undefined() {
+        return word(ctx, name, loc);
+    }
+    with_span(ctx, reify_js(ctx, variable)?, loc)
+}
+
+/// A bare word or a quoted string: one text, at its place in the score.
+fn word<'js>(
+    ctx: &Ctx<'js>,
+    text: &str,
+    loc: Option<(usize, usize)>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let text = rquickjs::String::from_str(ctx.clone(), text)?.into_value();
+    with_span(ctx, reify_js(ctx, text)?, loc)
+}
+
+/// How a call of `name` with `count` arguments reads the one at `index`.
+///
+/// `vst` and `vsti` name a plugin and its parameters, as `vst verb room 0.5`:
+/// the name is the first argument, and the keys the odd ones up to the
+/// pattern a pipe adds last.
+fn argument_reading<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    index: usize,
+    count: usize,
+) -> rquickjs::Result<Reading> {
+    if matches!(name, "vst" | "vsti") {
+        let words = if count.is_multiple_of(2) {
+            count - 1
+        } else {
+            count
+        };
+        return Ok(Reading {
+            text: index == 0 || (index % 2 == 1 && index < words),
+            ..Reading::default()
+        });
+    }
+    reading(ctx, name, index)
+}
+
+/// An argument as its call reads it. A bare word where the call takes a text
+/// is that text, though a function can have the same name, as `delay` in
+/// `vst delay`. A local of the score is what the score binds to it.
+fn eval_argument<'js>(
+    ctx: &Ctx<'js>,
+    arg: &MondoExpr,
+    reading: Reading,
+    scope: &rquickjs::Object<'js>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if let MondoExpr::Symbol { name, loc } = arg {
+        match local(scope, name)? {
+            Some(local) if reading.value => return constant(local),
+            None if reading.value && reading.flag && matches!(name.as_str(), "true" | "false") => {
+                return Ok(rquickjs::Value::new_bool(ctx.clone(), name == "true"));
+            }
+            None if reading.text => {
+                let text = word(ctx, name, *loc)?;
+                return if reading.value {
+                    constant(text)
+                } else {
+                    Ok(text)
+                };
+            }
+            _ => {}
         }
-        reify_js(ctx, variable)?
+    }
+    let value = eval_expr(ctx, arg, scope, depth)?;
+    if reading.value {
+        constant(value)
     } else {
-        reify_js(
-            ctx,
-            rquickjs::String::from_str(ctx.clone(), name)?.into_value(),
-        )?
-    };
-    with_span(ctx, pat, loc)
+        Ok(value)
+    }
 }
 
 /// A name no function holds, called as a method of the pattern a pipe adds
@@ -470,15 +552,11 @@ fn eval_symbol<'js>(
 fn call_method<'js>(
     ctx: &Ctx<'js>,
     name: &str,
-    scope: &rquickjs::Object<'js>,
     args: &[rquickjs::Value<'js>],
 ) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
     let Some((receiver, rest)) = args.split_last() else {
         return Ok(None);
     };
-    if scope.contains_key(name)? || !global_binding(ctx, name)?.is_undefined() {
-        return Ok(None);
-    }
     let Some(receiver) = receiver
         .as_object()
         .filter(|_| unwrap_pattern(receiver).is_some())
@@ -494,50 +572,102 @@ fn call_method<'js>(
     call.apply(&method).map(Some)
 }
 
+/// A call. A name is called once, when the score is built, so its result
+/// keeps its steps, and a call that sets the tempo or takes a sample map
+/// runs while the score is read. Only a callee that changes, as
+/// `<rev (fast 2)>`, is called for each of its events.
 fn eval_call<'js>(
+    ctx: &Ctx<'js>,
+    callee: &MondoExpr,
+    args: &[MondoExpr],
+    scope: &rquickjs::Object<'js>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let (function, name, loc) = match callee {
+        MondoExpr::Symbol { name, loc } => match local(scope, name)? {
+            Some(local) => (local, None, None),
+            None => (global_binding(ctx, name)?, Some(name.as_str()), *loc),
+        },
+        callee => (eval_expr(ctx, callee, scope, depth)?, None, None),
+    };
+    let is_method = name.is_some() && function.is_undefined();
+    let mut values = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        let reading = match name {
+            // The last argument of a method is the pattern that it is of.
+            Some(name) if !is_method || index + 1 < args.len() => {
+                argument_reading(ctx, name, index, args.len())?
+            }
+            _ => Reading::default(),
+        };
+        values.push(eval_argument(ctx, arg, reading, scope, depth)?);
+    }
+    if let Some(name) = name.filter(|_| is_method) {
+        return match call_method(ctx, name, &values)? {
+            Some(called) => Ok(called),
+            None => Err(throw_type_error(
+                ctx,
+                &format!("mondo: expected function, got {name}"),
+            )),
+        };
+    }
+    call_value(ctx, function, values, loc)
+}
+
+/// Calls what a callee evaluates to: a function, or a pattern of functions
+/// as `<rev (fast 2)>`, where a rest plays nothing. `loc` is the place of a
+/// function in the score. A pattern holds the places of its own.
+fn call_value<'js>(
     ctx: &Ctx<'js>,
     callee: rquickjs::Value<'js>,
     args: Vec<rquickjs::Value<'js>>,
+    loc: Option<(usize, usize)>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    if let Some(func) = callee.as_function().cloned() {
-        let mut call_args = Args::new(ctx.clone(), args.len());
-        call_args.push_args(args)?;
-        return call_args.apply(&func);
+    let Some((pattern, _)) = unwrap_pattern(&callee) else {
+        let called = call_function(ctx, &function_of(ctx, callee)?, args)?;
+        return result_of(ctx, called, loc.into_iter().collect());
+    };
+    let first = first_value(&callee)?;
+    if pattern.as_pure().is_some() {
+        let function = function_of(ctx, first.unwrap_or_else(|| js_util::undefined(ctx)))?;
+        let events = pattern.query_arc(Fraction::ZERO, Fraction::ONE);
+        let places = events.first().map(|event| event.context.to_vec());
+        let called = call_function(ctx, &function, args)?;
+        return result_of(ctx, called, places.unwrap_or_default());
     }
-    let Some(obj) = callee.as_object().cloned() else {
-        return Err(throw_type_error(
-            ctx,
-            "mondo: expected function or pattern of functions",
-        ));
-    };
-    let first_cycle_val: rquickjs::Value = obj.get("firstCycle")?;
-    let Some(first_cycle_fn) = first_cycle_val.into_function() else {
-        return Err(throw_type_error(
-            ctx,
-            "mondo: expected function or pattern of functions",
-        ));
-    };
-    let first_list: rquickjs::Array = first_cycle_fn.call((This(obj.clone()), true))?;
-    let first_hap: rquickjs::Value = first_list.get(0)?;
-    let first_val: rquickjs::Value = first_hap
-        .as_object()
-        .map(|h| h.get("value"))
-        .transpose()?
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-    if !first_val.is_function() {
-        let text = rquickjs::Coerced::<String>::from_js(ctx, first_val)
-            .map(|c| c.0)
-            .unwrap_or_default();
-        return Err(throw_type_error(
-            ctx,
-            &format!("mondo: expected function, got {text}"),
-        ));
+    if let Some(first) = first {
+        function_of(ctx, first)?;
     }
     let mapper = rquickjs::Class::instance(ctx.clone(), MondoCallMapper { args })?.into_value();
-    let fmap: Function = obj.get("fmap")?;
-    let mapped: rquickjs::Object = fmap.call((This(obj), mapper))?;
+    let callee: rquickjs::Object = callee.get()?;
+    let fmap: Function = callee.get("fmap")?;
+    let mapped: rquickjs::Object = fmap.call((This(callee), mapper))?;
     let inner_join: Function = mapped.get("innerJoin")?;
     inner_join.call((This(mapped),))
+}
+
+/// The result of a call, with the places of its callee on each event.
+///
+/// A signal answers for the span that asks, and so does a random choice, as
+/// `(chooseIn bd sd)`. A call is asked cycle by cycle, so the choice holds for
+/// a cycle.
+fn result_of<'js>(
+    ctx: &Ctx<'js>,
+    called: rquickjs::Value<'js>,
+    places: Vec<(usize, usize)>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let Some((mut pattern, sidecar)) = unwrap_pattern(&called) else {
+        return Ok(called);
+    };
+    if pattern.purity().span_read == rustel_core::purity::SpanRead::Yes {
+        pattern = pattern.split_queries().with_steps_of(&pattern);
+    } else if places.is_empty() {
+        return Ok(called);
+    }
+    if !places.is_empty() {
+        pattern = pattern.with_added_context(places);
+    }
+    Ok(derive_wrapper(ctx.clone(), pattern, &[sidecar])?.into_value())
 }
 
 fn eval_body<'js>(
@@ -551,10 +681,6 @@ fn eval_body<'js>(
         last = eval_expr(ctx, expr, scope, depth)?;
     }
     Ok(last)
-}
-
-fn is_truthy<'js>(ctx: &Ctx<'js>, value: &rquickjs::Value<'js>) -> rquickjs::Result<bool> {
-    Ok(rquickjs::Coerced::<bool>::from_js(ctx, value.clone())?.0)
 }
 
 fn eval_expr<'js>(
@@ -576,30 +702,9 @@ fn eval_expr<'js>(
             let pat = reify_js(ctx, rquickjs::Value::new_float(ctx.clone(), *value))?;
             with_span(ctx, pat, *loc)
         }
-        MondoExpr::String { value, loc } => {
-            let js_str = rquickjs::String::from_str(ctx.clone(), value)?.into_value();
-            let pat = reify_js(ctx, js_str)?;
-            with_span(ctx, pat, *loc)
-        }
+        MondoExpr::String { value, loc } => word(ctx, value, *loc),
         MondoExpr::Symbol { name, loc } => eval_symbol(ctx, name, *loc, scope),
-        MondoExpr::Call { callee, args } => {
-            let func = eval_expr(ctx, callee, scope, next)?;
-            let mut eval_args = Vec::with_capacity(args.len());
-            for (index, arg) in args.iter().enumerate() {
-                let arg = match plugin_name_word(callee, index, args.len(), arg, scope)? {
-                    Some(word) => word,
-                    None => eval_expr(ctx, arg, scope, next)?,
-                };
-                eval_args.push(arg);
-            }
-            if !func.is_function()
-                && let MondoExpr::Symbol { name, .. } = callee.as_ref()
-                && let Some(called) = call_method(ctx, name, scope, &eval_args)?
-            {
-                return Ok(called);
-            }
-            eval_call(ctx, func, eval_args)
-        }
+        MondoExpr::Call { callee, args } => eval_call(ctx, callee, args, scope, next),
         MondoExpr::Fn { params, body } => Ok(rquickjs::Class::instance(
             ctx.clone(),
             MondoClosure {
@@ -627,8 +732,7 @@ fn eval_expr<'js>(
                 match pred {
                     None => return eval_expr(ctx, branch, scope, next),
                     Some(cond) => {
-                        let tested = eval_expr(ctx, cond, scope, next)?;
-                        if is_truthy(ctx, &tested)? {
+                        if holds(ctx, eval_expr(ctx, cond, scope, next)?)? {
                             return eval_expr(ctx, branch, scope, next);
                         }
                     }
@@ -641,8 +745,7 @@ fn eval_expr<'js>(
             then_branch,
             else_branch,
         } => {
-            let tested = eval_expr(ctx, cond, scope, next)?;
-            if is_truthy(ctx, &tested)? {
+            if holds(ctx, eval_expr(ctx, cond, scope, next)?)? {
                 eval_expr(ctx, then_branch, scope, next)
             } else {
                 eval_expr(ctx, else_branch, scope, next)
@@ -690,64 +793,35 @@ fn mondo_plugin<'js>(
     Ok(plugin_from_words(ctx.clone(), call, "mondo", args, onto)?.into_value())
 }
 
-/// Whether `value` is a pattern whose first note is a set of controls, as
-/// `s bd` makes, rather than a number or a text. A pattern with no note in
-/// its first cycle, as `s <~ bd>`, counts as one: a value does not start
-/// with a rest.
-pub(super) fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bool> {
-    if unwrap_pattern(value).is_none() {
-        return Ok(false);
-    }
-    let Some(pattern) = value.as_object() else {
-        return Ok(false);
-    };
-    let Some(first_cycle) = pattern
-        .get::<_, rquickjs::Value>("firstCycle")?
-        .into_function()
-    else {
-        return Ok(false);
-    };
-    let haps: rquickjs::Array = first_cycle.call((This(pattern.clone()), true))?;
-    if haps.is_empty() {
-        return Ok(true);
-    }
-    let first: rquickjs::Value = haps.get(0)?;
-    let Some(hap) = first.as_object() else {
-        return Ok(false);
-    };
-    let note: rquickjs::Value = hap.get("value")?;
-    Ok(note.is_object() && !note.is_array() && !note.is_function() && !note.is_string())
-}
-
-/// A bare word naming a plugin or one of its parameters, as `delay` in
-/// `vst delay` or `room` in `vst verb room 0.5`: it is text, though Strudel
-/// has a function of the same name, unless a local `let` or `fn` variable
-/// holds it. The name is the first argument, and the keys the odd ones up
-/// to the pattern a pipe adds last.
-fn plugin_name_word<'js>(
-    callee: &MondoExpr,
-    index: usize,
-    count: usize,
-    arg: &MondoExpr,
+/// The parts of a score, each after a `$`, in one stack. A `hush` drops the
+/// parts before it, as it drops the lanes.
+fn eval_parts<'js>(
+    ctx: &Ctx<'js>,
+    parts: &[MondoExpr],
     scope: &rquickjs::Object<'js>,
-) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
-    let (MondoExpr::Symbol { name: call, .. }, MondoExpr::Symbol { name, loc }) = (callee, arg)
-    else {
-        return Ok(None);
-    };
-    let words = if count.is_multiple_of(2) {
-        count - 1
-    } else {
-        count
-    };
-    let word = index == 0 || (index % 2 == 1 && index < words);
-    if !word || !matches!(call.as_str(), "vst" | "vsti") || scope.contains_key(name.as_str())? {
-        return Ok(None);
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let mut playing = Vec::with_capacity(parts.len());
+    let mut lanes = repl::collected_lanes(ctx)?;
+    for part in parts {
+        let played = eval_expr(ctx, part, scope, 1)?;
+        if constant(played.clone())?.is_function() {
+            return Err(throw_type_error(
+                ctx,
+                "mondo: a part of the score is a function, not a pattern. Call it with all of its arguments, as `(fast 2 bd)` or `(hush)`",
+            ));
+        }
+        let left = repl::collected_lanes(ctx)?;
+        if !js_util::strict_equal(ctx, &left, &lanes) {
+            playing.clear();
+            lanes = left;
+        }
+        // A call that sets up the score can return its argument, as
+        // `setDefaultVoicings` does. That is nothing to play.
+        if unwrap_pattern(&played).is_some() {
+            playing.push(played);
+        }
     }
-    let ctx = scope.ctx();
-    let text = rquickjs::String::from_str(ctx.clone(), name)?.into_value();
-    let pattern = reify_js(ctx, text)?;
-    with_span(ctx, pattern, *loc).map(Some)
+    call_value(ctx, global_binding(ctx, "stack")?, playing, None)
 }
 
 fn run_mondo<'js>(
@@ -760,7 +834,12 @@ fn run_mondo<'js>(
     let root = parse_mondo(&source, offset, wrap_square)
         .map_err(|error| rquickjs::Exception::throw_syntax(ctx, &error.message))?;
     let scope = new_scope(ctx)?;
-    eval_expr(ctx, &root, &scope, 0)
+    match &root {
+        MondoExpr::Call { callee, args } if matches!(callee.as_ref(), MondoExpr::Symbol { name, loc: None } if name == "stack") => {
+            eval_parts(ctx, args, &scope)
+        }
+        root => eval_expr(ctx, root, &scope, 0),
+    }
 }
 
 pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> Result<(), String> {

@@ -144,10 +144,25 @@ fn reset<'js>(ctx: Ctx<'js>) -> rquickjs::Result<()> {
 
 /// The REPL's `hush()`: drops every lane collected so far, muted lanes too,
 /// and the `all` and `each` transforms, and returns silence. Lanes collected
-/// after the call still play.
-fn hush<'js>(ctx: Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
-    reset(ctx.clone())?;
+/// after the call still play. With a pattern, as in `every(2, hush)` or
+/// `s bd # hush`, it returns silence in place of that pattern and drops
+/// nothing.
+fn hush<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if !args.0.iter().any(|arg| unwrap_pattern(arg).is_some()) {
+        reset(ctx.clone())?;
+    }
     state(&ctx)?.get(SILENCE)
+}
+
+/// The lanes collected since the evaluation began, or since the last `hush()`.
+/// A `hush()` starts a new object, so a different one tells that it ran.
+pub(in crate::install) fn collected_lanes<'js>(
+    ctx: &Ctx<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    state(ctx)?.get(PATTERNS)
 }
 
 /// A lane with its tag on each plugin note. Only a plugin note carries the
@@ -405,10 +420,7 @@ fn finish<'js>(
     // Install the gain curve after lane composition so it covers the full
     // result. The value transform includes the default gain of 0.8 and any
     // explicit velocity; without a curve, values pass through unchanged.
-    let curve: rquickjs::Value = ctx
-        .globals()
-        .get(crate::install::native_surface::bindings::GAIN_CURVE)?;
-    if let Some(curve) = curve.into_function() {
+    if let Some(curve) = crate::install::native_surface::gain_curve::current(&ctx)? {
         let apply: Function = ctx.eval(APPLY_GAIN_CURVE)?;
         result = apply.call((result, curve))?;
     }

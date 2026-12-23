@@ -9,12 +9,15 @@
 //!
 //! No expression nests deeper than [`crate::MAX_SOURCE_NESTING`], so a host
 //! walks a program, and drops it, on any stack.
+//!
+//! The functions that give the parts of one form judge that form and not its
+//! parts. The score outline asks them which forms the reader takes.
 
 use oxc_ast::ast::{
     Argument, ArrowFunctionBody, ArrowFunctionExpression, BinaryOperator, BindingPattern,
     CallExpression, Expression, FormalParameters, Function, FunctionBody, ObjectExpression,
-    ObjectPropertyKind, Program, PropertyKey, PropertyKind, Statement, UnaryOperator,
-    VariableDeclaration, VariableDeclarationKind,
+    ObjectProperty, ObjectPropertyKind, Program, PropertyKey, PropertyKind, Statement,
+    UnaryOperator, VariableDeclaration, VariableDeclarationKind,
 };
 use rustel_score::{
     BinaryOp, Held, ScoreExpr, ScoreFunction, ScoreProgram, ScoreProperty, ScoreStatement,
@@ -60,13 +63,11 @@ pub(crate) fn read(program: &Program<'_>) -> Option<ScoreProgram<'static>> {
     })
 }
 
-/// `const name = value`, or `let` with no later assignment: no statement a
-/// program reads assigns.
-fn binding(
-    declaration: &VariableDeclaration<'_>,
-    depth: usize,
-    held: &mut Held<'static>,
-) -> Option<(ScoreStr, ScoreExpr)> {
+/// The name and the value of `const name = value`, or of `let` with no later
+/// assignment: no statement a program reads assigns.
+pub(crate) fn binding_parts<'a, 's>(
+    declaration: &'a VariableDeclaration<'s>,
+) -> Option<(&'a str, &'a Expression<'s>)> {
     if !matches!(
         declaration.kind,
         VariableDeclarationKind::Const | VariableDeclarationKind::Let
@@ -83,8 +84,17 @@ fn binding(
     if declarator.definite || declarator.type_annotation.is_some() {
         return None;
     }
-    let name = held.hold_string(name.name.as_str().to_owned())?;
-    Some((name, expression(declarator.init.as_ref()?, depth, held)?))
+    Some((name.name.as_str(), declarator.init.as_ref()?))
+}
+
+fn binding(
+    declaration: &VariableDeclaration<'_>,
+    depth: usize,
+    held: &mut Held<'static>,
+) -> Option<(ScoreStr, ScoreExpr)> {
+    let (name, value) = binding_parts(declaration)?;
+    let name = held.hold_string(name.to_owned())?;
+    Some((name, expression(value, depth, held)?))
 }
 
 fn declared_function(function: &Function<'_>, held: &mut Held<'static>) -> Option<ScoreFunction> {
@@ -124,56 +134,89 @@ fn arrow_function(
     }
 }
 
-/// Plain names: no default, no pattern, no rest.
+/// The plain name of each parameter: `None` for one with a default or a
+/// pattern, and for a list with a rest.
+pub(crate) fn parameter_names<'a>(
+    parameters: &'a FormalParameters<'_>,
+) -> Option<impl Iterator<Item = Option<&'a str>>> {
+    if parameters.rest.is_some() {
+        return None;
+    }
+    Some(
+        parameters
+            .items
+            .iter()
+            .map(|parameter| match &parameter.pattern {
+                BindingPattern::BindingIdentifier(name)
+                    if parameter.initializer.is_none()
+                        && !parameter.optional
+                        && parameter.type_annotation.is_none()
+                        && parameter.decorators.is_empty() =>
+                {
+                    Some(name.name.as_str())
+                }
+                _ => None,
+            }),
+    )
+}
+
 fn parameters(
     parameters: &FormalParameters<'_>,
     held: &mut Held<'static>,
 ) -> Option<Vec<ScoreStr>> {
-    if parameters.rest.is_some() {
-        return None;
-    }
-    parameters
-        .items
-        .iter()
-        .map(|parameter| match &parameter.pattern {
-            BindingPattern::BindingIdentifier(name)
-                if parameter.initializer.is_none()
-                    && !parameter.optional
-                    && parameter.type_annotation.is_none()
-                    && parameter.decorators.is_empty() =>
-            {
-                held.hold_string(name.name.as_str().to_owned())
-            }
-            _ => None,
-        })
+    parameter_names(parameters)?
+        .map(|name| held.hold_string(name?.to_owned()))
         .collect()
 }
 
-/// The function of `parameters` and the body `{ const ...; return result }`,
-/// read at `depth` levels inside its statement.
-fn block_function(
-    parameters: Vec<ScoreStr>,
-    body: &FunctionBody<'_>,
-    depth: usize,
-    held: &mut Held<'static>,
-) -> Option<ScoreFunction> {
+/// The declarations and the result of the body `{ const ...; return result }`.
+/// A statement that declares nothing is `None`.
+pub(crate) fn block_parts<'a, 's>(
+    body: &'a FunctionBody<'s>,
+) -> Option<(
+    impl Iterator<Item = Option<&'a VariableDeclaration<'s>>>,
+    &'a Expression<'s>,
+)> {
     if !body.directives.is_empty() {
         return None;
     }
     let (Statement::ReturnStatement(returned), leading) = body.statements.split_last()? else {
         return None;
     };
-    let bindings = leading
-        .iter()
-        .map(|statement| match statement {
-            Statement::VariableDeclaration(declaration) => binding(declaration, depth, held),
-            _ => None,
-        })
+    let declarations = leading.iter().map(|statement| match statement {
+        Statement::VariableDeclaration(declaration) => Some(&**declaration),
+        _ => None,
+    });
+    Some((declarations, returned.argument.as_ref()?))
+}
+
+/// The function of `parameters` and `body`, read at `depth` levels inside its
+/// statement.
+fn block_function(
+    parameters: Vec<ScoreStr>,
+    body: &FunctionBody<'_>,
+    depth: usize,
+    held: &mut Held<'static>,
+) -> Option<ScoreFunction> {
+    let (declarations, result) = block_parts(body)?;
+    let bindings = declarations
+        .map(|declaration| binding(declaration?, depth, held))
         .collect::<Option<Vec<_>>>()?;
     Some(ScoreFunction {
         parameters: parameters.into(),
         bindings,
-        result: expression(returned.argument.as_ref()?, depth, held)?,
+        result: expression(result, depth, held)?,
+    })
+}
+
+/// The arithmetic a program holds.
+pub(crate) fn arithmetic(operator: BinaryOperator) -> Option<BinaryOp> {
+    Some(match operator {
+        BinaryOperator::Addition => BinaryOp::Add,
+        BinaryOperator::Subtraction => BinaryOp::Sub,
+        BinaryOperator::Multiplication => BinaryOp::Mul,
+        BinaryOperator::Division => BinaryOp::Div,
+        _ => return None,
     })
 }
 
@@ -198,13 +241,7 @@ fn expression(node: &Expression<'_>, depth: usize, held: &mut Held<'static>) -> 
             }
         }
         Expression::BinaryExpression(binary) => {
-            let op = match binary.operator {
-                BinaryOperator::Addition => BinaryOp::Add,
-                BinaryOperator::Subtraction => BinaryOp::Sub,
-                BinaryOperator::Multiplication => BinaryOp::Mul,
-                BinaryOperator::Division => BinaryOp::Div,
-                _ => return None,
-            };
+            let op = arithmetic(binary.operator)?;
             let left = expression(&binary.left, depth, held)?;
             let right = expression(&binary.right, depth, held)?;
             match (left, right) {
@@ -246,9 +283,22 @@ fn expression(node: &Expression<'_>, depth: usize, held: &mut Held<'static>) -> 
     }
 }
 
-/// An object literal of plain `key: value` properties and spreads. A
-/// `__proto__` key sets the prototype instead of a property, so it is
-/// refused with every computed key, method and accessor.
+/// The key of a plain `key: value`. A `__proto__` key sets the prototype
+/// instead of a property, so it is refused with every computed key, method
+/// and accessor.
+pub(crate) fn property_key<'a>(property: &'a ObjectProperty<'_>) -> Option<&'a str> {
+    if property.kind != PropertyKind::Init || property.method || property.computed {
+        return None;
+    }
+    let key = match &property.key {
+        PropertyKey::StaticIdentifier(name) => name.name.as_str(),
+        PropertyKey::StringLiteral(string) if !string.lone_surrogates => string.value.as_str(),
+        _ => return None,
+    };
+    (key != "__proto__").then_some(key)
+}
+
+/// An object literal of plain properties and spreads.
 fn object_expression(
     object: &ObjectExpression<'_>,
     depth: usize,
@@ -268,20 +318,7 @@ fn object_expression(
                     )?));
                 }
             };
-            if property.kind != PropertyKind::Init || property.method || property.computed {
-                return None;
-            }
-            let key = match &property.key {
-                PropertyKey::StaticIdentifier(name) => name.name.as_str(),
-                PropertyKey::StringLiteral(string) if !string.lone_surrogates => {
-                    string.value.as_str()
-                }
-                _ => return None,
-            };
-            if key == "__proto__" {
-                return None;
-            }
-            let key = held.hold_string(key.to_owned())?;
+            let key = held.hold_string(property_key(property)?.to_owned())?;
             Some(ScoreProperty::Entry {
                 key,
                 value: expression(&property.value, depth, held)?,
@@ -344,6 +381,7 @@ mod tests {
     use super::{
         Held, ScoreExpr, ScoreFunction, ScoreProgram, ScoreProperty, ScoreStatement, Written, read,
     };
+    use crate::OutlineForm;
     use oxc_allocator::Allocator;
     use oxc_parser::Parser;
     use oxc_span::SourceType;
@@ -562,11 +600,15 @@ mod tests {
             "function f() { const a = 1 }",
             "async function f() { return 1 }",
             "let n = 1; n = 2;",
+            "let n;",
+            "var n = 1;",
+            "const a = 1, b = 2;",
             "const [a] = list;",
             "s(...parts)",
             "s(m('bd', 2))?.fast(2)",
             "s(m('bd', 2))['fast'](2)",
             "({ __proto__: a })",
+            "({ 0: 1 })",
             "({ [key]: 1 })",
             "({ get a() { return 1 } })",
             "({ a() { return 1 } })",
@@ -578,10 +620,17 @@ mod tests {
             "`a${b}`",
             "x = 1",
             "if (a) b()",
-            "'\\uD800'",
+            "a('\\uD800')",
+            "a(true)",
+            "a(null)",
             "1n",
         ] {
             assert_eq!(score_program(code), None, "{code}");
+            let outline = crate::outline(code).expect("an outline");
+            assert!(
+                outline.iter().any(|node| node.form == OutlineForm::Script),
+                "the outline shows no script part: {code}"
+            );
         }
     }
 }

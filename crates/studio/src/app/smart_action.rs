@@ -743,7 +743,7 @@ impl App {
         if self.holds_strudel() {
             // One blanking pass answers it all: whether the number is code,
             // whether the caret is in a `slider(` that is code, and whether
-            // either is in a graph, which takes no fader.
+            // either is graph code, which takes no fader.
             let code = rustel_runtime::lint::code_only(&source);
             let fader = number_meant(&source, from, to, caret)
                 .is_some_and(|range| !is_blank(&code, range))
@@ -818,12 +818,8 @@ impl App {
                 step: widget.slider.step,
             }
         } else if super::completion::ends_in_graph(&code[..caret]) {
-            // The transpiler gives a `slider(…)` in a graph no id. One
-            // written bare breaks the score, and one lifted in with `S(…)`
-            // plays its number but never becomes a control.
-            Target::Nothing(
-                "that is in a KabelSalat graph - a fader there would never become a control",
-            )
+            // The template of a graph has no sliders. `S(…)` lifts one in.
+            Target::Nothing("that is in a KabelSalat graph - a fader goes in S(…) there")
         } else if let Some(empty) = empty_call_at(&source, caret) {
             match empty {
                 // A fader with nothing in it yet: the form opens on the same
@@ -2006,15 +2002,15 @@ mod tests {
             assert!(quoted.contains("in a comment"), "{quoted}");
         }
 
-        /// A fader in a KabelSalat graph breaks the score or never becomes a
-        /// control. `^J` and the menu row offer none there, in both key modes,
-        /// while the numbers around the graph stay live.
+        /// A fader in KabelSalat graph code breaks the score. `^J` and the
+        /// menu row offer none there, in both key modes, while the numbers
+        /// around the graph and in the patterns lifted out of it stay live.
         #[test]
         fn ctrl_j_offers_no_fader_in_a_kabelsalat_graph() {
             let directory = tempfile::tempdir().expect("temp dir");
             for (marked, offered) in [
                 ("$: note(\"c3\").K(sine(sFreq).mul(0.|24).out())\n", false),
-                ("$: K(sine(S(cosine.range(2|00, 400))).out())\n", false),
+                ("$: K(sine(S(cosine.range(2|00, 400))).out())\n", true),
                 (
                     "$: note(\"c3\").K(sine(sFreq).mul(slider(|)).out())\n",
                     false,

@@ -210,6 +210,9 @@ pub(crate) fn human_live_event(event: &serde_json::Value, verbosity: u8) -> Opti
             "in" => Some(format!("Following MIDI clock from {port}")),
             "locked" => Some(format!("Locked to the MIDI clock from {port}")),
             "lost" => Some(format!("Lost the MIDI clock from {port}")),
+            "echo" => Some(format!(
+                "warning: the MIDI clock from {port} is rustel's own clock out - not followed"
+            )),
             _ => None,
         };
     }

@@ -145,6 +145,7 @@ mod state;
 use biquad::{BiquadMode, biquad_tick, biquad_update_coeffs};
 pub use buffer::ScBuffer;
 pub use bus::BusMatrix;
+pub(crate) use demand::demand_values;
 use demand::{eval_demand_at, step_demand};
 pub use engine::{PersistentNodeSpec, ScProgramSpec, ScVoiceEngine};
 use env::{env_start_level, eval_env_step};
@@ -176,6 +177,9 @@ pub struct DspGraph {
     param_defaults: Vec<f64>,
     param_values: Vec<f64>,
     param_map: Vec<Option<usize>>,
+    /// True for a parameter whose value a `TrigParam` gave since the last set.
+    /// Empty when the graph has no `TrigParam`.
+    trig_fired: Vec<bool>,
     /// Optional explicit overrides for `UgenOp::Freq` / `UgenOp::Gate` on persistent nodes.
     freq_override: Option<f64>,
     gate_override: Option<f64>,
@@ -233,13 +237,13 @@ impl DspGraph {
         let mut out_param_slot = None;
 
         for (idx, node) in graph.nodes.iter().enumerate() {
-            if let UgenOp::Param { name, default } = &node.op {
+            if let Some((name, default)) = node.op.named_control() {
                 let slot = if let Some(pos) = param_names.iter().position(|p| p == name) {
                     pos
                 } else {
                     let pos = param_names.len();
-                    param_names.push(name.clone());
-                    param_defaults.push(sanitize_value(*default));
+                    param_names.push(name.to_owned());
+                    param_defaults.push(sanitize_value(default));
                     pos
                 };
                 param_map[idx] = Some(slot);
@@ -360,6 +364,11 @@ impl DspGraph {
             }
         }
         let param_values = param_defaults.clone();
+        let has_trigger = graph
+            .nodes
+            .iter()
+            .any(|node| matches!(node.op, UgenOp::TrigParam { .. }));
+        let trig_fired = vec![false; if has_trigger { param_names.len() } else { 0 }];
         let has_done_action = graph.nodes.iter().any(|node| {
             matches!(
                 node.op,
@@ -401,6 +410,7 @@ impl DspGraph {
             param_defaults,
             param_values,
             param_map,
+            trig_fired,
             freq_override: None,
             gate_override: None,
             local_prev: [0.0; MAX_LOCAL_CHANNELS],
@@ -426,6 +436,23 @@ impl DspGraph {
     pub fn set_param_by_index(&mut self, index: usize, value: f64) {
         if let Some(slot) = self.param_values.get_mut(index) {
             *slot = sanitize_value(value);
+        }
+        if let Some(fired) = self.trig_fired.get_mut(index) {
+            *fired = false;
+        }
+    }
+
+    /// The value of the control at node `idx`.
+    #[inline]
+    fn param_value(&self, idx: usize) -> f64 {
+        let Some(slot) = self.param_map[idx] else {
+            return 0.0;
+        };
+        let is_trigger = matches!(self.graph.nodes[idx].op, UgenOp::TrigParam { .. });
+        if is_trigger && self.trig_fired[slot] {
+            0.0
+        } else {
+            self.param_values[slot]
         }
     }
 
@@ -497,6 +524,7 @@ impl DspGraph {
         self.local_next = [0.0; MAX_LOCAL_CHANNELS];
         self.local_kr_prev = [0.0; MAX_LOCAL_CHANNELS];
         self.local_kr_next = [0.0; MAX_LOCAL_CHANNELS];
+        self.trig_fired.fill(false);
         self.scalar_initialized = false;
         self.kr_counter = 0;
         self.done = false;
@@ -566,6 +594,9 @@ impl DspGraph {
             );
         }
 
+        if eval_kr {
+            self.trig_fired.fill(true);
+        }
         self.scalar_initialized = true;
         self.kr_counter += 1;
         if self.kr_counter >= CONTROL_BLOCK_SIZE {
@@ -1688,8 +1719,8 @@ mod tests {
             compiled.post_lines
         );
         let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
-        let mut l = vec![0.0f32; 2048];
-        let mut r = vec![0.0f32; 2048];
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
         engine.process_block(&mut l, &mut r);
         let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(

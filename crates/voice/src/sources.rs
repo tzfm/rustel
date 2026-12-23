@@ -34,7 +34,7 @@ pub(super) fn synth_source(
         // the generator in `rustel_audio::zzfx`.
         "zzfx" | "z_sine" | "z_sawtooth" | "z_triangle" | "z_square" | "z_tan" | "z_noise" => {
             let mut params = rustel_audio::zzfx::ZzfxParams::default();
-            if let Some(serde_json::Value::Array(list)) = object.get("zzfx") {
+            if let Some(list) = raw_zzfx(object)? {
                 // A raw `zzfx([...])` array overrides EVERYTHING: shorter
                 // arrays keep the generator's own defaults for the rest,
                 // longer ones are ignored past twenty.
@@ -186,11 +186,7 @@ pub(super) fn synth_source(
                     "unison {unison} exceeds the native supersaw's 32-voice ceiling"
                 ));
             }
-            // `detune = detune ?? n ?? 0.18`.
-            let detune = match optional_f64(object.get("detune"), "detune")? {
-                Some(detune) => detune,
-                None => optional_f64(object.get("n"), "n")?.unwrap_or(0.18),
-            };
+            let detune = supersaw_detune(object)?;
             let spread = optional_f64(object.get("spread"), "spread")?.unwrap_or(0.6);
             Ok(Some(rustel_audio::SynthSource::Supersaw {
                 voices: voices as f32,
@@ -202,13 +198,10 @@ pub(super) fn synth_source(
                 },
             }))
         }
-        "pulse" => {
-            let pulsewidth = optional_f64(object.get("pw"), "pw")?.unwrap_or(0.5);
-            Ok(Some(rustel_audio::SynthSource::Pulse {
-                pulsewidth: checked_f32(pulsewidth, "pw")?,
-                width_lfo: pulse_width_lfo_controls(object, target_time)?,
-            }))
-        }
+        "pulse" => Ok(Some(rustel_audio::SynthSource::Pulse {
+            pulsewidth: checked_f32(pulse_width(object)?, "pw")?,
+            width_lfo: pulse_width_lfo_controls(object, target_time)?,
+        })),
         "sbd" => {
             let decay = optional_f64(object.get("decay"), "decay")?.unwrap_or(0.5);
             let pdecay = optional_f64(object.get("pdecay"), "pdecay")?.unwrap_or(0.5);
@@ -227,6 +220,13 @@ pub(super) fn synth_source(
         }
         _ => Ok(None),
     }
+}
+
+/// The width of the pulse source: `pw`, or 0.5.
+pub(super) fn pulse_width(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<f64, String> {
+    Ok(optional_f64(object.get("pw"), "pw")?.unwrap_or(0.5))
 }
 
 /// Pulse LFO defaults: naming only `pwrate` supplies sweep 0.3; naming only
@@ -327,6 +327,16 @@ pub(super) struct FilterLfoKeys {
     pub(super) shape: &'static str,
     pub(super) skew: &'static str,
     pub(super) dc: &'static str,
+}
+
+/// The detune of a supersaw: `detune ?? n ?? 0.18`.
+pub(super) fn supersaw_detune(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<f64, String> {
+    Ok(match optional_f64(object.get("detune"), "detune")? {
+        Some(detune) => detune,
+        None => optional_f64(object.get("n"), "n")?.unwrap_or(0.18),
+    })
 }
 
 pub(super) const fn filter_lfo_keys(kind: rustel_audio::FilterLfoKind) -> FilterLfoKeys {
@@ -538,6 +548,13 @@ pub fn js_number_spelling(number: &serde_json::Number) -> String {
     }
 }
 
+/// Whether `name` is the name of a wavetable: `wt_` begins it, in small or
+/// capital letters.
+pub fn is_wavetable_name(name: &str) -> bool {
+    name.get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wt_"))
+}
+
 /// `wt_`-named sounds route to the wavetable oscillator.
 pub(super) fn wavetable_controls(
     object: &serde_json::Map<String, serde_json::Value>,
@@ -556,22 +573,15 @@ pub(super) fn wavetable_controls(
     // on the raw `s` would send that spelling down the sample path and play
     // the table's raw PCM as a one-shot. The documented example for `warp`
     // uses the bank form.
-    let banked;
-    let name = match bank_prefixed(object, name)? {
-        Some(prefixed) => {
-            banked = prefixed;
-            banked.as_str()
-        }
-        None => name,
-    };
-    if !name.starts_with("wt_") {
+    let banked = bank_prefixed(object, name)?;
+    let Some(name) = samples.wavetable_name(banked.as_deref().unwrap_or(name)) else {
         return Ok(None);
-    }
+    };
     let n = optional_f64(object.get("n"), "n")?.unwrap_or(0.0);
     // Table selection uses the same bank index math; pitch comes from the
     // frequency path, so the midi argument only matters for note-keyed
     // banks, which wavetable collections do not use.
-    let id = match samples.resolve(name, n, 36.0) {
+    let id = match samples.resolve(&name, n, 36.0) {
         SampleResolution::Found { id, .. } => id,
         SampleResolution::Loading => {
             return Err(VoiceError::SampleLoading(format!(
@@ -1472,7 +1482,7 @@ pub fn ignored_loop_points(value: &serde_json::Value) -> Option<(f64, f64)> {
     let sent = ["midiport", "oscport", "serialport"]
         .iter()
         .any(|key| value.get(*key).is_some_and(|port| !port.is_null()));
-    if sent || is_synth_only_sound(sound) || sound.starts_with("gm_") || sound.starts_with("wt_") {
+    if sent || is_synth_only_sound(sound) || sound.starts_with("gm_") || is_wavetable_name(sound) {
         return None;
     }
     let begin = number("loopBegin").unwrap_or(0.0);
@@ -1491,6 +1501,35 @@ pub(super) fn loop_fractions(begin: f64, end: f64) -> (f64, f64) {
     } else {
         (0.0, 1.0)
     }
+}
+
+/// The refusal of a `zzfx` that is no list.
+pub const ZZFX_NEEDS_A_LIST: &str = "zzfx must be a list of numbers";
+
+/// The list in `zzfx`. A value that counts as false is none, so the other
+/// controls make the sound.
+fn raw_zzfx(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<&[serde_json::Value]>, String> {
+    use serde_json::Value;
+    match object.get("zzfx") {
+        Some(Value::Array(list)) => Ok(Some(list)),
+        None | Some(Value::Null | Value::Bool(false)) => Ok(None),
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(_) => Err(ZZFX_NEEDS_A_LIST.to_owned()),
+    }
+}
+
+/// The value of a list control. Its free form, as in
+/// `partials(partials([1, 1]))`, hands over the list under the name of the
+/// control.
+fn list_control<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    let value = object.get(name)?;
+    Some(value.get(name).unwrap_or(value)).filter(|value| !value.is_null())
 }
 
 /// `partials`: an array of magnitudes, or a count of all-1 magnitudes
@@ -1512,14 +1551,11 @@ pub(super) fn partials_controls(
     ) {
         return Ok(None);
     }
-    let raw = object
-        .get("partials")
-        .filter(|v| !v.is_null())
-        .or_else(|| object.get("n").filter(|v| !v.is_null()));
+    let raw = list_control(object, "partials").or_else(|| object.get("n").filter(|v| !v.is_null()));
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let (requested, mags): (usize, Vec<f64>) = match raw {
+    let (requested, mut mags): (usize, Vec<f64>) = match raw {
         serde_json::Value::Array(items) => (
             items.len(),
             items
@@ -1542,6 +1578,14 @@ pub(super) fn partials_controls(
     if mags.is_empty() {
         return Ok(None);
     }
+    // The wave is normalized, so only the ratios count. Magnitudes with a
+    // sum near the end of the f32 range are scaled down.
+    let loudest = mags
+        .iter()
+        .fold(0.0_f64, |loudest, mag| loudest.max(mag.abs()));
+    if loudest > 1e30 {
+        mags.iter_mut().for_each(|mag| *mag /= loudest);
+    }
     if mags.len() < requested {
         report_notice(
             format!(
@@ -1557,7 +1601,7 @@ pub(super) fn partials_controls(
             }),
         );
     }
-    let phases: Vec<f64> = match object.get("phases") {
+    let phases: Vec<f64> = match list_control(object, "phases") {
         Some(serde_json::Value::Array(items)) => {
             items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()
         }

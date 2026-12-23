@@ -49,7 +49,9 @@ rustel replay tonight.rustel-session --out watch-me.strudel
 ```
 
 `--from` is seconds from the start, not cycles. Replay starts with the latest
-installed save at or before that time. Without one, it stays silent until a
+installed save at or before that time, on the first cycle of its score. An
+export from the middle of a set thus does not line up with an audio take of the
+same part. Without a save at or before that time, replay stays silent until a
 save installs. Studio's first save can occur well after the session starts.
 The final state plays until you stop replay.
 
@@ -114,12 +116,20 @@ repeated scores can use `{"ref": n}` to refer to an earlier save.
 
 The header describes the format version, recording time, and retained events.
 An optional `baseline_cps` records a non-default initial tempo.
+An optional `language` names the language of the saves when it is not Strudel:
+`mondo`, `tidal`, `mini` or `scd`. A save in another language than the header
+names its own. Such a tape replays as Strudel: a Mondo save becomes
+`` mondo`...` ``.
 A save's `via` can identify a slider update or stop. Control records, including
 fader moves and audio-take markers, are recorded. Live replay does not apply
 them; `--export` plays the recorded master fader ahead of the limiter, as live.
+The orbit faders of the mixer are not on the tape: an export plays each orbit
+at 0 dB. The web app reads and writes the same files. Its orbit faders and lane
+mutes are control records that only it plays.
 A `--export` of a tape in a set's `sessions` folder goes through that set's
 master limiter, so it does not clip where the take did not.
 
 Each line is limited to 32 MiB, excluding LF or CRLF. Blank event lines and
 an incomplete final JSON record are ignored within that limit, so a truncated
-file can replay its complete records.
+file can replay its complete records. A save with no score, or with a `ref`
+that names no earlier save, is an error with its line.

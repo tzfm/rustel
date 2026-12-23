@@ -315,18 +315,6 @@ Each origin reads `on` or `off`: Space flips a row in place, so you can take
 a trust back without the origin leaving the page. Studio keeps the trusted
 origins in `studio.json`. Press `d` on an origin to remove the origin.
 
-### Native orchestras
-
-The Permissions page also holds the `native orchestras` switch, which starts
-on each run. Csound playback requires the library. Space turns the switch
-off for the run, and a score that loads an orchestra while it is off stops
-with `Csound is not permitted`. Press Enter on the switch and the refused
-update runs again by itself. Studio does not save this switch. See
-[Csound](csound.md) for what an orchestra can do.
-
-Turning the switch off blocks later orchestra use. A playing orchestra
-continues until you stop playback or accept another score.
-
 The first update after you trust an origin fetches the script. The update
 waits for the fetch, 8 seconds at most. Studio fetches each script one time
 per launch, so an import needs the network. For a set you play offline, paste
@@ -345,6 +333,18 @@ check a score with an import, or a score in a set where another scene has
 one, for unknown function names: the script defines names Studio does not read
 before the script runs. See
 [Script imports](../SECURITY.md#script-imports) for the security rules.
+
+### Native orchestras
+
+The Permissions page also holds the `native orchestras` switch, which starts
+on each run. Csound playback requires the library. Space turns the switch
+off for the run, and a score that loads an orchestra while it is off stops
+with `Csound is not permitted`. Press Enter on the switch and the refused
+update runs again by itself. Studio does not save this switch. See
+[Csound](csound.md) for what an orchestra can do.
+
+Turning the switch off blocks later orchestra use. A playing orchestra
+continues until you stop playback or accept another score.
 
 ### Samples and media
 
@@ -565,7 +565,9 @@ row, `-`/`+` and `[`/`]` set a per-port override and Delete returns to `global`.
 The effective offset applies live to both `.midi()` output and `clock out`.
 
 Incoming clock can control tempo, but does not start the score. While it is
-active, its tempo takes precedence over the score tempo.
+active, its tempo takes precedence over the score tempo. Studio does not follow
+its own clock out when a virtual port or a device sends it back. The Log says
+so.
 
 Scores can send MIDI, OSC, and serial output. Device errors appear in the Log.
 Stop sends the relevant note-off messages. See [hardware](hardware.md) for
@@ -591,7 +593,8 @@ Two players on the same computer can share a Link clock even when the
 computer has no default network route.
 
 The Link session and the MIDI clock in are two outside clocks. Only one of
-them leads. Join the Link session, and the clock in is released.
+them leads. Join the Link session, and the clock in is released. Select a
+clock in, and Studio leaves the session.
 
 ## Reference
 
@@ -777,11 +780,11 @@ that is the value of a plugin key moves the parameter value at once: see
 next note.
 
 Ctrl+J opens the quick action at the caret or selection. On a number, it can
-create a slider. On a slider, it can change or remove the control. It creates
-no slider in a KabelSalat graph `K(...)`, because a slider cannot become a
-control there. When two or more lanes are selected (including from Vim Visual
-mode), it folds them into a single `stack(...)` lane while keeping comments and
-muted lanes silent. When the caret or selection sits on a `stack(...)` or
+create a slider. On a slider, it can change or remove the control. In a
+KabelSalat graph `K(...)` it creates one only inside `S(...)`, because the graph
+around it takes no slider. When two or more lanes are selected (including from
+Vim Visual mode), it folds them into a single `stack(...)` lane while keeping
+comments and muted lanes silent. When the caret or selection sits on a `stack(...)` or
 `.stack(...)` lane, it splits the voices back into separate lanes and carries
 any trailing method chain onto each voice. Selecting a subset of voices inside
 a three-or-more voice `stack(...)` also offers pulling just the selected voices
@@ -826,21 +829,20 @@ distortion of an `FX` waveshaper such as `soft(4.5)`, and each entry of
 a plugin's options, such as the `0.111` of `vsti("Diva", { output: 0.111 })`.
 The first move installs the playing score again, unchanged, with that
 number live. Edits you have not evaluated stay out of the sound. After that
-each move sets the number, as a slider does. Any other number in an options
-object, a number in the other places of a plugin call, or a number of a
-function defined in the score sounds at once while the set plays and auto
-evaluate is on, with the next update. A stopped set, or auto evaluate off,
-keeps the typing pause. While the set plays, a plugin key that a rail
-turns on sounds at once, as an update of its own, when no other edit waits
-for an update.
+each move sets the number, as a slider does, and so does the undo of a move.
+Any other number in an options object, a number in the other places of a
+plugin call, a number of a KabelSalat graph, or a number of a function
+defined in the score sounds at once while the set plays and auto evaluate is
+on, with the next update. A stopped set, or auto evaluate off, keeps the
+typing pause. While the set plays, a plugin key that a rail turns on sounds
+at once, as an update of its own, when no other edit waits for an update.
 
 While the set plays and auto evaluate is off, a rail that the next update
-must carry is muted, on a dashed rail, with "not live" beside its value.
-Its hint says "plays after an update", or "⌫ off · plays on update" for an
-entry with an off stop. That is a number the playing score
-does not hold yet, such as the `8` of a `seg(8)` you typed and did not
-evaluate, or a number no live cell can stand in for. The move still writes
-the score.
+must carry is muted, on a dashed rail. Its hint says "plays after an
+update", or "⌫ off · plays on update" for an entry with an off stop. That is
+a number the playing score does not hold yet, such as the `8` of a `seg(8)`
+you typed and did not evaluate, or a number no live cell can stand in for.
+The move still writes the score.
 
 A number with no `slider(...)` gets bounds the studio works out:
 
@@ -933,7 +935,7 @@ and the FX stage index `fxi` have no rail.
 View ▸ Score outline opens a column beside the score. It shows the score as a
 tree: each statement, each call of a chain and each argument with parts of
 its own. A part in the theme's native colour runs without the script engine.
-A part in the script colour needs it, such as an operator, a loop, or a call
+A part in the script colour needs it, such as a loop, a comparison, or a call
 that only JavaScript has. The column reads the score again when the text
 changes, and only while it is open. While the text does not parse, it keeps
 the last tree. Its title says what ran the score, native or script, once the
@@ -991,9 +993,10 @@ backgrounds. Visuals stop advancing when playback stops.
 
 ## Themes
 
-Press Ctrl+T to choose a theme. Type to search, use arrows to select, and press
-Enter to keep the selection. Ctrl+N creates a user theme. Ctrl+E edits one; an
-edit to a built-in theme creates a user copy. Ctrl+D asks to delete a user theme.
+Press Ctrl+T to choose a theme. Type to search, and use arrows to select. The
+theme you select shows at once, and it stays when you close the list with
+Enter, Esc or Ctrl+T. Ctrl+N creates a user theme. Ctrl+E edits one. An edit
+to a built-in theme creates a user copy. Ctrl+D asks to delete a user theme.
 
 The theme documents, except rustel-dark, and the Rust that draws them, live in
 [rustel-studio-themes](https://github.com/tzfm/rustel-studio-themes).
@@ -1455,7 +1458,7 @@ In the session:
   `strudel` subset refuses Rustel-only calls and dims Rustel-only entries in
   the reference and suggestions, so the score stays playable in the browser.
 - Tempo in a shared session comes from the session's own score text. If the
-  score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays. If the score
+  score calls `setcps` or `setcpm`, that tempo plays. If the score
   sets no tempo, Studio plays it at 0.5 cps (120 bpm) instead of carrying
   over a faster or slower tempo from a local scene. Either way the tempo
   stays on your computer: it pushes no tempo change to Ableton Link. Local
@@ -1547,7 +1550,8 @@ you enable remote control, unless you set a token of your own. Use the
 remote-control panel to reveal or copy it. A client must authenticate before
 it can send keys or request the screen. An authenticated client has full
 control of the Studio interface. Keys from a client use normal editing,
-even when Vim editor keys are on.
+even when Vim editor keys are on. Vim list keys do not read them: a client
+moves in a list with the arrow keys.
 
 Studio also writes each generated token to a file named
 `rustel-studio-remote-<random>.token` in the system temporary directory. The
@@ -1588,7 +1592,8 @@ it again to finish. A take is a 24-bit stereo WAV of the final master mix at
 the device sample rate. Studio saves it in the recordings folder. The default folder is
 `<rustel-config>/recordings/`. Use the **recordings folder** row in Settings
 to change it. With the default folder, a finished take also appears in the
-`recordings` bank.
+`recordings` bank. The status line names the sound that plays it, such as
+`s("recordings:2")`. The file name is not a sound name.
 
 Recording includes the silence between Stop and the next update. A sample-rate
 change or a disk error ends the take and adds a Log message. Normal quit closes

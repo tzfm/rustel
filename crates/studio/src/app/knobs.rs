@@ -30,7 +30,7 @@ use crate::knobs_panel::{
 };
 use crate::number_form::{Field, SliderForm, format_value, short_number};
 use crate::prefs::KnobRange;
-use crate::reference::score_key;
+use crate::reference::{Entry, Param, ReferenceScope, score_key};
 use rustel_core::controls::canonical_control_name;
 use rustel_transpiler::is_frequency_control;
 
@@ -56,6 +56,8 @@ pub(super) struct KnobsParse {
 /// the members of its options object for the writes that remove one.
 pub(super) struct CallParse {
     name: String,
+    /// The namespace the name is in: `lpf` in a `K(…)` graph is a node.
+    scope: ReferenceScope,
     open: usize,
     /// The call's `)`, when the score has it.
     close: Option<usize>,
@@ -91,6 +93,30 @@ impl CallParse {
             _ => None,
         }
     }
+
+    /// The call's entry in the reference.
+    fn entry<'a>(&self, reference: &'a Reference) -> Option<&'a Entry> {
+        reference
+            .lookup_in(&self.name, self.scope)
+            .and_then(|index| reference.entry(index))
+    }
+
+    /// The documented parameter that the call's argument at `at` fills. A
+    /// function of a graph documents the node a method is called on as its
+    /// first parameter: the `0.5` of `saw(sFreq).lpf(0.5)` is the cutoff.
+    fn parameter<'a>(&self, reference: &'a Reference, at: usize) -> Option<&'a Param> {
+        let entry = self.entry(reference)?;
+        let on_a_node = self.scope == ReferenceScope::KabelsalatMember
+            && !entry.tags.iter().any(|tag| tag == "method");
+        entry.parameter_at(at + usize::from(on_a_node))
+    }
+}
+
+/// Whether a call in `scope` is pattern code: the names of a graph and of
+/// Hydra are functions of their own, whatever pattern function or audio
+/// control has the same name.
+fn is_pattern_scope(scope: ReferenceScope) -> bool {
+    matches!(scope, ReferenceScope::Pattern | ReferenceScope::Tidal)
 }
 
 /// The rows the painter draws, assembled from the parse, the panel's held
@@ -307,9 +333,15 @@ fn entry_cuts(
 /// The call at the caret and its numeric parameters: one knob per
 /// positional number and per numeric entry of the options object, with
 /// the bounds the score itself declares - the fader's, or a guess.
-pub(super) fn parse_call(source: &str, caret: usize) -> Option<CallParse> {
+/// `scope_at` gives the namespace of the name at an offset.
+pub(super) fn parse_call(
+    source: &str,
+    caret: usize,
+    scope_at: impl FnOnce(usize) -> ReferenceScope,
+) -> Option<CallParse> {
     let code = code_only(source);
     let (name_range, open) = call_at(&code, caret)?;
+    let scope = scope_at(name_range.start);
     let name = code[name_range].to_owned();
     let args = members(&code, open, true)?;
     let close = members(&code, open, false).and_then(|closed| closed.last().map(|last| last.end));
@@ -318,7 +350,8 @@ pub(super) fn parse_call(source: &str, caret: usize) -> Option<CallParse> {
         .flatten()
         .filter(|name| !name.trim().is_empty())
         .map(|name| name.into_owned());
-    let control = plugin.is_none() && canonical_control_name(&name).is_some();
+    let control =
+        plugin.is_none() && is_pattern_scope(scope) && canonical_control_name(&name).is_some();
     let faders = literal_sliders(source);
     // An audio control reads an object as its value and refuses the
     // voice: `lpf({ cutoff: 800 })` is no filter. Its entries hold no
@@ -396,6 +429,7 @@ pub(super) fn parse_call(source: &str, caret: usize) -> Option<CallParse> {
     }
     Some(CallParse {
         name,
+        scope,
         open,
         close,
         object_open: object_open_at,
@@ -464,12 +498,14 @@ fn entry_state(
 
 /// The preferences' name for a knob's remembered bounds: the call and
 /// the parameter it stands at. A plugin call names the plugin, so two
-/// plugins' same-named parameters keep their own bounds.
-fn range_key(callee: &str, plugin: Option<&str>, place: &KnobPlace) -> String {
-    let owner = plugin.unwrap_or(callee);
+/// plugins' same-named parameters keep their own bounds. A call in a graph
+/// says so, because `lpf` there takes other numbers.
+fn range_key(call: &CallParse, place: &KnobPlace) -> String {
+    let graph = if call.scope.is_kabelsalat() { "K:" } else { "" };
+    let owner = call.plugin.as_ref().unwrap_or(&call.name);
     match place {
-        KnobPlace::Entry(key) => format!("{owner}:{key}"),
-        KnobPlace::Argument(at) => format!("{owner}:#{at}"),
+        KnobPlace::Entry(key) => format!("{graph}{owner}:{key}"),
+        KnobPlace::Argument(at) => format!("{graph}{owner}:#{at}"),
     }
 }
 
@@ -493,22 +529,22 @@ fn remembered_range(range: &KnobRange) -> Option<(f64, f64, f64)> {
 /// `set({ cutoff: 800 })`. `seg(16)` travels whole segments this way, and
 /// `lpf(800)` the ear's 20 to 20000 Hz. A plugin's parameters are its own.
 fn documented_number(
-    reference: &crate::reference::Reference,
+    reference: &Reference,
     call: &CallParse,
     place: &KnobPlace,
 ) -> Option<(f64, f64, f64)> {
-    if call.plugin.is_some() {
+    if call.plugin.is_some() || !is_pattern_scope(call.scope) {
         return None;
     }
-    let (name, at) = match place {
-        KnobPlace::Argument(at) => (call.name.as_str(), *at),
-        KnobPlace::Entry(key) if canonical_control_name(key).is_some() => (key.as_str(), 0),
+    let (entry, at) = match place {
+        KnobPlace::Argument(at) => (call.entry(reference)?, *at),
+        KnobPlace::Entry(key) if canonical_control_name(key).is_some() => {
+            let control = reference.lookup_in(key, call.scope)?;
+            (reference.entry(control)?, 0)
+        }
         KnobPlace::Entry(_) => return None,
     };
-    let entry = reference
-        .lookup_in(name, crate::reference::ReferenceScope::Pattern)
-        .and_then(|index| reference.entry(index))?;
-    let parameter = &entry.params.get(at)?.name;
+    let parameter = &entry.parameter_at(at)?.name;
     let number = rustel_core::reference::reference_number(&entry.name, parameter);
     #[cfg(feature = "extensions")]
     let number = number.or_else(|| rustel_ext::reference_number(&entry.name, parameter));
@@ -583,7 +619,7 @@ impl DocOption {
 /// reference names them `config.rate`, the ones that carry its name. A
 /// key that takes text, such as a colour, is no rail, and neither is a key
 /// the terminal ignores: a move would change nothing on the screen.
-fn documented_options(entry: &crate::reference::Entry) -> Vec<DocOption> {
+fn documented_options(entry: &Entry) -> Vec<DocOption> {
     let Some(object) = entry.params.iter().position(|param| {
         param.r#type.eq_ignore_ascii_case("object")
             && matches!(param.name.as_str(), "options" | "config")
@@ -929,15 +965,13 @@ impl App {
         if self.knobs_parse.as_ref().is_none_or(|parse| {
             parse.scene != scene || parse.revision != revision || parse.caret != caret
         }) {
-            let call = parse_call(&self.editor().source(), caret);
+            let call = parse_call(&self.editor().source(), caret, |name| {
+                self.reference_name_scope_at(ByteOffset(name))
+            });
             let options = call
                 .as_ref()
                 .filter(|call| call.plugin.is_none() && !call.control)
-                .and_then(|call| {
-                    self.reference
-                        .lookup_in(&call.name, crate::reference::ReferenceScope::Pattern)
-                })
-                .and_then(|index| self.reference.entry(index))
+                .and_then(|call| call.entry(&self.reference))
                 .map(documented_options)
                 .unwrap_or_default();
             self.knobs_parse = Some(KnobsParse {
@@ -1077,12 +1111,9 @@ impl App {
             // A positional number goes by the name the reference gives the
             // argument: `lpf`'s first is its frequency.
             if let KnobPlace::Argument(at) = knob.place
-                && let Some(name) = self
-                    .reference
-                    .lookup_in(&call.name, crate::reference::ReferenceScope::Pattern)
-                    .and_then(|index| self.reference.entry(index))
-                    .and_then(|entry| entry.params.get(at))
-                    .map(|param| param.name.trim())
+                && let Some(name) = call
+                    .parameter(&self.reference, at)
+                    .map(|param| param.name.trim_start_matches("...").trim())
                     .filter(|name| !name.is_empty())
             {
                 knob.label = name.to_owned();
@@ -1100,7 +1131,7 @@ impl App {
                 .prefs
                 .knob_ranges
                 .as_ref()
-                .and_then(|ranges| ranges.get(&range_key(&call.name, plugin, &knob.place)));
+                .and_then(|ranges| ranges.get(&range_key(call, &knob.place)));
             #[cfg(feature = "vst")]
             let param = params.and_then(|params| match &knob.place {
                 KnobPlace::Entry(key) => param_for(params, key).map(ParamDefaults::of),
@@ -1227,13 +1258,12 @@ impl App {
                     continue;
                 }
                 let place = KnobPlace::Entry(option.key.clone());
-                let (min, max, step) = callee
-                    .as_deref()
-                    .and_then(|callee| {
+                let (min, max, step) = parse
+                    .and_then(|call| {
                         self.prefs
                             .knob_ranges
                             .as_ref()?
-                            .get(&range_key(callee, None, &place))
+                            .get(&range_key(call, &place))
                     })
                     .and_then(remembered_range)
                     .unwrap_or(option.range);
@@ -1990,13 +2020,13 @@ impl App {
             self.dirty_frame = true;
             return false;
         };
-        // The call's name and plugin, kept before the write: the write
-        // clears the parse the store below would read.
-        let call_named = self
+        // The name the bounds are kept under, read before the write: the
+        // write clears the parse.
+        let remembered_as = self
             .knobs_parse
             .as_ref()
             .and_then(|parse| parse.call.as_ref())
-            .map(|call| (call.name.clone(), call.plugin.clone()));
+            .map(|call| range_key(call, &knob.place));
         let bounds_moved = (knob.min - min).abs() > f64::EPSILON
             || (knob.max - max).abs() > f64::EPSILON
             || (knob.step - step).abs() > f64::EPSILON;
@@ -2024,14 +2054,14 @@ impl App {
             return false;
         }
         if bounds_moved && !declared {
-            let Some((name, plugin)) = call_named else {
+            let Some(key) = remembered_as else {
                 return true;
             };
             self.prefs
                 .knob_ranges
                 .get_or_insert_with(Default::default)
                 .insert(
-                    range_key(&name, plugin.as_deref(), &knob.place),
+                    key,
                     KnobRange {
                         min: format_value(min),
                         max: format_value(max),
@@ -2317,7 +2347,8 @@ impl App {
     /// What a live move of the rail needs before the score's text is read:
     /// a plain number, no fader, of a call that takes a live cell there.
     /// A plugin reads each entry of its options object as a pattern, so
-    /// a cell there drives the parameter.
+    /// a cell there drives the parameter. A graph and Hydra read no pattern
+    /// as a number.
     fn knob_may_move_live(&self, knob: &Knob) -> bool {
         knob.state
             .as_ref()
@@ -2329,6 +2360,7 @@ impl App {
                 .is_some_and(|call| match knob.place {
                     KnobPlace::Argument(at) => {
                         call.plugin.is_none()
+                            && is_pattern_scope(call.scope)
                             && super::live_numbers::takes_a_live_number(
                                 &call.name,
                                 call.control,
@@ -2967,10 +2999,14 @@ mod tests {
 
     use super::*;
 
+    fn pattern_code(_: usize) -> ReferenceScope {
+        ReferenceScope::Pattern
+    }
+
     #[test]
     fn a_call_at_the_caret_yields_its_numbers() {
         let source = "fx(440, { cutoff: 800, note: \"c4\", q: 0.5 })";
-        let parse = parse_call(source, 8).expect("the caret is in the call");
+        let parse = parse_call(source, 8, pattern_code).expect("the caret is in the call");
         assert_eq!(parse.name, "fx");
         let places: Vec<String> = parse.knobs.iter().map(|knob| knob.label.clone()).collect();
         assert_eq!(places, ["#0", "cutoff", "q"], "numbers only");
@@ -2997,12 +3033,15 @@ mod tests {
         // blanked by the checker, and a rail that would rewrite them
         // would rewrite the wrong thing.
         let source = "s(\"bd 440\")";
-        let parse = parse_call(source, 5).expect("the call is there");
+        let parse = parse_call(source, 5, pattern_code).expect("the call is there");
         assert!(parse.knobs.is_empty(), "the string holds no number");
         let source = "lpf(440) // 800";
-        let parse = parse_call(source, 2).expect("the call is there");
+        let parse = parse_call(source, 2, pattern_code).expect("the call is there");
         assert_eq!(parse.knobs.len(), 1, "the comment holds no second knob");
-        assert!(parse_call("bd hh cp", 2).is_none(), "no call at all");
+        assert!(
+            parse_call("bd hh cp", 2, pattern_code).is_none(),
+            "no call at all"
+        );
     }
 
     #[test]
@@ -3010,7 +3049,7 @@ mod tests {
         // The caret inside the fader's own numbers: the panel offers the
         // set's cutoff, not four knobs for the fader's own arguments.
         let source = "set({ cutoff: slider(200, 100, 2000) })";
-        let parse = parse_call(source, 25).expect("a call behind the fader");
+        let parse = parse_call(source, 25, pattern_code).expect("a call behind the fader");
         assert_eq!(parse.name, "set");
         assert_eq!(parse.knobs.len(), 1, "only the cutoff");
         assert_eq!(parse.knobs[0].label, "cutoff");
@@ -3019,7 +3058,7 @@ mod tests {
     #[test]
     fn half_an_expression_is_no_rail() {
         let source = "set({ cutoff: 1 + slider(0.5) })";
-        let parse = parse_call(source, 6).expect("the call");
+        let parse = parse_call(source, 6, pattern_code).expect("the call");
         assert!(
             parse.knobs.is_empty(),
             "rewriting part of an expression would change what the score means"
@@ -3136,7 +3175,7 @@ mod tests {
         let reference = crate::reference::Reference::load_all();
         let rail = |source: &str| {
             let caret = source.find('(').expect("a call") + 1;
-            let call = parse_call(source, caret).expect("a call");
+            let call = parse_call(source, caret, pattern_code).expect("a call");
             let knob = call.knobs.first().expect("a rail");
             let value = knob.state.as_ref().expect("a number").value;
             let number = documented_number(&reference, &call, &knob.place);
@@ -3181,6 +3220,42 @@ mod tests {
         assert_eq!(rail("bpq(1)"), (0.0, 50.0, 0.1));
     }
 
+    /// A call in a `K(…)` graph is a node. Its numbers go by the graph's
+    /// names, after the node a method is called on, with none of the bounds
+    /// and none of the live moves of the control of the same name. `S(…)` is
+    /// pattern code again.
+    #[test]
+    fn a_call_in_a_graph_goes_by_the_graph_s_reference() {
+        use super::super::tests::support::app_over;
+        use crate::editor::{ByteOffset, Selection};
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut app = app_over(directory.path());
+        let score = "$: note(\"c3\").K(saw(sFreq).lpf(0.66).mul(S(sine.fast(1.5)))\n\
+                     .mul(adsr(sGate, 0.01, 0.16, 0.58, 0.2)).out())\n";
+        app.scenes.current_mut().editor = Editor::new(score).expect("score");
+        app.open_knobs_panel(true);
+        let mut rails = |number: &str| {
+            let caret = score.find(number).expect("the number");
+            app.editor_mut()
+                .set_selection(Selection::caret(ByteOffset(caret)))
+                .expect("caret");
+            app.refresh_knobs(Rect::default());
+            let rows = app.knobs_rows.as_ref().expect("rows");
+            rows.knobs
+                .iter()
+                .map(|knob| {
+                    let live = app.knob_may_move_live(knob);
+                    (knob.label.clone(), knob.max, live)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rails("0.66"), [("cutoff".to_owned(), 1.0, false)]);
+        let envelope = rails("0.16");
+        let names: Vec<&str> = envelope.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(names, ["att", "dec", "sus", "rel"]);
+        assert_eq!(rails("1.5"), [("factor".to_owned(), 8.0, true)]);
+    }
+
     /// Every number the reference gives names a parameter it documents,
     /// the core's own and the extensions' alike: a row with a misspelt
     /// name would never reach a rail.
@@ -3212,13 +3287,13 @@ mod tests {
     /// refuses the voice: its entries are no rails. `set` takes them.
     #[test]
     fn an_audio_control_takes_a_number_not_an_object() {
-        let parse = parse_call("lpf({ cutoff: 800 })", 6).expect("the call");
+        let parse = parse_call("lpf({ cutoff: 800 })", 6, pattern_code).expect("the call");
         assert!(parse.knobs.is_empty(), "lpf({{ cutoff }}) is no filter");
-        let parse = parse_call("set({ cutoff: 800 })", 6).expect("the call");
+        let parse = parse_call("set({ cutoff: 800 })", 6, pattern_code).expect("the call");
         assert_eq!(parse.knobs.len(), 1);
         // A fader as an argument is the score's own rail for it.
         let source = "lpf(slider(800, 20, 20000))";
-        let parse = parse_call(source, 4).expect("the call");
+        let parse = parse_call(source, 4, pattern_code).expect("the call");
         let state = parse.knobs[0].state.as_ref().expect("the fader");
         assert!(state.fader.is_some());
         assert_eq!(&source[state.literal.clone()], "800");
@@ -4174,6 +4249,10 @@ mod tests {
         assert_eq!(find(&roll, "fold").default, Some(1.0), "the terminal folds");
         assert_eq!(find(&roll, "maxMidi").range, (0.0, 127.0, 1.0));
         assert!(find(&roll, "flipTime").names("fliptime"));
+        assert_eq!(keys(&options("_punchcard")), keys(&roll));
+        let fall = options("_wordfall");
+        assert_eq!(keys(&fall), keys(&roll));
+        assert_eq!(find(&fall, "vertical").default, Some(1.0));
         let lfo = options("lfo");
         assert_eq!(
             keys(&lfo),
@@ -4413,11 +4492,11 @@ mod tests {
     fn the_parse_names_the_preset_the_call_holds() {
         let source = "$: s(\"bd\").vst(\"FX\", { preset: \"Dark Bass\", gain: 1 })";
         let caret = source.find("gain").expect("the entry");
-        let parse = parse_call(source, caret).expect("the caret is in the call");
+        let parse = parse_call(source, caret, pattern_code).expect("the caret is in the call");
         assert_eq!(parse.preset.as_deref(), Some("Dark Bass"));
         let source = "$: s(\"bd\").vst(\"FX\", { gain: 1 })";
         let caret = source.find("gain").expect("the entry");
-        let parse = parse_call(source, caret).expect("the caret is in the call");
+        let parse = parse_call(source, caret, pattern_code).expect("the caret is in the call");
         assert_eq!(parse.preset, None);
     }
 

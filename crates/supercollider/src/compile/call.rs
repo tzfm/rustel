@@ -1,15 +1,17 @@
 use super::*;
+use crate::ugen_compile::find_arg;
 
 impl ProgramCompiler {
     pub(super) fn eval_top_call(
         &mut self,
         callee: &Expr,
         args: &[Arg],
-        span: Span,
+        call: &Expr,
     ) -> Result<TopVal, Diagnostic> {
         let Some(name) = ident_name(callee) else {
             return Ok(TopVal::Nil);
         };
+        let span = call.span;
         match name {
             "SynthDef" => {
                 if let Some(def) = self.compile_synthdef_args(args, span)? {
@@ -18,171 +20,87 @@ impl ProgramCompiler {
                 }
                 Ok(TopVal::Nil)
             }
-            "Synth" => self.eval_synth_ctor(args, AddAction::AddToHead, false, span),
+            "Synth" => self.eval_synth_ctor("new", args, span),
             "Scale" => self.eval_scale_new(args),
             "Tuning" => self.eval_tuning_new(args),
-            "Group" => {
-                let target_id = args.first().and_then(|a| self.extract_node_id(&a.value));
-                let action = args
-                    .get(1)
-                    .and_then(|a| match &a.value.kind {
-                        ExprKind::Symbol(s) => Some(AddAction::from_symbol(s)),
-                        _ => None,
-                    })
-                    .unwrap_or(AddAction::AddToHead);
-                let grp = self.server.create_group(target_id, action);
-                Ok(TopVal::Group(grp))
-            }
+            "Group" => Ok(self.eval_group_ctor("new", args)),
             "Ndef" => {
-                if let Some(ndef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    if let Some(block_arg) = args.get(1)
-                        && let ExprKind::Block { params, body } = &block_arg.value.kind
-                    {
-                        let imported = self.export_imported_vars();
-                        let graph = compile_ugen_block(
-                            params,
-                            body,
-                            block_arg.value.span,
-                            &imported,
-                            &mut self.server,
-                            &mut self.rng,
-                        )?;
-                        self.jit.ensure_ndef(&ndef_name, span)?.graph = Some(graph);
-                    }
-                    return Ok(TopVal::Sym(ndef_name));
+                let Some(name) = find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                else {
+                    return Ok(TopVal::Nil);
+                };
+                if let Some(object) = find_arg(args, 1, "object")
+                    && let Some(graph) = self.compile_function(object)?
+                {
+                    self.set_ndef_graph(&name, graph, span)?;
                 }
-                Ok(TopVal::Nil)
-            }
-            "Pdef" => {
-                if let Some(pdef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    if let Some(pat_arg) = args.get(1) {
-                        if matches!(
-                            &pat_arg.value.kind,
-                            ExprKind::Call { callee, .. }
-                                if matches!(
-                                    ident_name(callee),
-                                    Some("Ppar" | "Ptpar" | "Pspawner" | "Pseq" | "Pn")
-                                )
-                        ) {
-                            let (lane, weight) =
-                                self.compile_playable_pattern_weighted(&pat_arg.value, 0)?;
-                            self.jit.pdefs.remove(&pdef_name);
-                            self.insert_pdef_composite(pdef_name, lane, weight, span)?;
-                            return Ok(TopVal::Nil);
-                        }
-                        let mut spec = self.compile_event_pattern(&pat_arg.value, 0)?;
-                        if let Some(&q) = self.jit.pdef_quants.get(&pdef_name) {
-                            spec.quant = Some(q);
-                        }
-                        self.pdef_composites.remove(&pdef_name);
-                        self.pdef_composite_weights.remove(&pdef_name);
-                        self.insert_pdef(pdef_name.clone(), spec.clone(), span)?;
-                        return Ok(TopVal::EventPattern(spec));
-                    }
-                    if let Some(existing) = self.jit.pdefs.get(&pdef_name).cloned() {
-                        return Ok(TopVal::EventPattern(existing));
-                    }
-                }
-                Ok(TopVal::Nil)
+                Ok(TopVal::Proxy(name))
             }
             "Pdefn" => {
-                if let Some(name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value))
-                    && let Some(val_arg) = args.get(1)
+                if let Some(name) = find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                    && let Some(item) = find_arg(args, 1, "item")
                 {
-                    let stream = self.compile_value_stream(&val_arg.value, 0)?;
+                    let stream = self.compile_value_stream(item, 0)?;
                     self.insert_pdefn(name.clone(), stream, span)?;
                     self.post(format!("-> Pdefn('{name}')"));
                 }
                 Ok(TopVal::Nil)
             }
-            "Pbindef" => {
-                if let Some(pdef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    let mut spec = self.jit.pdefs.get(&pdef_name).cloned().unwrap_or_default();
-                    let pairs = &args[1..];
-                    self.apply_kv_pairs_to_spec(&mut spec, pairs)?;
-                    if let Some(&q) = self.jit.pdef_quants.get(&pdef_name) {
-                        spec.quant = Some(q);
-                    }
-                    self.insert_pdef(pdef_name, spec.clone(), span)?;
-                    return Ok(TopVal::EventPattern(spec));
-                }
-                Ok(TopVal::Nil)
-            }
             "Tdef" => {
-                if let Some(tdef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    if let Some(block_arg) = args.get(1)
-                        && let ExprKind::Block { body, .. } = &block_arg.value.kind
-                    {
-                        let events = self.unroll_routine_block(body, span)?;
-                        self.insert_tdef(tdef_name.clone(), events.clone(), span)?;
-                        return Ok(TopVal::RoutineEvents(events));
+                let Some(name) = find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                else {
+                    return Ok(TopVal::Nil);
+                };
+                let task = match find_arg(args, 1, "item").map(|e| &e.kind) {
+                    Some(ExprKind::Block { body, .. }) => {
+                        Some(self.unroll_routine_block(body, span)?)
                     }
-                    if let Some(existing) = self.jit.tdefs.get(&tdef_name).cloned() {
-                        return Ok(TopVal::RoutineEvents(existing));
-                    }
-                }
-                Ok(TopVal::Nil)
+                    _ => None,
+                };
+                self.tdef(name, task, span)
             }
-            "Routine" | "Task" => {
-                if let Some(block_arg) = args.first()
-                    && let ExprKind::Block { body, .. } = &block_arg.value.kind
-                {
-                    let events = self.unroll_routine_block(body, span)?;
-                    return Ok(TopVal::RoutineEvents(events));
+            "Routine" | "Task" | "fork" => {
+                let body = match args.first().map(|a| &a.value.kind) {
+                    Some(ExprKind::Block { body, .. }) => &body[..],
+                    _ => &[],
+                };
+                if name == "fork" {
+                    self.fork(body, span)
+                } else {
+                    self.routine(name, body, span)
                 }
-                Ok(TopVal::RoutineEvents(Vec::new()))
             }
-            "play" => {
-                if let Some(target) = args.first() {
-                    self.emit_playable(&target.value, span, None)?;
-                }
-                Ok(TopVal::Nil)
-            }
-            "fork" => {
-                if let Some(block_arg) = args.first()
-                    && let ExprKind::Block { body, .. } = &block_arg.value.kind
-                {
-                    let events = self.unroll_routine_block(body, span)?;
-                    if !events.is_empty() {
-                        let loop_beats = events
-                            .iter()
-                            .map(|e| e.start_beat + e.dur_beats)
-                            .fold(4.0_f64, f64::max);
-                        let lane =
-                            self.materialized_events_to_pattern(events, loop_beats, 0.0, false);
-                        self.push_lane(lane, span)?;
-                        self.push_span(span);
-                    }
-                }
-                Ok(TopVal::Nil)
-            }
+            "play" => match args.first() {
+                Some(target) => self.play(&target.value, &[], span),
+                None => Ok(TopVal::Nil),
+            },
             "NetAddr" => {
-                let host = args
-                    .first()
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let host = find_arg(args, 0, "hostname")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "127.0.0.1".to_owned());
                 let port = self
-                    .eval_arg_num(args, 1)
+                    .named_arg_num(args, 1, "port")
                     .unwrap_or(57120.0)
                     .clamp(1.0, 65535.0) as u16;
                 Ok(TopVal::NetAddr(NetAddrHandle { host, port }))
             }
-            "MIDIOut" => {
-                let port = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 255.0) as u8;
-                Ok(TopVal::MidiOut(MidiOutHandle { port, channel: 0 }))
+            "MIDIOut" => Ok(self.midi_out(args)),
+            "Dictionary" | "IdentityDictionary" | "Event" => Ok(TopVal::Event(HashMap::new())),
+            "List" | "Array" | "Set" | "IdentitySet" | "Order" => Ok(TopVal::Array(Vec::new())),
+            "ProxySpace" => {
+                self.jit.proxy_space_active = true;
+                Ok(TopVal::Nil)
             }
+            "Rest" => Ok(TopVal::Rest(self.rest_beats(args))),
             "OSCdef" => {
-                let def_name = args
-                    .first()
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let def_name = find_arg(args, 0, "key")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "osc".to_owned());
-                let path = args
-                    .get(2)
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let path = find_arg(args, 2, "path")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "/rustel".to_owned());
-                let (target_synth, target_param) = args
-                    .get(1)
-                    .map(|a| infer_callback_target(&a.value))
+                let (target_synth, target_param) = find_arg(args, 1, "func")
+                    .map(infer_callback_target)
                     .unwrap_or((None, None));
                 if let Some(existing) = self.jit.osc_defs.iter_mut().find(|d| d.name == def_name) {
                     *existing = OscDefSpec {
@@ -205,13 +123,11 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             "OSCFunc" => {
-                let (target_synth, target_param) = args
-                    .first()
-                    .map(|a| infer_callback_target(&a.value))
+                let (target_synth, target_param) = find_arg(args, 0, "func")
+                    .map(infer_callback_target)
                     .unwrap_or((None, None));
-                let path = args
-                    .get(1)
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let path = find_arg(args, 1, "path")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "/rustel".to_owned());
                 if self.jit.osc_defs.len() < MAX_BRIDGE_DEFS {
                     self.jit.osc_defs.push(OscDefSpec {
@@ -375,53 +291,41 @@ impl ProgramCompiler {
                 let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 Ok(TopVal::Num(self.rng.exprange(lo, hi)))
             }
-            "Pbind" | "Pmono" | "PmonoArtic" | "Pchain" | "Pbindf" | "Pfindur" | "Pfin"
-            | "Psync" | "Ppar" | "Ptpar" | "Padd" | "Paddp" | "Pmul" | "Pmulp" | "Pset"
-            | "Psetp" | "Pstretch" | "Pstretchp" | "PfadeIn" | "PfadeOut" | "Psym" | "Pfx"
-            | "Pfxb" | "Pgroup" | "Pbus" | "Plambda" => {
-                let synthetic = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee.clone()),
-                        args: args.to_vec(),
-                    },
-                    span,
-                };
-                let spec = self.compile_event_pattern(&synthetic, 0)?;
-                Ok(TopVal::EventPattern(spec))
+            _ if is_event_class(name)
+                || is_list_class(name) && self.arg_plays_events(name, args, 0) =>
+            {
+                let pattern = self.compile_event_pattern(call, 0)?;
+                Ok(TopVal::EventPattern(pattern))
             }
-            "Pseq" | "Pn" => {
-                let synthetic = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee.clone()),
-                        args: args.to_vec(),
-                    },
-                    span,
-                };
-                if let Ok(spec) = self.compile_event_pattern(&synthetic, 0) {
-                    Ok(TopVal::EventPattern(spec))
-                } else {
-                    let stream = self.compile_value_stream(&synthetic, 0)?;
-                    Ok(TopVal::ValueStream(Box::new(stream)))
-                }
-            }
-            "Prout" | "Pser" | "Prand" | "Pxrand" | "Pwrand" | "Pshuf" | "Pwhite" | "Pexprand"
-            | "Pbrown" | "Pgbrown" | "Pgauss" | "Pbeta" | "Pcauchy" | "Ppoisson" | "Pmeanrand"
-            | "Pseries" | "Pgeom" | "Pseg" | "Penv" | "Pstep" | "Pstutter" | "Pdup" | "Pclump"
-            | "Pclutch" | "Pslide" | "Pwalk" | "Pswitch" | "Pswitch1" | "Ppatlace" | "Pplace"
-            | "Pindex" | "Pfunc" | "Pfuncn" | "Pkey" | "Pcollect" | "Pselect" | "Preject"
-            | "Pdiff" | "Pwrap" | "Ptime" | "Plazy" | "Ptuple" | "Pconst" | "Prorate" | "Pdrop"
-            | "Pfinval" | "Pif" | "Pgate" => {
-                let synthetic = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee.clone()),
-                        args: args.to_vec(),
-                    },
-                    span,
-                };
-                let stream = self.compile_value_stream(&synthetic, 0)?;
+            "Prout" | "Pseq" | "Pn" | "Pfin" | "Pser" | "Prand" | "Pxrand" | "Pwrand" | "Pshuf"
+            | "Pwhite" | "Pexprand" | "Pbrown" | "Pgbrown" | "Pgauss" | "Pbeta" | "Pcauchy"
+            | "Ppoisson" | "Pmeanrand" | "Pseries" | "Pgeom" | "Pseg" | "Penv" | "Pstep"
+            | "Pstutter" | "Pdup" | "Pclump" | "Pclutch" | "Pslide" | "Pwalk" | "Pswitch"
+            | "Pswitch1" | "Ppatlace" | "Pplace" | "Pindex" | "Pfunc" | "Pfuncn" | "Pkey"
+            | "Pcollect" | "Pselect" | "Preject" | "Pdiff" | "Pwrap" | "Ptime" | "Plazy"
+            | "Ptuple" | "Pconst" | "Prorate" | "Pdrop" | "Pfinval" | "Pif" | "Pgate" => {
+                let stream = self.compile_value_stream(call, 0)?;
                 Ok(TopVal::ValueStream(Box::new(stream)))
             }
+            // What plays the object names the class that it does not know.
+            _ if is_class_name(name) => Ok(TopVal::Expr(call.clone())),
             _ => Ok(TopVal::Nil),
         }
+    }
+
+    /// `MIDIOut(port)`
+    pub(super) fn midi_out(&mut self, args: &[Arg]) -> TopVal {
+        let port = self.named_arg_num(args, 0, "port").unwrap_or(0.0);
+        TopVal::MidiOut(MidiOutHandle {
+            port: port.clamp(0.0, 255.0) as u8,
+            channel: 0,
+        })
+    }
+
+    /// The beats of `Rest(dur)`.
+    pub(super) fn rest_beats(&mut self, args: &[Arg]) -> f64 {
+        self.named_arg_num(args, 0, "dur")
+            .filter(|beats| beats.is_finite())
+            .unwrap_or(1.0)
     }
 }

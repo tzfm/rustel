@@ -101,6 +101,22 @@ impl Entry {
         )
     }
 
+    /// The parameter that the positional argument at `argument` fills. A
+    /// dotted row documents a key of an object argument and takes no place of
+    /// its own. A rest parameter takes every later place.
+    pub fn parameter_at(&self, argument: usize) -> Option<&Param> {
+        self.params
+            .iter()
+            .filter(|param| !param.name.trim_start_matches("...").contains('.'))
+            .enumerate()
+            .find_map(|(index, param)| {
+                (index == argument
+                    || (index < argument
+                        && (param.name.starts_with("...") || param.r#type.starts_with("..."))))
+                .then_some(param)
+            })
+    }
+
     /// The signature line: `lpf(frequency)` plus its other names.
     pub fn signature(&self) -> String {
         // Snippets, vocabulary words (sounds, scales, chords, values) and
@@ -372,7 +388,14 @@ impl Reference {
             self.ingest_native(Entry::from(documented), known, false);
         }
         for documented in rustel_core::tonaljs_scales::SCALE_REFERENCE {
-            self.ingest_native(Entry::from(documented), known, false);
+            let mut entry = Entry::from(documented);
+            // A score writes a space of the name as ":". No pattern text can
+            // hold the apostrophe of the modes of Messiaen.
+            if !entry.name.contains('\'') {
+                let name = entry.name.replace(' ', ":");
+                entry.examples = vec![format!("n(\"0 .. 7\").scale(\"C:{name}\")")];
+            }
+            self.ingest_native(entry, known, false);
         }
     }
 
@@ -701,6 +724,9 @@ impl Reference {
     pub fn resolve(&self, name: &str) -> Option<usize> {
         self.by_name
             .get(name)
+            .or_else(|| self.by_kabel_name.get(name))
+            // `H` is the Hydra call. `lookup` would give the chord `h`.
+            .or_else(|| self.by_hydra_name.get(name))
             .copied()
             .or_else(|| self.lookup(name))
     }

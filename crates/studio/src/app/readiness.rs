@@ -25,6 +25,8 @@ pub(super) struct LintKnowledge {
     policies_taken: u64,
     midi_inputs: Option<Vec<String>>,
     midi_outputs: Option<Vec<String>>,
+    /// The SynthDefs of the engine, each a sound a score can name.
+    synths: Arc<[String]>,
 }
 
 /// How long typing has to pause before the text is checked. Short enough
@@ -102,9 +104,9 @@ impl Readiness {
         }
     }
 
-    /// Look every sound of `source` up, which starts fetching the ones the
-    /// library has not got. Bank-prefixed and bare names are both tried;
-    /// this scan cannot associate a bank or a separate `n`/pitch control
+    /// Look every sound of a Strudel text up, which starts fetching the ones
+    /// the library has not got. Bank-prefixed and bare names are both tried.
+    /// This scan cannot associate a bank or a separate `n`/pitch control
     /// with each voice, so its counts remain estimates.
     pub(super) fn of(source: &str, library: &rustel_runtime::samples::SampleLibrary) -> Self {
         let banks = rustel_runtime::sounds::banks_in_score(source);
@@ -370,7 +372,7 @@ impl App {
         });
     }
 
-    fn ask_for_imports(
+    pub(super) fn ask_for_imports(
         &mut self,
         scene_id: SceneId,
         due: impl Fn(Option<&rustel_runtime::samples::SampleLibrary>, &str) -> bool,
@@ -408,7 +410,7 @@ impl App {
         let Some(library) = self.worker.library() else {
             return;
         };
-        let source = scene.editor.source();
+        let source = scene.language().as_strudel(&scene.editor.source());
         let readiness = Readiness::of(&source, &library);
         if self.ui_settings.precache_sources {
             self.cache_score_imports(&source, &library);
@@ -789,7 +791,17 @@ impl App {
             policies_taken,
             midi_inputs: self.lint_midi_ports(MidiDirection::In),
             midi_outputs: self.lint_midi_ports(MidiDirection::Out),
+            synths: self.held_synths(),
         }
+    }
+
+    /// The SynthDefs that the engine holds, by its last snapshot.
+    pub(super) fn held_synths(&self) -> Arc<[String]> {
+        #[cfg(feature = "supercollider")]
+        if let Some(snapshot) = &self.snapshot {
+            return Arc::clone(&snapshot.supercollider_presets);
+        }
+        Arc::default()
     }
 
     pub(super) fn refresh_input_lint(&mut self, previous: Option<usize>) {
@@ -835,8 +847,10 @@ impl App {
                 context.setup_has_dynamic_names = true;
                 context.setup_has_dynamic_globals = true;
                 context.setup_has_dynamic_methods = true;
+                context.setup_registrations = rustel_transpiler::SoundRegistrations::UNREAD;
             }
         }
+        context.synths = self.held_synths();
         context.input_channels = self.lint_input_channels();
         // What is plugged in right now, so a score naming a port that is
         // not there says so before it is evaluated in front of anyone.
@@ -1112,11 +1126,15 @@ mod tests {
         fn typing_a_sound_name_asks_the_library_before_any_lint() {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = app_over(directory.path());
-            let library = std::sync::Arc::new(rustel_runtime::samples::SampleLibrary::empty());
-            library
-                .register_trusted_custom(r#"{"tr909_bd":["http://127.0.0.1:9/a.wav"]}"#, None)
-                .expect("bank");
-            app.worker.set_library(std::sync::Arc::clone(&library));
+            // A library that nothing asked yet: its first ask still loads.
+            let ask_afresh = |app: &mut App| {
+                let library = rustel_runtime::samples::SampleLibrary::empty();
+                library
+                    .register_trusted_custom(r#"{"tr909_bd":["http://127.0.0.1:9/a.wav"]}"#, None)
+                    .expect("bank");
+                app.worker.set_library(std::sync::Arc::new(library));
+            };
+            ask_afresh(&mut app);
             let scene = app.scenes.current().id;
             assert!(!app.readiness.contains_key(&scene));
 
@@ -1138,6 +1156,20 @@ mod tests {
                 matches!(app.go_state(), GoState::Loading { total: 1, .. }),
                 "the header says so without waiting for the checker"
             );
+
+            for (language, text) in [
+                (Language::Mondo, "$ s bd # bank tr909"),
+                (Language::Tidal, "d1 $ s \"bd\" # bank \"tr909"),
+            ] {
+                ask_afresh(&mut app);
+                app.new_scene(false);
+                app.set_scene_language(language);
+                type_text(&mut app, text);
+                let (scene, due) = app.readiness_due.expect("a keystroke schedules the ask");
+                app.settle_readiness(due);
+                let readiness = app.readiness.get(&scene).expect("asked");
+                assert_eq!(readiness.loading, 1, "{text}: {readiness:?}");
+            }
         }
 
         /// An update the engine refused leaves its message in the footer while
@@ -1159,6 +1191,7 @@ mod tests {
                     scene,
                     editor_revision: refused,
                     source: Arc::from("$: s(\"bd\""),
+                    language: Language::Strudel,
                     launch: Launch::Now,
                     rewind: false,
                     record: false,

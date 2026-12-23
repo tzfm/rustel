@@ -1,13 +1,12 @@
 use rustel_core::combinators as c;
 use rustel_core::ops::PatOps;
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
+use rustel_core::register::{time, timed};
 use rustel_core::{Pattern, Value};
 use rustel_fraction::Fraction;
 
 use super::ORIGIN;
-use super::shared::{
-    apply_control, fraction, number, pattern_argument, register_func_result, source,
-};
+use super::shared::{apply_control, number, pattern_argument, register_func_result, source};
 use crate::{CallableSurface, PatternCallable, PatternCallableBehavior};
 
 pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
@@ -53,7 +52,11 @@ fn apply(args: &[Pattern], receiver: Option<&Pattern>) -> Pattern {
         .unwrap_or_else(rustel_core::signal::tri);
     let min = pattern_argument(args, 3, Value::F64(0.05));
     let max = pattern_argument(args, 4, Value::F64(0.12));
-    let pattern = segments.inner_bind(|segments| c::segment(&source("white"), fraction(segments)));
+    let pattern = segments.inner_bind(|segments| {
+        timed("noisehat", || {
+            Ok(c::segment(&source("white"), time(Some(segments))?))
+        })
+    });
     let modulation = modulation.fast(Fraction::int(4));
     let range = min.inner_bind(move |min| {
         let modulation = modulation.clone();

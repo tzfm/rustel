@@ -4952,9 +4952,7 @@ fn list_slice(kind: ListKind, patterns: &mut [Option<Pattern>]) -> Option<Patter
 /// Whether a score set a gain curve, which every later score's lanes go
 /// through in JavaScript.
 fn gain_curve_set(ctx: &Ctx<'_>) -> bool {
-    ctx.globals()
-        .get::<_, rquickjs::Value>(crate::install::native_surface::bindings::GAIN_CURVE)
-        .map_or(true, |curve| !curve.is_undefined())
+    crate::install::native_surface::gain_curve::current(ctx).map_or(true, |curve| curve.is_some())
 }
 
 #[cfg(test)]

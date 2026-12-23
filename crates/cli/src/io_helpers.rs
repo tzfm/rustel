@@ -478,6 +478,8 @@ pub(crate) struct SampleImportFailures {
     pub(crate) placed: Vec<rustel_runtime::lint::Diagnostic>,
     /// Failures without a source location.
     pub(crate) unplaced: Vec<String>,
+    /// Local files that a note asked for and the library could not read.
+    pub(crate) files: Vec<rustel_runtime::lint::Diagnostic>,
 }
 
 /// Wait up to five seconds for sample maps, then collect import failures.
@@ -511,6 +513,7 @@ pub(crate) fn sample_import_failures(source: &str, session: &mut Session) -> Sam
     let mut failures = SampleImportFailures {
         placed: Vec::new(),
         unplaced: Vec::new(),
+        files: Vec::new(),
     };
     for diagnostic in session.take_diagnostics() {
         if diagnostic.kind != "samples-failed" {
@@ -557,6 +560,17 @@ pub(crate) fn sample_import_failures(source: &str, session: &mut Session) -> Sam
         _ => None,
     };
     for failure in session.take_sample_failures() {
+        if failure.message.starts_with("file://") {
+            // As the refusals above, the first local import gets the file.
+            let import = imports.iter().find(|import| is_local(import));
+            failures.files.push(rustel_runtime::lint::Diagnostic {
+                level: rustel_runtime::lint::Level::Value,
+                message: failure.message,
+                from: import.map_or(0, |import| import.from),
+                to: import.map_or(0, |import| import.to),
+            });
+            continue;
+        }
         if !failure.maps.iter().any(|map| map.starts_with('{')) {
             continue;
         }

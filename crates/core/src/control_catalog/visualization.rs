@@ -70,3 +70,143 @@ pub(super) const COLOR: ControlRow = ControlRow {
         origin: "rustel",
     },
 };
+
+const DRAWING_VALUE: &str = "The event keeps the value, and rescale, moveXY and zoomIn change it. No visual of rustel draws it.";
+
+pub(super) const X: ControlRow = ControlRow {
+    names: &["x"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "x",
+        synonyms: &[],
+        summary: "Horizontal position of an event in a drawing",
+        description: DRAWING_VALUE,
+        params: &[
+            ReferenceParam {
+                name: "value",
+                r#type: "number | Pattern",
+                description: "position, where 0 is the left edge and 1 the right one",
+            },
+        ],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
+pub(super) const Y: ControlRow = ControlRow {
+    names: &["y"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "y",
+        synonyms: &[],
+        summary: "Vertical position of an event in a drawing",
+        description: DRAWING_VALUE,
+        params: &[
+            ReferenceParam {
+                name: "value",
+                r#type: "number | Pattern",
+                description: "position, where 0 is the top edge and 1 the bottom one",
+            },
+        ],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
+pub(super) const W: ControlRow = ControlRow {
+    names: &["w"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "w",
+        synonyms: &[],
+        summary: "Width of an event in a drawing",
+        description: DRAWING_VALUE,
+        params: &[
+            ReferenceParam {
+                name: "value",
+                r#type: "number | Pattern",
+                description: "width, where 1 is the whole drawing",
+            },
+        ],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
+pub(super) const H: ControlRow = ControlRow {
+    names: &["h"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "h",
+        synonyms: &[],
+        summary: "Height of an event in a drawing",
+        description: DRAWING_VALUE,
+        params: &[
+            ReferenceParam {
+                name: "value",
+                r#type: "number | Pattern",
+                description: "height, where 1 is the whole drawing",
+            },
+        ],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
+pub(super) const ANGLE: ControlRow = ControlRow {
+    names: &["angle"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "angle",
+        synonyms: &[],
+        summary: "Direction of an event in a round drawing",
+        description: DRAWING_VALUE,
+        params: &[
+            ReferenceParam {
+                name: "value",
+                r#type: "number | Pattern",
+                description: "direction, where 1 is a full turn",
+            },
+        ],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
+pub(super) const R: ControlRow = ControlRow {
+    names: &["r"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "r",
+        synonyms: &[],
+        summary: "Distance of an event from the center of a round drawing",
+        description: DRAWING_VALUE,
+        params: &[
+            ReferenceParam {
+                name: "value",
+                r#type: "number | Pattern",
+                description: "distance, where 1 is the edge",
+            },
+        ],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    },
+};

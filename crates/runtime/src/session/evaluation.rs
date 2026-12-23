@@ -43,6 +43,41 @@ impl rustel_voice::SampleLookup for NoLibrary {
     }
 }
 
+/// What `check` asks with no sample library: [`NoLibrary`], and the plugin
+/// host if it runs. An evaluation with no library asks no host.
+#[derive(Default)]
+struct CheckLookup(NoLibrary);
+
+impl rustel_voice::SampleLookup for CheckLookup {
+    crate::delegate_sample_lookup_methods!(0; resolve, time_stretch, bus_names);
+
+    #[cfg(feature = "vst")]
+    fn insert(
+        &self,
+        request: &rustel_voice::PluginRequest<'_>,
+    ) -> Result<Option<rustel_audio::InsertControls>, String> {
+        match crate::vst::started() {
+            Some(_) => crate::vst::controls(request),
+            None => Ok(None),
+        }
+    }
+
+    #[cfg(feature = "vst")]
+    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
+        crate::vst::param(name, instrument, param)
+    }
+}
+
+/// What the voice stage says of one note that a check asks about.
+pub(crate) struct CheckedVoice {
+    /// The place of the note in the text of the score.
+    pub(crate) place: Option<(usize, usize)>,
+    /// Why the voice plays nothing, as a render refuses it.
+    pub(crate) refusal: Option<rustel_voice::VoiceError>,
+    /// What the voice plays without.
+    pub(crate) notices: Vec<rustel_voice::VoiceNotice>,
+}
+
 impl Session {
     /// Compile mini-notation via the Rust parser and install it.
     pub fn evaluate_mini(&mut self, source: &str) -> Result<(), RuntimeError> {
@@ -744,6 +779,9 @@ impl Session {
         // the reset below leaves no policy for the next one.
         self.js.set_shared_score(shared);
         self.claim_core_settings();
+        if let Some(samples) = &self.samples {
+            samples.begin_score();
+        }
         self.ensure_sample_library_for_durations(source);
         if !shared && self.samples.is_none() && source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
@@ -1112,32 +1150,33 @@ impl Session {
                     None => self.csound_stage(&effects.csound),
                 };
                 #[cfg(feature = "supercollider")]
-                let csound_with_inline = csound.and_then(|staged| {
+                let csound = csound.and_then(|staged| {
                     if effects.supercollider.is_empty() {
-                        let cleared = if self.csound_made() {
+                        return Ok(if self.csound_made() {
                             self.csound().clear_supercollider_if_active(staged)
                         } else {
                             staged
-                        };
-                        Ok((cleared, None))
-                    } else {
-                        self.csound().attach_inline_supercollider(
-                            staged,
-                            &effects.supercollider,
-                            &self.config.score_import_access,
-                            false,
-                        )
+                        });
                     }
+                    let (staged, played) = self.csound().attach_inline_supercollider(
+                        staged,
+                        &effects.supercollider,
+                        &self.config.score_import_access,
+                        false,
+                    )?;
+                    // What the code plays is a part of the score. A query and
+                    // a render read the active slot, as the scheduler does.
+                    if let Some(played) = played {
+                        self.js.stack_on_active(played)?;
+                    }
+                    Ok(staged)
                 });
-                #[cfg(not(feature = "supercollider"))]
-                let csound_with_inline =
-                    csound.map(|staged| (staged, None::<rustel_core::Pattern>));
                 // The evaluation put this score in the active slot. A refused
                 // orchestra puts the score in play there again, so each query
                 // of the active slot reads the score in play. The visuals of
                 // this score go too.
-                let (csound, inline_sc_pattern) = match csound_with_inline {
-                    Ok(pair) => pair,
+                let csound = match csound {
+                    Ok(staged) => staged,
                     Err(error) => {
                         #[cfg(feature = "hydra")]
                         {
@@ -1149,16 +1188,8 @@ impl Session {
                         return Err(error);
                     }
                 };
-                match (self.js.active_pattern_for_session(), inline_sc_pattern) {
-                    (Some(pattern), Some(sc_pattern)) => Ok(EvaluatedScore::Score {
-                        pattern: rustel_core::stack(vec![pattern, sc_pattern]),
-                        effects,
-                        settings,
-                        csound,
-                        language,
-                        source: EvaluateSource::JavaScript,
-                    }),
-                    (Some(pattern), None) => Ok(EvaluatedScore::Score {
+                match self.js.active_pattern_for_session() {
+                    Some(pattern) => Ok(EvaluatedScore::Score {
                         pattern,
                         effects,
                         settings,
@@ -1166,20 +1197,10 @@ impl Session {
                         language,
                         source: EvaluateSource::JavaScript,
                     }),
-                    (None, Some(sc_pattern)) => Ok(EvaluatedScore::Score {
-                        pattern: sc_pattern,
-                        effects,
-                        settings,
-                        csound,
-                        language,
-                        source: EvaluateSource::JavaScript,
-                    }),
-                    (None, None) if no_pattern == NoPatternPolicy::Reject => {
-                        Err(RuntimeError::NoPattern)
-                    }
+                    None if no_pattern == NoPatternPolicy::Reject => Err(RuntimeError::NoPattern),
                     // Commenting out every pattern mutes the score instead of
                     // retaining the previous part.
-                    (None, None) => Ok(EvaluatedScore::silence(language)),
+                    None => Ok(EvaluatedScore::silence(language)),
                 }
             }
             // Same rule on the live path, which does not allow the fallback:
@@ -1202,9 +1223,13 @@ impl Session {
             }
             // Only the final value conversion has this exact message.
             // Exceptions inside the score carry their type and source location.
+            // The host calls a function that `new` accepts a constructor.
             Err(rustel_jsruntime::QueryError::Message(message))
-                if message
-                    == "Error converting from js 'function' into type 'NativePatternWrapper'" =>
+                if matches!(
+                    message.as_str(),
+                    "Error converting from js 'function' into type 'NativePatternWrapper'"
+                        | "Error converting from js 'constructor' into type 'NativePatternWrapper'"
+                ) =>
             {
                 if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(RuntimeError::Cancelled);
@@ -2186,15 +2211,50 @@ impl Session {
         }
     }
 
+    /// What a render says of each note between `begin` and `end` that plays
+    /// on local audio. `check` asks it, so a score that passes the check is
+    /// not refused when it is installed. A sound that is not loaded yet
+    /// starts its load. The query is a played one, so a `glide` writes its
+    /// controls: use this only on a session that does not play.
+    pub(crate) fn checked_voices(
+        &self,
+        begin: rustel_fraction::Fraction,
+        end: rustel_fraction::Fraction,
+    ) -> Result<Vec<CheckedVoice>, RuntimeError> {
+        let haps = self.played_query(begin, end)?;
+        let cps = self.cps();
+        let no_library = CheckLookup::default();
+        let engines = crate::csound::Lookup {
+            samples: self.samples.as_deref().map_or(&no_library, |library| {
+                library as &dyn rustel_voice::SampleLookup
+            }),
+            state: self.csound(),
+        };
+        let lookup = crate::csound::ValidationLookup::new(&engines);
+        let checked = haps.iter().filter_map(|hap| {
+            let onset = self.probed_onset(hap, cps)?;
+            let (event, notices) = rustel_voice::with_diagnostic_policy(false, || {
+                crate::render::scalar_event_detailed(&onset, self.config.sample_rate, cps, &lookup)
+            });
+            Some(CheckedVoice {
+                place: hap.context.first(),
+                refusal: event.err(),
+                notices,
+            })
+        });
+        Ok(checked.collect())
+    }
+
     /// The first audio control between `begin` and `end` that a live update
-    /// refuses, in the words of that refusal. `check` asks it, so a score
-    /// that passes the check is not refused when it is installed.
+    /// refuses, in the words of that refusal. The query is a played one, so
+    /// a `glide` writes its controls: use this only on a session that does
+    /// not play.
     pub fn invalid_audio_control(
         &self,
         begin: rustel_fraction::Fraction,
         end: rustel_fraction::Fraction,
     ) -> Result<Option<String>, RuntimeError> {
-        let haps = self.query(begin, end)?;
+        let haps = self.played_query(begin, end)?;
         Ok(self.invalid_audio_control_in_probe(
             &haps,
             self.cps(),
@@ -2235,92 +2295,8 @@ impl Session {
         let lookup = crate::csound::ValidationLookup::new(lookup);
         // The window that plays reports its own notices; the probe's are dropped.
         let (invalid, _notices) = rustel_voice::with_diagnostic_policy(false, || {
-            haps.iter().filter(|hap| hap.has_onset()).find_map(|hap| {
-                let materialized;
-                let value = if matches!(hap.value, rustel_core::Value::JsValue(_)) {
-                    materialized = rustel_core::materialize_js_value(&hap.value);
-                    &materialized
-                } else {
-                    &hap.value
-                };
-                // Sessions also host ordinary pattern values for queries,
-                // transformations and MIDI. Only control objects describe a
-                // scalar audio voice; asking the voice resolver to interpret
-                // numbers or strings would reject valid non-audio patterns.
-                let object = value.as_object()?;
-                let holds_unexpanded_mini = ["n", "s"].into_iter().any(|name| {
-                    object
-                        .get(name)
-                        .and_then(rustel_core::Value::as_str)
-                        .is_some_and(|text| {
-                            text.chars().any(|ch| {
-                                ch.is_whitespace()
-                                    || matches!(
-                                        ch,
-                                        '~' | '*'
-                                            | '['
-                                            | ']'
-                                            | '<'
-                                            | '>'
-                                            | '{'
-                                            | '}'
-                                            | '!'
-                                            | '?'
-                                            | ','
-                                            | '|'
-                                            | '@'
-                                            | '('
-                                            | ')'
-                                    )
-                            })
-                        })
-                });
-                if holds_unexpanded_mini {
-                    return None;
-                }
-                // JSON.stringify follows JavaScript and turns NaN/Infinity
-                // into null. Voice validation happens after that boundary,
-                // where null means "control absent" and used to hide a bad
-                // expression such as velocity(Math.pow(0.4, pattern)). Keep
-                // the control name, by the rule a render refuses a voice by.
-                let non_finite = crate::hap_json::non_finite_control(&hap.value);
-                let duration = hap.duration().to_f64();
-                // A negative length stays negative, as the voice refuses it.
-                let duration_secs = if cps.is_finite() && cps > 0.0 && duration.is_finite() {
-                    duration / cps
-                } else {
-                    0.25
-                };
-                let whole_begin = hap.whole_or_part().begin;
-                let onset = OnsetEventJson {
-                    live_controls: hap.live_controls(),
-                    onset_id: 0,
-                    generation: self.generation().saturating_add(1),
-                    whole_begin: whole_begin.show(),
-                    whole_begin_cycle: crate::hap_json::CachedCycle(Some(whole_begin.to_f64())),
-                    duration_secs,
-                    // This probe validates controls, not scheduling. A
-                    // humanized onset may legitimately fall just before the
-                    // queried window, so keep time out of the verdict.
-                    target_time: 0.0,
-                    cps: None,
-                    value: ValueJson::from_value(&hap.value),
-                    value_show: String::new(),
-                    non_finite_control: None,
-                    ui_visuals: hap.ui_visuals_context(),
-                    log_line: None,
-                    suppress_local_audio: hap
-                        .schedule_hooks()
-                        .is_some_and(|hooks| hooks.iter().any(|h| h.dominant)),
-                    is_part_update: false,
-                };
-                // A hap sent to MIDI has no native voice to refuse.
-                if !crate::render::plays_locally(&onset) {
-                    return None;
-                }
-                if let Some(control) = non_finite.as_ref().filter(|control| !control.sample_only) {
-                    return Some(control.refusal());
-                }
+            haps.iter().find_map(|hap| {
+                let onset = self.probed_onset(hap, cps)?;
                 let event = crate::render::scalar_event_detailed(
                     &onset,
                     self.config.sample_rate,
@@ -2329,15 +2305,93 @@ impl Session {
                 );
                 match event {
                     Err(rustel_voice::VoiceError::InvalidControl(message)) => Some(message),
-                    // NaN reaches a sample's playback rate, which refuses it.
-                    Ok(event) if event.sample.is_some() => {
-                        non_finite.map(|control| control.refusal())
-                    }
                     _ => None,
                 }
             })
         });
         invalid
+    }
+
+    /// The onset of `hap` for a check of its controls, or `None` for a hap
+    /// that no local voice plays.
+    fn probed_onset(&self, hap: &Hap, cps: f64) -> Option<OnsetEventJson> {
+        if !hap.has_onset() {
+            return None;
+        }
+        let materialized;
+        let value = if matches!(hap.value, rustel_core::Value::JsValue(_)) {
+            materialized = rustel_core::materialize_js_value(&hap.value);
+            &materialized
+        } else {
+            &hap.value
+        };
+        // Sessions also host ordinary pattern values for queries,
+        // transformations and MIDI. Only control objects describe a
+        // scalar audio voice; asking the voice resolver to interpret
+        // numbers or strings would reject valid non-audio patterns.
+        let object = value.as_object()?;
+        let holds_unexpanded_mini = ["n", "s"].into_iter().any(|name| {
+            object
+                .get(name)
+                .and_then(rustel_core::Value::as_str)
+                .is_some_and(|text| {
+                    text.chars().any(|ch| {
+                        ch.is_whitespace()
+                            || matches!(
+                                ch,
+                                '~' | '*'
+                                    | '['
+                                    | ']'
+                                    | '<'
+                                    | '>'
+                                    | '{'
+                                    | '}'
+                                    | '!'
+                                    | '?'
+                                    | ','
+                                    | '|'
+                                    | '@'
+                                    | '('
+                                    | ')'
+                            )
+                    })
+                })
+        });
+        if holds_unexpanded_mini {
+            return None;
+        }
+        let duration = hap.duration().to_f64();
+        // A negative length stays negative, as the voice refuses it.
+        let duration_secs = if cps.is_finite() && cps > 0.0 && duration.is_finite() {
+            duration / cps
+        } else {
+            0.25
+        };
+        let whole_begin = hap.whole_or_part().begin;
+        let onset = OnsetEventJson {
+            live_controls: hap.live_controls(),
+            onset_id: 0,
+            generation: self.generation().saturating_add(1),
+            whole_begin: whole_begin.show(),
+            whole_begin_cycle: crate::hap_json::CachedCycle(Some(whole_begin.to_f64())),
+            duration_secs,
+            // This probe validates controls, not scheduling. A
+            // humanized onset may legitimately fall just before the
+            // queried window, so keep time out of the verdict.
+            target_time: 0.0,
+            cps: None,
+            value: ValueJson::from_value(&hap.value),
+            value_show: String::new(),
+            non_finite_control: crate::hap_json::non_finite_control(&hap.value),
+            ui_visuals: hap.ui_visuals_context(),
+            log_line: None,
+            suppress_local_audio: hap
+                .schedule_hooks()
+                .is_some_and(|hooks| hooks.iter().any(|h| h.dominant)),
+            is_part_update: false,
+        };
+        // A hap sent to MIDI has no native voice to refuse.
+        crate::render::plays_locally(&onset).then_some(onset)
     }
 
     /// Test-only source selection for isolated replay-policy cases. Live
@@ -2991,6 +3045,20 @@ mod tests {
             );
             let messages: Vec<_> = check.diagnostics.iter().map(|said| &said.message).collect();
             assert_eq!(messages, ["unknown sound \"kik\" - did you mean \"kick\"?"]);
+        }
+
+        /// A sound added after the folder was read is there once the import is
+        /// looked up again.
+        #[test]
+        fn a_later_look_up_finds_a_sound_added_to_the_granted_folder() {
+            let (folder, mut session, library) = local_session(true);
+            for name in ["kick", "snare"] {
+                std::fs::write(folder.path().join(name).with_extension("wav"), b"")
+                    .expect("sample name");
+                session.look_up_samples_source("local:").expect("asked");
+                library.wait_until_idle(std::time::Duration::from_secs(30));
+                assert!(library.knows_sound(name), "{name}");
+            }
         }
 
         #[test]

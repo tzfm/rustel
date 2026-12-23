@@ -14,7 +14,9 @@ fn caught_message<'js>(ctx: &Ctx<'js>, error: rquickjs::Error) -> rquickjs::Resu
     Ok(rquickjs::Coerced::<String>::from_js(ctx, message)?.0)
 }
 
-fn run_query<'js>(
+/// `receiver.query(new State(new TimeSpan(begin, end), controls))`, with its
+/// errors.
+pub(in crate::install) fn run_query<'js>(
     ctx: &Ctx<'js>,
     receiver: rquickjs::Value<'js>,
     begin: rquickjs::Value<'js>,

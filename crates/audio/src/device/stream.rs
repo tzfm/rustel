@@ -3547,9 +3547,16 @@ mod tests {
                 assert_eq!(shared.gate_is_open(), open);
                 manual.device().resume();
             }
+            // The load meter gives the time of the jobs. Each takes long
+            // enough here for any clock, and light buffers bring the next
+            // report.
+            steady.store(200, Ordering::SeqCst);
             assert!(render(&mut manual) > 0, "the resume posted no job");
+            steady.store(0, Ordering::SeqCst);
             assert!(!shared.gate_is_open());
-            // The load meter gives the time of the jobs.
+            for _ in 0..crate::realtime::REALTIME_LOAD_PUBLISH_INTERVAL {
+                assert_eq!(render(&mut manual), 0, "a light set posted a job");
+            }
             let load = manual.device().report().realtime_load;
             assert!(load.worker_busy_nanos > 0 && load.join_wait_nanos > 0);
 

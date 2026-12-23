@@ -101,6 +101,12 @@ impl TempoMap {
         stretch.from_pattern.then_some(stretch.cps)
     }
 
+    /// Whether a pattern set the tempo at `cycle` itself.
+    pub(crate) fn is_set_at(&self, cycle: Fraction) -> bool {
+        let stretch = self.at_cycle(cycle);
+        stretch.from_pattern && stretch.cycle == cycle
+    }
+
     /// Clock seconds of `cycle`.
     pub(crate) fn time_at_cycle(&self, cycle: Fraction) -> f64 {
         self.at_cycle(cycle).time_at_cycle(cycle)
@@ -193,10 +199,11 @@ impl TempoMap {
         true
     }
 
-    /// Drop the changes at or after `cycle`. The query from `cycle` finds
-    /// them again if the pattern still has them.
-    pub(crate) fn forget_from(&mut self, cycle: Fraction) {
-        self.ahead.retain(|change| change.cycle < cycle);
+    /// Drop the changes after `cycle`. The query from `cycle` finds them
+    /// again if the pattern still has them. A change at `cycle` stays: that
+    /// query runs at its tempo.
+    pub(crate) fn forget_after(&mut self, cycle: Fraction) {
+        self.ahead.retain(|change| change.cycle <= cycle);
     }
 
     /// Make the last change the clock has reached by `now` the anchor.
@@ -228,7 +235,9 @@ mod tests {
         map.change_at(cycle(1, 1), 0.5);
         assert_eq!(map.time_at_cycle(cycle(3, 1)), 5.0);
         map.change_at(cycle(3, 1), 1.0);
-        map.forget_from(cycle(3, 1));
+        map.forget_after(cycle(3, 1));
+        assert_eq!(map.cps_at_cycle(cycle(4, 1)), 1.0);
+        map.forget_after(cycle(2, 1));
         assert_eq!(map.cps_at_cycle(cycle(4, 1)), 0.5);
     }
 

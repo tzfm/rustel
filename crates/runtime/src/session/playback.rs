@@ -18,7 +18,7 @@ impl Session {
         duration_secs: f64,
         query_js_budget: Duration,
     ) -> Result<PlayReport, RuntimeError> {
-        self.play_window(0.0, duration_secs, query_js_budget, true)
+        self.play_window(0.0, duration_secs, query_js_budget, true, None)
     }
 
     /// Schedule a window starting at `start_secs`, optionally re-anchoring the
@@ -27,18 +27,28 @@ impl Session {
     /// Recorded sets preserve the cycle/time mapping between windows so each
     /// saved edit takes effect without restarting the bar. `play` instead
     /// re-anchors each independent run.
+    ///
+    /// `finish` ends the window early with the onsets collected so far, as a
+    /// Stop of the transport does.
     pub(crate) fn play_window(
         &mut self,
         start_secs: f64,
         duration_secs: f64,
         query_js_budget: Duration,
         reanchor: bool,
+        finish: Option<&AtomicBool>,
     ) -> Result<PlayReport, RuntimeError> {
         self.with_panic_recovery(start_secs, |session| {
             session.panic_is_query.set(true);
             #[cfg(any(test, feature = "test-support"))]
             session.panic_if_injected(SessionPanicPoint::Query);
-            session.play_window_guarded(start_secs, duration_secs, query_js_budget, reanchor)
+            session.play_window_guarded(
+                start_secs,
+                duration_secs,
+                query_js_budget,
+                reanchor,
+                finish,
+            )
         })
     }
 
@@ -52,6 +62,7 @@ impl Session {
         mut duration_secs: f64,
         query_js_budget: Duration,
         reanchor: bool,
+        finish: Option<&AtomicBool>,
     ) -> Result<PlayReport, RuntimeError> {
         // A bounce of cycles is given only a first guess at its length, which
         // a fast tempo lane can bring under the cap.
@@ -149,6 +160,8 @@ impl Session {
         let tick = |scheduler: &mut Scheduler,
                     clock: &VirtualClock|
          -> Result<rustel_scheduler::TickStatus, RuntimeError> {
+            // `getTime()` moves on with the window, as in a live one.
+            js.set_cycle_time(scheduler.cycle_at_time(clock.now()));
             js.with_runtime_settings(|| {
                 rustel_core::with_cancellation(cancellation, || {
                     if needs_host {
@@ -180,6 +193,11 @@ impl Session {
                        duration_secs: f64,
                        events: Vec<rustel_scheduler::Event>| {
             for event in events {
+                // A new bus value inside a SuperDirt note starts no note. Only
+                // the live OSC output sends it.
+                if event.is_part_update {
+                    continue;
+                }
                 // The whole timeline stays in memory until this call returns.
                 // Bound onset count as well as duration: a short, dense pattern
                 // can still produce an excessive allocation.
@@ -242,7 +260,7 @@ impl Session {
                         non_finite_control: crate::hap_json::non_finite_control(&event.value),
                         log_line: event.log_line.as_deref().map(str::to_owned),
                         suppress_local_audio,
-                        is_part_update: event.is_part_update,
+                        is_part_update: false,
                     });
                     // Print logs for accepted onsets so re-querying a span
                     // does not print twice. With direct logging off they are
@@ -268,6 +286,10 @@ impl Session {
         let mut contained_throw: Option<String> = None;
         let mut iterations = 0u64;
         while t <= start_secs + duration_secs + lead {
+            if finish.is_some_and(|finish| finish.load(std::sync::atomic::Ordering::Relaxed)) {
+                stopped = true;
+                break;
+            }
             iterations += 1;
             // The same report the live route makes: a query that threw is
             // silent by design, but never unexplained.
@@ -757,6 +779,12 @@ impl Session {
                 );
             }
             let first = !installed_any;
+            // A later save joins the running timeline, so `getTime()` reads
+            // the cycle at its instant, as it did live.
+            if !first {
+                let cycle = self.scheduler.cycle_at_time(*at);
+                self.newest_window = Some((cycle, self.transport.stops()));
+            }
             let generation_before = self.generation();
             match self.evaluate_at_cancellable(
                 source.as_ref(),
@@ -817,7 +845,7 @@ impl Session {
             if window <= 0.0 {
                 continue;
             }
-            let report = self.play_window(*at, window, QUERY_JS_CPU_BUDGET, false)?;
+            let report = self.play_window(*at, window, QUERY_JS_CPU_BUDGET, false, None)?;
             query_threw = query_threw.or(report.query_threw);
             onsets.append(&mut held);
             held = report.onsets;
@@ -1188,7 +1216,9 @@ impl Session {
         }
         // Only the chords of this bounce are its to report.
         let _ = rustel_core::voicings::take_unknown_chords();
-        let play = self.play(duration_secs);
+        let stop = self.render_stop(finish);
+        let finish = stop.finish.as_deref();
+        let play = self.play_window(0.0, duration_secs, QUERY_JS_CPU_BUDGET, true, finish);
         let unknown_chords: Vec<String> = rustel_core::voicings::take_unknown_chords()
             .into_iter()
             .map(|chord| format!("cannot voice chord \"{chord}\" - it is silent"))
@@ -1196,17 +1226,21 @@ impl Session {
         // The cycles are for this one bounce.
         self.render_cycles = None;
         let mut play = play?;
+        if stop.finished() {
+            return Err(RuntimeError::Message(
+                crate::render::RENDER_ENDED_BEFORE_AUDIO.into(),
+            ));
+        }
         // A bounce of cycles knows its length only once it has played.
         let duration_secs = play.duration_secs;
         // The window keeps an onset at its very end for the next window. The
         // bounce ends there, so no format holds it, and a tail only rings out
-        // what the length started. The onsets come in time order.
+        // what the length started. An onset before the start, as the first
+        // voice of a `strum` has, does not sound, so no format holds it either.
         let rate = self.config.sample_rate;
         let length_frames = (duration_secs * f64::from(rate)).round() as u64;
-        let kept = play.onsets.partition_point(|onset| {
-            crate::render::onset_frame_at(onset.target_time, rate) < length_frames
-        });
-        play.onsets.truncate(kept);
+        play.onsets
+            .retain(|onset| crate::render::onset_frame_at(onset.target_time, rate) < length_frames);
         if matches!(
             format,
             RenderFormat::ScalarWav | RenderFormat::ScalarF32Wav | RenderFormat::ScalarMp3
@@ -1228,7 +1262,6 @@ impl Session {
             },
             ..stop
         });
-        let stop = self.render_stop(finish);
         let mut midi_report = None;
         let rendered = self.render_under_diagnostic_policy(|session| match format {
             RenderFormat::Wav => {
@@ -1730,6 +1763,50 @@ mod tests {
             }
         }
 
+        /// `getTime()` moves on with the bounce, as live: a later save reads
+        /// the cycle at its instant, and a callback the cycle of its window.
+        #[test]
+        fn get_time_moves_on_through_a_bounce() {
+            const LATER: &str = r#"$: getTime() === 1 ? note("c5*3").s("sawtooth") : silence"#;
+            let report = bounce(&[(0.0, LOW), (2.0, LATER)], 4.0);
+            assert_eq!(report.onset_count, 5, "{report:?}");
+
+            let mut session = quiet_session("s('bd').filterValues(() => getTime() > 0)");
+            let report = session.play(4.0).expect("offline window");
+            let times: Vec<f64> = report
+                .onsets
+                .iter()
+                .map(|onset| onset.target_time)
+                .collect();
+            assert_eq!(times, [2.0, 4.0]);
+        }
+
+        /// An export holds the onsets that sound in it: none from before the
+        /// start, where `strum` moves the first voices of a chord, also when they
+        /// outnumber the rest, and none for a new bus value inside a note.
+        #[test]
+        fn an_export_holds_only_the_onsets_that_sound() {
+            let directory = tempfile::tempdir().expect("export directory");
+            let path = directory.path().join("export");
+            for (score, sounding) in [
+                (r#"note("a1,g4").strum(0.5)"#, 2),
+                (r#"note("c3,e3,g3,b3").strum(0.4).slow(4)"#, 1),
+                (
+                    r#"s("sawtooth").note("c2").slow(2).sdbus(0, "lpf", "300 1200").superdirt()"#,
+                    1,
+                ),
+            ] {
+                let mut session = quiet_session(score);
+                let listed = session
+                    .render(2.0, &path, RenderFormat::OnsetJson)
+                    .expect(score)
+                    .onset_count;
+                let midi = session.render(2.0, &path, RenderFormat::Midi).expect(score);
+                let notes = midi.midi.expect("MIDI report").notes;
+                assert_eq!((listed, notes), (sounding, sounding), "{score}");
+            }
+        }
+
         /// A filter predicate that throws fails open: the hap it tested keeps
         /// playing, so the bounce has every hit. The failure is one diagnostic and
         /// does not set `query_threw`, which fails the exit status of a bounce
@@ -1739,7 +1816,7 @@ mod tests {
             let mut session = quiet_session(r#"$: s("bd*4").filterValues(x => log(x))"#);
             let seconds = 2.0 / session.cps();
             let report = session
-                .play_window(0.0, seconds, QUERY_JS_CPU_BUDGET, false)
+                .play_window(0.0, seconds, QUERY_JS_CPU_BUDGET, false, None)
                 .expect("offline window");
             assert_eq!(
                 report.query_threw, None,
@@ -1852,7 +1929,7 @@ mod tests {
             session.scheduler.rebase_anchor(10.0, 0.25);
             let generation = session.generation();
             let report = session
-                .play_window(10.0, 0.3, QUERY_JS_CPU_BUDGET, false)
+                .play_window(10.0, 0.3, QUERY_JS_CPU_BUDGET, false, None)
                 .expect("continuous window");
             assert_eq!(report.generation, generation);
             assert_eq!(session.generation(), generation);
@@ -2581,6 +2658,28 @@ mod plugin_render_tests {
         assert!(!target.exists());
         fixture_variable(rustel_vst3_fixture::SLOW_ACTIVATE_ENV, None);
         assert_eq!(running(), 0, "a copy runs after the finish");
+    }
+
+    /// An export that ends while it prepares does not query the rest of its
+    /// score first.
+    #[test]
+    fn a_finish_before_the_first_frame_ends_the_queries_too() {
+        let mut session = crate::session::test_support::quiet_session("$: s(\"sine*8\")");
+        let directory = tempfile::tempdir().expect("temp dir");
+        let target = directory.path().join("ended.wav");
+        let error = session
+            .render_controlled(
+                600.0,
+                &target,
+                RenderFormat::ScalarWav,
+                false,
+                None,
+                Some(Arc::new(AtomicBool::new(true))),
+            )
+            .expect_err("a finish before the first frame");
+        assert_eq!(error.to_string(), crate::render::RENDER_ENDED_BEFORE_AUDIO);
+        assert_eq!(session.last_play_iterations, 0);
+        assert!(!target.exists());
     }
 
     /// A bounce of cycles ends at its last cycle at the tempo a lane sets,

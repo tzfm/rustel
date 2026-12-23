@@ -364,8 +364,22 @@ impl App {
                 let caret = self.editor().primary_selection().head.0;
                 caret..caret
             });
+        let language = self.scenes.current().language();
+        let (at, name) = match landing {
+            Landing::Value if replace.is_some() => {
+                let source = self.editor().source();
+                let Some(landed) = completion::name_over_word(&source, at, &name, language) else {
+                    self.status =
+                        format!("{name} has an apostrophe - write it as a string of its own");
+                    self.dirty_frame = true;
+                    return Ok(());
+                };
+                landed
+            }
+            _ => (at, name),
+        };
         let (written, inside) = match landing {
-            Landing::Bare => (name, None),
+            Landing::Bare | Landing::Value => (name, None),
             Landing::Member => {
                 let source = self.editor().source();
                 let lead = match at
@@ -383,7 +397,7 @@ impl App {
                 let tail = if joined { "." } else { "" };
                 (format!("{lead}{name}{tail}"), None)
             }
-            Landing::Quoted => (format!("\"{name}\""), None),
+            Landing::Quoted => (completion::string_literal(&name, language), None),
             Landing::Call => {
                 let source = self.editor().source();
                 let next = source.as_bytes().get(at.end).copied();
@@ -429,10 +443,10 @@ impl App {
             Some((word, _)) if word == written => {
                 self.status = format!("{written} already");
             }
-            Some((word, range)) => {
+            Some((word, _)) => {
                 self.dispatch_editor(Command::ReplaceRange {
-                    from: ByteOffset(range.start),
-                    to: ByteOffset(range.end),
+                    from: ByteOffset(at.start),
+                    to: ByteOffset(at.end),
                     text: written.clone(),
                 })?;
                 self.status = if word.is_empty() {
@@ -494,15 +508,27 @@ impl App {
         // The enclosing call owns argument help until a new chain link starts.
         let enclosing = self.enclosing_call_at_caret();
         let source = self.editor().source();
+        let code = rustel_runtime::lint::code_only(&source);
+        let caret = self.name_caret();
+        let word = self.word_range_at_caret();
+        let class = word
+            .as_ref()
+            .filter(|(_, range)| range.start < caret && caret <= range.end)
+            .and_then(|(_, range)| self.supercollider_class_at(&code, range.start.0..range.end.0))
+            .map(|class| {
+                let range = ByteOffset(class.start)..ByteOffset(class.end);
+                (code[class].to_owned(), range)
+            });
         // A name still being written after a dot asks which function to
         // use, even when it is also an alias (`lp` names `lpf`). Once the
         // call is open, its documentation is the answer.
-        let unfinished_link = self.chain_position_at_caret().is_some_and(|range| {
-            (enclosing.is_none()
-                || source[..range.start.0].ends_with('.')
-                || source[range.start.0..range.end.0].contains('.'))
-                && !opens_call(source[range.end.0..].trim_start())
-        });
+        let unfinished_link = class.is_none()
+            && self.chain_position_at_caret().is_some_and(|range| {
+                (enclosing.is_none()
+                    || source[..range.start.0].ends_with('.')
+                    || source[range.start.0..range.end.0].contains('.'))
+                    && !opens_call(source[range.end.0..].trim_start())
+            });
         if unfinished_link && let Some(panel) = self.chain_completion_panel() {
             self.set_reference_panel(Some(panel));
             self.status = "completion - choose a function; Enter adds its call".into();
@@ -514,9 +540,6 @@ impl App {
         }
         // A callee or graph input under the caret takes precedence over
         // the enclosing call. Other argument values keep the call's help.
-        let caret = self.name_caret();
-        let word = self.word_range_at_caret();
-        let code = rustel_runtime::lint::code_only(&source);
         let named_entry = word.as_ref().filter(|(name, range)| {
             range.start < caret
                 && caret <= range.end
@@ -527,7 +550,8 @@ impl App {
                     || opens_call(source[range.end.0..].trim_start())
                     || self.graph_value_at(name, range.start))
         });
-        let Some((word, range)) = named_entry.cloned().or(enclosing).or(word) else {
+        let named_entry = class.or_else(|| named_entry.cloned());
+        let Some((word, range)) = named_entry.or(enclosing).or(word) else {
             let scope = self.reference_scope_at_caret();
             let mut panel = if scope.is_hydra() {
                 ReferencePanel::browse_in(&self.reference, "", scope.browser())
@@ -2531,6 +2555,42 @@ mod tests {
                 assert_eq!(app.focus, Focus::Editor, "{marked}");
                 assert_eq!(app.editor().source(), source, "{marked}");
                 assert_eq!(app.editor().primary_selection(), Selection::caret(caret));
+            }
+        }
+
+        /// SuperCollider calls a class through a method. The class is the
+        /// entry for its name, for the method and for the arguments.
+        #[cfg(feature = "supercollider")]
+        #[test]
+        fn ctrl_d_opens_the_class_of_a_supercollider_call() {
+            let directory = tempfile::tempdir().unwrap();
+            for (marked, expected) in [
+                ("SynthDef(\\a, { Out.ar(0, Du|st.ar(9)) }).add;", "Dust"),
+                ("SynthDef(\\a, { Out.ar(0, Dust.a|r(9)) }).add;", "Dust"),
+                ("SynthDef(\\a, { Out.ar(0, Dust.ar(9|)) }).add;", "Dust"),
+                (
+                    "SynthDef(\\a, { Out.ar(0, WhiteNoise.ar|) }).add;",
+                    "WhiteNoise",
+                ),
+                ("SynthDef(\\a|, { Out.ar(0, Dust.ar(9)) }).add;", "SynthDef"),
+            ] {
+                let mut app = app_over(directory.path());
+                app.set_scene_language(Language::SuperCollider);
+                let caret = ByteOffset(marked.find('|').unwrap());
+                app.scenes.current_mut().editor = Editor::new(&marked.replace('|', "")).unwrap();
+                app.editor_mut()
+                    .set_selection(Selection::caret(caret))
+                    .unwrap();
+                app.toggle_reference_at_caret();
+                let panel = app.reference_panel.as_ref().expect(marked);
+                let crate::reference::ReferenceMode::Entry { index, .. } = panel.mode else {
+                    panic!("expected an entry for {marked}");
+                };
+                assert_eq!(
+                    app.reference.entry(index).unwrap().name,
+                    expected,
+                    "{marked}"
+                );
             }
         }
 

@@ -8,6 +8,8 @@ pub(super) enum TopVal {
     Sym(String),
     Str(String),
     Nil,
+    /// `Rest(beats)`.
+    Rest(f64),
     Array(Vec<TopVal>),
     Event(HashMap<String, TopVal>),
     Bus(BusHandle),
@@ -21,9 +23,15 @@ pub(super) enum TopVal {
     Tuning(ScTuning),
     NetAddr(NetAddrHandle),
     MidiOut(MidiOutHandle),
-    EventPattern(EventPatternSpec),
+    EventPattern(Arc<EventPattern>),
     ValueStream(Box<ValueStream>),
-    RoutineEvents(Vec<MaterializedEvent>),
+    /// `Ndef(\name)`, or `~name` in a `ProxySpace`.
+    Proxy(String),
+    /// The player of a pattern, a routine or a `Tdef`: its place in the lanes of the score.
+    Lane {
+        index: usize,
+        name: String,
+    },
     Closure {
         params: Arc<[Param]>,
         body: Arc<[Stmt]>,
@@ -58,6 +66,24 @@ impl TopVal {
         }
     }
 
+    /// True for what `set`, `stop` and the other methods of a player act on.
+    pub(super) fn is_player(&self) -> bool {
+        match self {
+            Self::Synth { .. } | Self::Group(_) | Self::Proxy(_) | Self::Lane { .. } => true,
+            Self::EventPattern(pattern) => matches!(**pattern, EventPattern::Named(_)),
+            _ => false,
+        }
+    }
+
+    /// The tuning that an argument gives as a `Tuning` or by its name.
+    pub(super) fn into_tuning(self) -> Option<ScTuning> {
+        match self {
+            Self::Tuning(t) => Some(t),
+            Self::Sym(name) | Self::Str(name) => Some(ScTuning::from_name(&name)),
+            _ => None,
+        }
+    }
+
     pub(super) fn format_post(&self) -> String {
         let mut out = String::new();
         self.write_post_bounded(&mut out, MAX_STRING_BYTES, 0);
@@ -84,6 +110,11 @@ impl TopVal {
             return;
         }
         match self {
+            Self::Rest(beats) => {
+                push_capped(out, "Rest(");
+                Self::Num(*beats).write_post_bounded(out, max_bytes, depth + 1);
+                push_capped(out, ")");
+            }
             Self::Num(n) => {
                 let s = if n.is_nan() {
                     "nan".to_owned()
@@ -155,9 +186,13 @@ impl TopVal {
             Self::Tuning(t) => push_capped(out, &format!("Tuning.{}", t.name)),
             Self::NetAddr(a) => push_capped(out, &format!("a NetAddr({}, {})", a.host, a.port)),
             Self::MidiOut(m) => push_capped(out, &format!("a MIDIOut({})", m.port)),
-            Self::EventPattern(_) => push_capped(out, "a Pbind"),
+            Self::EventPattern(pattern) => match &**pattern {
+                EventPattern::Named(name) => push_capped(out, &format!("Pdef('{name}')")),
+                _ => push_capped(out, "a Pbind"),
+            },
             Self::ValueStream(_) => push_capped(out, "a Pattern"),
-            Self::RoutineEvents(_) => push_capped(out, "a Routine"),
+            Self::Proxy(name) => push_capped(out, &format!("Ndef('{name}')")),
+            Self::Lane { name, .. } => push_capped(out, name),
             Self::Closure { .. } => push_capped(out, "a Function"),
             Self::Composed(_, _) => push_capped(out, "a BinaryOpFunction"),
             Self::Expr(_) => push_capped(out, "a Function"),
@@ -185,6 +220,7 @@ impl TopVal {
             Self::Str(s) => Some(ImportedVal::Str(s.clone())),
             Self::Bus(b) => Some(ImportedVal::Bus(*b)),
             Self::Buffer(id) => Some(ImportedVal::Buffer(*id)),
+            Self::Expr(expr) if is_env_expr(expr) => Some(ImportedVal::Env(expr.clone())),
             Self::Array(items) => {
                 let out = items
                     .iter()
@@ -372,8 +408,7 @@ fn top_val_weight_inner(val: &TopVal, depth: usize, limit: usize) -> usize {
             acc
         }
         TopVal::ValueStream(vs) => vs.node_count_capped(limit),
-        TopVal::EventPattern(spec) => spec.stream_node_count_capped(limit).max(1),
-        TopVal::RoutineEvents(evs) => 1usize.saturating_add(evs.len()).min(limit),
+        TopVal::EventPattern(pattern) => pattern.node_count_capped(limit),
         TopVal::Scale(sc) => 1usize
             .saturating_add(sc.degrees.len())
             .saturating_add(sc.tuning.semitones.len())
@@ -446,7 +481,9 @@ pub(super) fn num_eq(a: f64, b: f64, tol: f64) -> bool {
 
 pub(super) fn top_val_eq(a: &TopVal, b: &TopVal) -> bool {
     match (a, b) {
-        (TopVal::Num(x), TopVal::Num(y)) => num_eq(*x, *y, 1e-9),
+        (TopVal::Num(x) | TopVal::Rest(x), TopVal::Num(y) | TopVal::Rest(y)) => {
+            num_eq(*x, *y, 1e-9)
+        }
         (TopVal::Bool(x), TopVal::Bool(y)) => x == y,
         (TopVal::Sym(x) | TopVal::Str(x), TopVal::Sym(y) | TopVal::Str(y)) => x == y,
         (TopVal::Nil, TopVal::Nil) => true,
@@ -461,13 +498,6 @@ pub(super) fn checked_array_index(val: &TopVal, len: usize) -> Option<usize> {
     }
     let idx = n.floor() as usize;
     (idx < len).then_some(idx)
-}
-
-pub(super) fn wrap_index_f64(raw: f64, len: usize) -> usize {
-    if len == 0 || !raw.is_finite() {
-        return 0;
-    }
-    (raw.clamp(-1e15, 1e15) as i64).rem_euclid(len as i64) as usize
 }
 
 pub(super) fn parse_repeat_count(val: f64, default: usize, max: usize) -> usize {
@@ -703,13 +733,7 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
     match val {
         TopVal::Num(n) => PatVal::Num(n),
         TopVal::Bool(b) => PatVal::Num(if b { 1.0 } else { 0.0 }),
-        TopVal::Sym(s) | TopVal::Str(s) => {
-            if s == "rest" {
-                PatVal::Rest(0.25)
-            } else {
-                PatVal::Sym(s)
-            }
-        }
+        TopVal::Sym(s) | TopVal::Str(s) => PatVal::Sym(s),
         TopVal::Scale(sc) => PatVal::Scale(Box::new(sc)),
         TopVal::Tuning(t) => PatVal::Tuning(Box::new(t)),
         TopVal::Bus(b) => PatVal::Num(b.index as f64),
@@ -726,8 +750,22 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
             }
             PatVal::Array(out)
         }
-        TopVal::Nil => PatVal::Rest(0.25),
+        TopVal::Nil => PatVal::Nil,
+        TopVal::Rest(beats) => PatVal::Rest(beats),
         _ => PatVal::Num(0.0),
+    }
+}
+
+/// The value that a constant pattern item has outside a pattern.
+pub(super) fn pat_val_to_top_val(val: PatVal) -> TopVal {
+    match val {
+        PatVal::Num(n) => TopVal::Num(n),
+        PatVal::Sym(s) => TopVal::Sym(s),
+        PatVal::Rest(beats) => TopVal::Rest(beats),
+        PatVal::Nil => TopVal::Nil,
+        PatVal::Array(items) => TopVal::Array(items.into_iter().map(pat_val_to_top_val).collect()),
+        PatVal::Scale(sc) => TopVal::Scale(*sc),
+        PatVal::Tuning(t) => TopVal::Tuning(*t),
     }
 }
 
@@ -805,6 +843,19 @@ pub(super) fn eval_top_binary(
             a.push(b);
             Ok(TopVal::Array(a))
         }
+        // A function would have to run for each copy.
+        (BinOp::Dup, value, TopVal::Num(n))
+            if !matches!(value, TopVal::Expr(_) | TopVal::Closure { .. }) =>
+        {
+            let copies = n.clamp(0.0, 256.0) as usize;
+            if top_val_weight(&value).saturating_mul(copies) > MAX_EVAL_VALUES {
+                return Err(value_limit_err(orig.span));
+            }
+            if top_val_depth(&value) >= MAX_VALUE_DEPTH {
+                return Err(depth_limit_err(orig.span));
+            }
+            Ok(TopVal::Array(vec![value; copies]))
+        }
         (BinOp::Range, TopVal::Num(a), TopVal::Num(b)) if a.is_finite() && b.is_finite() => {
             let start = a.round() as i64;
             let end = b.round() as i64;
@@ -841,23 +892,24 @@ pub(super) fn eval_top_binary(
         (BinOp::Shr, TopVal::Num(a), TopVal::Num(b)) => {
             Ok(TopVal::Num(((a as i64) >> ((b as u32).min(31))) as f64))
         }
+        // `Rest(1) * 2` is a rest of two beats.
+        (op, TopVal::Rest(a), TopVal::Num(b) | TopVal::Rest(b))
+        | (op, TopVal::Num(a), TopVal::Rest(b)) => {
+            let value = eval_top_binary(op, TopVal::Num(a), TopVal::Num(b), orig)?;
+            Ok(match value {
+                TopVal::Num(beats) => TopVal::Rest(beats),
+                other => other,
+            })
+        }
         // Element-wise array + scalar arithmetic (very common in sclang!).
-        (BinOp::Add, TopVal::Array(arr), TopVal::Num(b)) => Ok(TopVal::Array(
-            arr.into_iter()
-                .map(|v| match v {
-                    TopVal::Num(a) => TopVal::Num(a + b),
-                    other => other,
-                })
-                .collect(),
-        )),
-        (BinOp::Mul, TopVal::Array(arr), TopVal::Num(b)) => Ok(TopVal::Array(
-            arr.into_iter()
-                .map(|v| match v {
-                    TopVal::Num(a) => TopVal::Num(a * b),
-                    other => other,
-                })
-                .collect(),
-        )),
+        (op @ (BinOp::Add | BinOp::Mul), TopVal::Array(arr), TopVal::Num(b)) => arr
+            .into_iter()
+            .map(|v| match v {
+                TopVal::Num(_) | TopVal::Rest(_) => eval_top_binary(op, v, TopVal::Num(b), orig),
+                other => Ok(other),
+            })
+            .collect::<Result<_, _>>()
+            .map(TopVal::Array),
         _ => Ok(TopVal::Expr(orig.clone())),
     }
 }

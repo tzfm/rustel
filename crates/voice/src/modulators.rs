@@ -1,7 +1,10 @@
 //! LFO, envelope, and bus-modulator control resolvers.
 
-use super::effects::{canonical_plugin_key, diode_controls, optional_value};
-use super::sources::{FM_HARMONICITY_KEYS, FM_INDEX_KEYS, banked_source_name, filter_lfo_keys};
+use super::effects::{canonical_plugin_key, diode_algorithm, distort_controls};
+use super::sources::{
+    FM_HARMONICITY_KEYS, FM_INDEX_KEYS, banked_source_name, filter_lfo_keys, fm_controls,
+    pulse_width, supersaw_detune,
+};
 use super::*;
 
 /// Which param of a filter's own LFO a control names. `depth` is reachable
@@ -33,6 +36,59 @@ pub(super) fn filter_lfo_control(
         _ => return None,
     };
     Some((kind, param))
+}
+
+/// What the pattern set of a filter's own LFO.
+struct FilterLfoSettings {
+    rate: Option<f64>,
+    sync: Option<f64>,
+    depth: Option<f64>,
+    depth_frequency: Option<f64>,
+    skew: Option<f64>,
+    shape: Option<u8>,
+    dc: f64,
+}
+
+impl FilterLfoSettings {
+    /// The settings of `object`, or `None` when it sets none of them. The
+    /// filter then has no LFO, and its `dc` alone makes none.
+    fn read(
+        object: &serde_json::Map<String, serde_json::Value>,
+        kind: rustel_audio::FilterLfoKind,
+    ) -> Result<Option<Self>, String> {
+        let keys = filter_lfo_keys(kind);
+        let field = |key: &str| optional_f64(object.get(key), key);
+        let mut settings = Self {
+            rate: field(keys.rate)?,
+            sync: field(keys.sync)?,
+            depth: field(keys.depth)?,
+            depth_frequency: field(keys.depth_frequency)?,
+            skew: field(keys.skew)?,
+            shape: lfo_shape_index(object.get(keys.shape), keys.shape)?,
+            dc: -0.5,
+        };
+        let set = settings.shape.is_some()
+            || [
+                settings.rate,
+                settings.sync,
+                settings.depth,
+                settings.depth_frequency,
+                settings.skew,
+            ]
+            .iter()
+            .any(Option::is_some);
+        if !set {
+            return Ok(None);
+        }
+        settings.dc = field(keys.dc)?.unwrap_or(settings.dc);
+        Ok(Some(settings))
+    }
+
+    /// The depth in Hz around a filter at `frequency`.
+    fn depth_hz(&self, frequency: f64) -> f64 {
+        self.depth_frequency
+            .unwrap_or(self.depth.unwrap_or(1.0) * frequency)
+    }
 }
 
 /// Resolve the names and numeric ids shared by every native LFO.
@@ -163,6 +219,18 @@ fn resolve_modulator_target(
     }
 }
 
+/// The param one modulator entry adds to.
+struct Aim {
+    target: rustel_audio::ModTarget,
+    /// The value the param holds.
+    base: f64,
+    is_frequency: bool,
+    /// What the depth is multiplied by, for a param with another range.
+    depth_scale: f64,
+    /// The `.FX()` stage of the param, or `None` for the main chain.
+    fxi: Option<u8>,
+}
+
 type VoiceModulators = (
     [Option<rustel_audio::LfoMod>; rustel_audio::MAX_VOICE_MODS],
     [Option<rustel_audio::EnvMod>; rustel_audio::MAX_VOICE_MODS],
@@ -173,7 +241,6 @@ type VoiceModulators = (
 /// attaches, and the `bmod` bus modulators. Each entry adds to one target
 /// param. A target that the native graph cannot reach is skipped with a
 /// notice; the voice still plays.
-#[cfg(test)]
 #[cfg(test)]
 pub(super) fn modulator_controls(
     object: &serde_json::Map<String, serde_json::Value>,
@@ -394,9 +461,14 @@ pub(super) fn modulator_controls_with_samples(
             serde_json::json!({ "modulator_skipped": { "kind": kind, "message": reason } }),
         );
     };
-    let entry_f64 = |entry: &serde_json::Map<String, serde_json::Value>, key: &str| {
-        entry.get(key).and_then(serde_json::Value::as_f64)
-    };
+    /// A number among the settings of a modulator, as in `lfo({ rate: 4 })`.
+    fn setting(
+        kind: &str,
+        entry: &serde_json::Map<String, serde_json::Value>,
+        key: &str,
+    ) -> Result<Option<f64>, String> {
+        optional_f64(entry.get(key), key).map_err(|error| format!("{kind} {error}"))
+    }
     /// `phaserdepth`, defaulting when absent, as in the reference.
     fn phaser_depth(object: &serde_json::Map<String, serde_json::Value>) -> Option<f64> {
         Some(
@@ -467,7 +539,8 @@ pub(super) fn modulator_controls_with_samples(
                 };
                 Some((
                     rustel_audio::ModTarget::Gain,
-                    gain_control(object.get("gain")) * read("velocity", 1.0),
+                    gain_control(object.get("gain")).unwrap_or(DEFAULT_GAIN)
+                        * read("velocity", 1.0),
                     false,
                 ))
             }
@@ -508,7 +581,7 @@ pub(super) fn modulator_controls_with_samples(
             // `source_pitch_rides_detune`.
             "note" | "s" | "frequency" | "freq" => Some((
                 rustel_audio::ModTarget::Frequency,
-                if source_pitch_rides_detune(object) {
+                if source_pitch_rides_detune(object, samples) {
                     0.0
                 } else {
                     carrier_hz
@@ -519,18 +592,19 @@ pub(super) fn modulator_controls_with_samples(
             // `spread` params. No other source has such a param to ride.
             "detune" | "spread" => {
                 let source = banked_source_name(object)?;
-                if !source.starts_with("wt_") && source.as_str() != "supersaw" {
-                    return None;
+                if source.as_str() != "supersaw" {
+                    samples.wavetable_name(&source)?;
                 }
                 if control == "detune" {
-                    Some((
-                        rustel_audio::ModTarget::SourceFreqspread,
+                    let detune = if source.as_str() == "supersaw" {
+                        supersaw_detune(object).ok()?
+                    } else {
                         object
                             .get("detune")
                             .and_then(serde_json::Value::as_f64)
-                            .unwrap_or(0.18),
-                        false,
-                    ))
+                            .unwrap_or(0.18)
+                    };
+                    Some((rustel_audio::ModTarget::SourceFreqspread, detune, false))
                 } else {
                     Some((
                         rustel_audio::ModTarget::SourcePanspread,
@@ -550,10 +624,7 @@ pub(super) fn modulator_controls_with_samples(
             // target resolution rules (`wtdc`/`warpdc` are intentionally absent).
             "warp" | "warprate" | "warpsync" | "warpdepth" | "warpskew" | "wt" | "wtrate"
             | "wtsync" | "wtdepth" | "wtskew" => {
-                let source = banked_source_name(object)?;
-                if !source.starts_with("wt_") {
-                    return None;
-                }
+                samples.wavetable_name(&banked_source_name(object)?)?;
                 let (keys, targets) = if control.starts_with("warp") {
                     (
                         [
@@ -633,29 +704,13 @@ pub(super) fn modulator_controls_with_samples(
                     rustel_audio::FilterLfoKind::Bandpass => "bandf",
                 };
                 let frequency = object.get(cutoff_key).and_then(serde_json::Value::as_f64)?;
-                let keys = filter_lfo_keys(kind);
-                let field = |key: &str| object.get(key).and_then(serde_json::Value::as_f64);
-                // The filter builds its LFO only when one of these is set.
-                if [
-                    keys.rate,
-                    keys.sync,
-                    keys.depth,
-                    keys.depth_frequency,
-                    keys.shape,
-                    keys.skew,
-                ]
-                .iter()
-                .all(|key| field(key).is_none())
-                {
-                    return None;
-                }
+                let lfo = FilterLfoSettings::read(object, kind).ok().flatten()?;
                 let base = match param {
-                    FilterLfoParam::Depth => field(keys.depth_frequency)
-                        .unwrap_or(field(keys.depth).unwrap_or(1.0) * frequency),
-                    FilterLfoParam::Dc => field(keys.dc).unwrap_or(-0.5),
+                    FilterLfoParam::Depth => lfo.depth_hz(frequency),
+                    FilterLfoParam::Dc => lfo.dc,
                     // The skew default comes from the LFO itself, not the
                     // filter - the filter passes `skew` straight through.
-                    FilterLfoParam::Skew => field(keys.skew).unwrap_or(0.5),
+                    FilterLfoParam::Skew => lfo.skew.unwrap_or(0.5),
                 };
                 let target = match param {
                     FilterLfoParam::Depth => rustel_audio::ModTarget::FilterLfoDepth(kind),
@@ -664,24 +719,27 @@ pub(super) fn modulator_controls_with_samples(
                 };
                 Some((target, base, false))
             }
-            // `fmi{k}` rides the gain carrying operator k's modulation index
-            // (`fm_{k}_gain`); `fmh{k}` rides the operator oscillator's
-            // frequency (`fm_{k}`), whose value is carrier × harmonicity.
+            // `fmi{k}` rides the gain of the connection from operator k to the
+            // one below (`fm_{k}_gain`); `fmh{k}` rides the operator
+            // oscillator's frequency (`fm_{k}`), whose value is carrier ×
+            // harmonicity.
             //
-            // Both exist only where the operator does. An operator is built
-            // only when the pattern names its index. A modulator on an
-            // operator that was not built is reported and skipped.
+            // The gain exists only where the pattern sets that index. The
+            // oscillator exists where any connection names the operator, as
+            // `fmi80` names operator 8. A modulator on a part that was not
+            // built is reported and skipped.
             name if name.starts_with("fmi") || name.starts_with("fmh") => {
                 let is_index = name.starts_with("fmi");
                 let slot = rustel_audio::fm_operator_slot(&name[3..])?;
                 let slot_index = usize::from(slot);
-                // The operator has to exist to be modulated at all.
-                let index = object
-                    .get(FM_INDEX_KEYS[slot_index])
-                    .and_then(serde_json::Value::as_f64)?;
                 if is_index {
+                    let index = object
+                        .get(FM_INDEX_KEYS[slot_index])
+                        .and_then(serde_json::Value::as_f64)
+                        .filter(|index| *index != 0.0)?;
                     Some((rustel_audio::ModTarget::FmIndex(slot), index, false))
                 } else {
+                    fm_controls(object).ok().flatten()?.operators[slot_index]?;
                     let harmonicity = object
                         .get(FM_HARMONICITY_KEYS[slot_index])
                         .and_then(serde_json::Value::as_f64)
@@ -766,30 +824,26 @@ pub(super) fn modulator_controls_with_samples(
                 ))
             }
             // The distortion worklet, like the others, is only in the chain
-            // when `distort` is set. Its param is the raw amount; the worklet
-            // takes expm1 of it per sample. `diode` names the same worklet on
-            // the diode algorithm, so it modulates the same way; a modulator
-            // on a voice that set neither is skipped, exactly as `distort`'s is.
-            "distort" | "distorttype" => Some((
-                rustel_audio::ModTarget::Distort,
-                object.get("distort").and_then(serde_json::Value::as_f64)?,
-                false,
-            )),
-            "diode" => {
-                let amount = match optional_value(object.get("diode")).map(diode_controls) {
-                    Some(Ok(controls)) => f64::from(controls.amount),
-                    _ => return None,
-                };
-                Some((rustel_audio::ModTarget::Distort, amount, false))
+            // when `distort` or `diode` is set. Its param is the raw amount;
+            // the worklet takes expm1 of it per sample. `distorttype` names
+            // that param too. `diode` names the same worklet on the diode
+            // algorithm, so it finds no param on another one.
+            "distort" | "distorttype" | "diode" => {
+                let distort = distort_controls(object).ok().flatten()?;
+                if control == "diode" && distort.algorithm != diode_algorithm() {
+                    return None;
+                }
+                Some((
+                    rustel_audio::ModTarget::Distort,
+                    f64::from(distort.amount),
+                    false,
+                ))
             }
             "distortvol" => {
-                object.get("distort").and_then(serde_json::Value::as_f64)?;
+                let distort = distort_controls(object).ok().flatten()?;
                 Some((
                     rustel_audio::ModTarget::DistortVol,
-                    object
-                        .get("distortvol")
-                        .and_then(serde_json::Value::as_f64)
-                        .unwrap_or(1.0),
+                    f64::from(distort.postgain),
                     false,
                 ))
             }
@@ -944,19 +998,17 @@ pub(super) fn modulator_controls_with_samples(
                 ))
             }
             // `pw` is a param of the pulse source, so it exists only when
-            // that source does.
-            "pw" => Some((
-                rustel_audio::ModTarget::PulseWidth,
-                object.get("pw").and_then(serde_json::Value::as_f64)?,
-                false,
-            )),
-            // `pwrate` and `pwsweep` name params on the pulse source's own
-            // LFO worklet. That node exists only for a pulse whose resolved
-            // sweep is nonzero; its paired defaults are applied before the
-            // param base is read.
-            "pwrate" | "pwsweep" => {
+            // that source does. `pwrate` and `pwsweep` name params on that
+            // source's own LFO worklet. That node exists only for a pulse
+            // whose resolved sweep is nonzero; its paired defaults are
+            // applied before the param base is read.
+            "pw" | "pwrate" | "pwsweep" => {
                 if object.get("s").and_then(serde_json::Value::as_str) != Some("pulse") {
                     return None;
+                }
+                if control == "pw" {
+                    let width = pulse_width(object).ok()?;
+                    return Some((rustel_audio::ModTarget::PulseWidth, width, false));
                 }
                 // This arm reads only the rate and the depth. The time has no effect.
                 let lfo = pulse_width_lfo_controls(object, musical_time)
@@ -1001,8 +1053,8 @@ pub(super) fn modulator_controls_with_samples(
     // depth and shape resolve here and the audio side runs the machinery it
     // already has.
     //
-    // Present when any of rate, sync, depth, depthfrequency, shape or skew
-    // is set.
+    // Present when the pattern set one of its controls: see
+    // `FilterLfoSettings`.
     let filter_lfo = |kind: rustel_audio::FilterLfoKind,
                       gate: &str,
                       target: rustel_audio::ModTarget,
@@ -1012,36 +1064,19 @@ pub(super) fn modulator_controls_with_samples(
         let Some(frequency) = object.get(gate).and_then(serde_json::Value::as_f64) else {
             return Ok(());
         };
-        let keys = filter_lfo_keys(kind);
-        let field = |key: &str| object.get(key).and_then(serde_json::Value::as_f64);
-        let shape = lfo_shape_index(object.get(keys.shape), keys.shape)?;
-        let (rate, sync, depth, depth_frequency, skew) = (
-            field(keys.rate),
-            field(keys.sync),
-            field(keys.depth),
-            field(keys.depth_frequency),
-            field(keys.skew),
-        );
-        if rate.is_none()
-            && sync.is_none()
-            && depth.is_none()
-            && depth_frequency.is_none()
-            && shape.is_none()
-            && skew.is_none()
-        {
+        let Some(lfo) = FilterLfoSettings::read(object, kind)? else {
             return Ok(());
-        }
+        };
         if *slot >= rustel_audio::MAX_VOICE_MODS {
             return Ok(());
         }
         // `sync` counts cycles rather than seconds; absent both, the LFO runs
         // at one cycle per period.
-        let frequency_hz = match sync {
+        let frequency_hz = match lfo.sync {
             Some(sync) => sync * cps,
-            None => rate.unwrap_or(cps),
+            None => lfo.rate.unwrap_or(cps),
         };
-        let mod_depth = depth_frequency.unwrap_or(depth.unwrap_or(1.0) * frequency);
-        let dcoffset = field(keys.dc).unwrap_or(-0.5);
+        let mod_depth = lfo.depth_hz(frequency);
         // The LFO adds to the filter frequency, so its range is expressed
         // relative to that: the absolute cutoff stays within 30..20000.
         let min = -frequency + 30.0;
@@ -1053,10 +1088,10 @@ pub(super) fn modulator_controls_with_samples(
             frequency_hz: checked_f32(frequency_hz, "filter lfo rate")?,
             phase0: checked_f32(phase0, "filter lfo phase")?,
             depth: checked_f32(mod_depth, "filter lfo depth")?,
-            dcoffset: checked_f32(dcoffset, "filter lfo dcoffset")?,
-            skew: checked_f32(skew.unwrap_or(0.5), "filter lfo skew")?,
+            dcoffset: checked_f32(lfo.dc, "filter lfo dcoffset")?,
+            skew: checked_f32(lfo.skew.unwrap_or(0.5), "filter lfo skew")?,
             curve: 1.0,
-            shape: shape.unwrap_or(0),
+            shape: lfo.shape.unwrap_or(0),
             min: checked_f32(min, "filter lfo min")?,
             max: checked_f32(max, "filter lfo max")?,
             param_base: checked_f32(frequency, "filter lfo base")?,
@@ -1087,6 +1122,108 @@ pub(super) fn modulator_controls_with_samples(
     };
     let lfo_ids = modulator_ids("lfo");
     let env_ids = modulator_ids("env");
+
+    // Finds the param an entry adds to. An entry with no param to reach is
+    // reported and dropped, and the voice still plays.
+    let aim = |kind: &str,
+               entry: &serde_json::Map<String, serde_json::Value>,
+               default_control: &str,
+               lfos: &[Option<rustel_audio::LfoMod>],
+               envs: &[Option<rustel_audio::EnvMod>]|
+     -> Option<Aim> {
+        // `fxi` selects which chain a modulator aims at: the main
+        // one ('main', which is also the key of the LAST stage), or
+        // an `.FX()` stage by index. A stage that was never built has
+        // nothing to modulate and the modulator is dropped rather
+        // than silently landing on the main chain's parameter of the
+        // same name.
+        let fxi = match entry.get("fxi").filter(|value| !value.is_null()) {
+            None => None,
+            Some(serde_json::Value::String(name)) if name == "main" => None,
+            Some(value) => {
+                let Some(index) = value
+                    .as_f64()
+                    .or_else(|| value.as_str().and_then(|name| name.parse::<f64>().ok()))
+                    .filter(|index| index.fract() == 0.0 && *index >= 0.0)
+                else {
+                    skip(kind, &format!("fxi {value} is not an .FX() stage index"));
+                    return None;
+                };
+                // The chains are numbered from ZERO and the last one
+                // is keyed 'main', so `fxi: 0` is the first `.FX()`
+                // stage rather than an alias for main.
+                let slot = index as usize;
+                if slot >= rustel_audio::MAX_FX_STAGES {
+                    skip(kind, &format!("fxi {index} is past the stage capacity"));
+                    return None;
+                }
+                // A stage that was never built simply never reads
+                // its bucket, dropping a modulator whose chain has no
+                // matching parameter.
+                Some(slot as u8)
+            }
+        };
+        let control = entry
+            .get("control")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(default_control);
+        let sub_control = entry
+            .get("subControl")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.is_empty());
+        let aim = |target, base, is_frequency, depth_scale| Aim {
+            target,
+            base,
+            is_frequency,
+            depth_scale,
+            fxi,
+        };
+        let found = match resolve_modulator_target(
+            kind,
+            control,
+            sub_control,
+            &lfo_ids,
+            &env_ids,
+            lfos,
+            envs,
+        ) {
+            ModulatorTarget::NotAModulator => {
+                if fxi.is_none()
+                    && let Some((target, base, depth_scale)) =
+                        resolve_insert_mod_target(object, control, sub_control, samples)
+                {
+                    Some(aim(target, base, false, depth_scale))
+                } else {
+                    let stage = fxi.and_then(|slot| {
+                        object
+                            .get("FX")
+                            .and_then(serde_json::Value::as_array)
+                            .and_then(|stages| stages.get(usize::from(slot)))
+                            .and_then(serde_json::Value::as_object)
+                    });
+                    resolve_target_in(stage.unwrap_or(object), control)
+                        .map(|(target, base, is_frequency)| aim(target, base, is_frequency, 1.0))
+                }
+            }
+            // Another modulator's rate is a param called `frequency`
+            // too; its depth, skew and the envelope's stages are not.
+            ModulatorTarget::Resolved(target, base) => {
+                let is_frequency = matches!(
+                    target,
+                    rustel_audio::ModTarget::LfoParam(_, rustel_audio::ModulatorParam::Rate)
+                );
+                Some(aim(target, base, is_frequency, 1.0))
+            }
+            ModulatorTarget::Missing => None,
+        };
+        if found.is_none() {
+            skip(
+                kind,
+                &format!("modulator target '{control}' is not modulatable natively yet"),
+            );
+        }
+        found
+    };
 
     // A modulator may name one declared after it, so the entries are walked
     // twice: everything that stands alone is built first, then everything
@@ -1125,104 +1262,21 @@ pub(super) fn modulator_controls_with_samples(
                 let Some(entry) = entry.as_object() else {
                     continue;
                 };
-                // `fxi` selects which chain a modulator aims at: the main
-                // one ('main', which is also the key of the LAST stage), or
-                // an `.FX()` stage by index. A stage that was never built has
-                // nothing to modulate and the modulator is dropped rather
-                // than silently landing on the main chain's parameter of the
-                // same name.
-                let fxi = match entry.get("fxi").filter(|value| !value.is_null()) {
-                    None => None,
-                    Some(serde_json::Value::String(name)) if name == "main" => None,
-                    Some(value) => {
-                        let Some(index) = value
-                            .as_f64()
-                            .or_else(|| value.as_str().and_then(|name| name.parse::<f64>().ok()))
-                            .filter(|index| index.fract() == 0.0 && *index >= 0.0)
-                        else {
-                            skip(kind, &format!("fxi {value} is not an .FX() stage index"));
-                            continue;
-                        };
-                        // The chains are numbered from ZERO and the last one
-                        // is keyed 'main', so `fxi: 0` is the first `.FX()`
-                        // stage rather than an alias for main.
-                        let slot = index as usize;
-                        if slot >= rustel_audio::MAX_FX_STAGES {
-                            skip(kind, &format!("fxi {index} is past the stage capacity"));
-                            continue;
-                        }
-                        // A stage that was never built simply never reads
-                        // its bucket, dropping a modulator whose chain has no
-                        // matching parameter.
-                        Some(slot as u8)
-                    }
-                };
-                let control = entry
-                    .get("control")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("lfo");
-                let sub_control = entry
-                    .get("subControl")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|name| !name.is_empty());
-                let resolved = match resolve_modulator_target(
-                    kind,
-                    control,
-                    sub_control,
-                    &lfo_ids,
-                    &env_ids,
-                    &lfos,
-                    &envs,
-                ) {
-                    ModulatorTarget::NotAModulator => {
-                        if fxi.is_none()
-                            && let Some((target, base, depth_scale)) =
-                                resolve_insert_mod_target(object, control, sub_control, samples)
-                        {
-                            Some((target, base, false, depth_scale))
-                        } else {
-                            let source = match fxi.and_then(|slot| {
-                                object
-                                    .get("FX")
-                                    .and_then(serde_json::Value::as_array)
-                                    .and_then(|stages| stages.get(usize::from(slot)))
-                                    .and_then(serde_json::Value::as_object)
-                            }) {
-                                Some(stage) => stage,
-                                None => object,
-                            };
-                            resolve_target_in(source, control)
-                                .map(|(target, base, is_freq)| (target, base, is_freq, 1.0))
-                        }
-                    }
-                    // Another modulator's rate is a param called `frequency`
-                    // too; its depth, skew and the envelope's stages are not.
-                    ModulatorTarget::Resolved(target, base) => Some((
-                        target,
-                        base,
-                        matches!(
-                            target,
-                            rustel_audio::ModTarget::LfoParam(
-                                _,
-                                rustel_audio::ModulatorParam::Rate
-                            )
-                        ),
-                        1.0,
-                    )),
-                    ModulatorTarget::Missing => None,
-                };
-                let Some((target, base, is_frequency, depth_scale)) = resolved else {
-                    skip(
-                        kind,
-                        &format!("modulator target '{control}' is not modulatable natively yet"),
-                    );
+                let Some(Aim {
+                    target,
+                    base,
+                    is_frequency,
+                    depth_scale,
+                    fxi,
+                }) = aim(kind, entry, "lfo", &lfos, &envs)
+                else {
                     continue;
                 };
                 // A param base of exactly 0 counts as 1.
                 let current = if base == 0.0 { 1.0 } else { base };
-                let depth_rel = entry_f64(entry, "depth").unwrap_or(1.0);
-                let depth =
-                    entry_f64(entry, "depthabs").unwrap_or(depth_rel * current) * depth_scale;
+                let number = |key: &str| setting(kind, entry, key);
+                let depth_rel = number("depth")?.unwrap_or(1.0);
+                let depth = number("depthabs")?.unwrap_or(depth_rel * current) * depth_scale;
                 let is_insert = matches!(target, rustel_audio::ModTarget::InsertParam { .. });
                 // Only frequency params >= 30 Hz get clamped to the audible
                 // range (relative to the base the mod ADDS to).
@@ -1242,17 +1296,17 @@ pub(super) fn modulator_controls_with_samples(
                 };
                 if out_len {
                     // LFO defaults and resolution.
-                    let dcoffset = entry_f64(entry, "dcoffset").unwrap_or(-0.5);
+                    let dcoffset = number("dcoffset")?.unwrap_or(-0.5);
                     let min = range_min.unwrap_or(dcoffset * depth);
                     let max = range_max.unwrap_or(dcoffset * depth + depth);
                     // frequency = sync !== undefined ? sync·cps : rate.
-                    let frequency = match entry_f64(entry, "sync") {
+                    let frequency = match number("sync")? {
                         Some(sync) => sync * cps,
-                        None => entry_f64(entry, "rate").unwrap_or(1.0),
+                        None => number("rate")?.unwrap_or(1.0),
                     };
-                    let retrig = entry_f64(entry, "retrig").unwrap_or(0.0);
+                    let retrig = number("retrig")?.unwrap_or(0.0);
                     let time = if retrig > 0.5 { 0.0 } else { musical_time };
-                    let phaseoffset = entry_f64(entry, "phaseoffset").unwrap_or(0.0);
+                    let phaseoffset = number("phaseoffset")?.unwrap_or(0.0);
                     let phase0 = (time * frequency + phaseoffset).rem_euclid(1.0);
                     let shape = match entry.get("shape") {
                         None | Some(serde_json::Value::Null) => 0u8,
@@ -1276,8 +1330,8 @@ pub(super) fn modulator_controls_with_samples(
                         phase0: checked_f32(phase0, "lfo phase")?,
                         depth: checked_f32(depth, "lfo depth")?,
                         dcoffset: checked_f32(dcoffset, "lfo dcoffset")?,
-                        skew: checked_f32(entry_f64(entry, "skew").unwrap_or(0.5), "lfo skew")?,
-                        curve: checked_f32(entry_f64(entry, "curve").unwrap_or(1.0), "lfo curve")?,
+                        skew: checked_f32(number("skew")?.unwrap_or(0.5), "lfo skew")?,
+                        curve: checked_f32(number("curve")?.unwrap_or(1.0), "lfo curve")?,
                         shape,
                         min: checked_f32(min, "lfo min")?,
                         max: checked_f32(max, "lfo max")?,
@@ -1296,34 +1350,16 @@ pub(super) fn modulator_controls_with_samples(
                     envs[slot_index] = Some(rustel_audio::EnvMod {
                         fxi,
                         target,
-                        attack_secs: checked_f32(
-                            entry_f64(entry, "attack").unwrap_or(0.005),
-                            "env attack",
-                        )?,
-                        decay_secs: checked_f32(
-                            entry_f64(entry, "decay").unwrap_or(0.14),
-                            "env decay",
-                        )?,
-                        sustain: checked_f32(
-                            entry_f64(entry, "sustain").unwrap_or(0.0),
-                            "env sustain",
-                        )?,
+                        attack_secs: checked_f32(number("attack")?.unwrap_or(0.005), "env attack")?,
+                        decay_secs: checked_f32(number("decay")?.unwrap_or(0.14), "env decay")?,
+                        sustain: checked_f32(number("sustain")?.unwrap_or(0.0), "env sustain")?,
                         release_secs: checked_f32(
-                            entry_f64(entry, "release").unwrap_or(0.1),
+                            number("release")?.unwrap_or(0.1),
                             "env release",
                         )?,
-                        a_curve: checked_f32(
-                            entry_f64(entry, "acurve").unwrap_or(0.0),
-                            "env acurve",
-                        )?,
-                        d_curve: checked_f32(
-                            entry_f64(entry, "dcurve").unwrap_or(0.0),
-                            "env dcurve",
-                        )?,
-                        r_curve: checked_f32(
-                            entry_f64(entry, "rcurve").unwrap_or(0.0),
-                            "env rcurve",
-                        )?,
+                        a_curve: checked_f32(number("acurve")?.unwrap_or(0.0), "env acurve")?,
+                        d_curve: checked_f32(number("dcurve")?.unwrap_or(0.0), "env dcurve")?,
+                        r_curve: checked_f32(number("rcurve")?.unwrap_or(0.0), "env rcurve")?,
                         depth: checked_f32(depth, "env depth")?,
                         min: checked_f32(min, "env min")?,
                         max: checked_f32(max, "env max")?,
@@ -1365,9 +1401,8 @@ pub(super) fn modulator_controls_with_samples(
         filter_lfo(kind, gate, target, &mut filter_slot, &mut lfos)?;
     }
 
-    // Bus modulators, walked last and on their own: their signal is another
-    // pattern's audio rather than another modulator, so nothing here can name
-    // a slot that does not exist yet.
+    // Bus modulators, walked last: one can aim at an LFO or an envelope, and
+    // none of those can aim at a bus modulator.
     if let Some(serde_json::Value::Object(map)) = object.get("bmod") {
         let mut slot = 0usize;
         for (id, entry) in map {
@@ -1377,7 +1412,8 @@ pub(super) fn modulator_controls_with_samples(
             let Some(entry) = entry.as_object() else {
                 continue;
             };
-            let Some(bus) = entry_f64(entry, "bus").or_else(|| entry_f64(entry, "b")) else {
+            let number = |key: &str| setting("bmod", entry, key);
+            let Some(bus) = number("bus")?.or(number("b")?) else {
                 skip("bmod", "a bus modulator names no bus");
                 continue;
             };
@@ -1391,24 +1427,14 @@ pub(super) fn modulator_controls_with_samples(
                 );
                 continue;
             }
-            let control = entry
-                .get("control")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("gain");
-            let sub_control = entry
-                .get("subControl")
-                .and_then(serde_json::Value::as_str)
-                .filter(|name| !name.is_empty());
-            let resolved = resolve_insert_mod_target(object, control, sub_control, samples)
-                .or_else(|| {
-                    resolve_target_in(object, control)
-                        .map(|(target, base, _is_freq)| (target, base, 1.0))
-                });
-            let Some((target, base, depth_scale)) = resolved else {
-                skip(
-                    "bmod",
-                    &format!("modulator target '{control}' is not modulatable natively yet"),
-                );
+            let Some(Aim {
+                target,
+                base,
+                depth_scale,
+                fxi,
+                ..
+            }) = aim("bmod", entry, "gain", &lfos, &envs)
+            else {
                 continue;
             };
             if slot >= rustel_audio::MAX_VOICE_MODS {
@@ -1418,8 +1444,8 @@ pub(super) fn modulator_controls_with_samples(
             // A param base of exactly 0 counts as 1, and depthabs wins over
             // the relative depth.
             let current = if base == 0.0 { 1.0 } else { base };
-            let depth_rel = entry_f64(entry, "depth").unwrap_or(1.0);
-            let depth = entry_f64(entry, "depthabs").unwrap_or(depth_rel * current) * depth_scale;
+            let depth_rel = number("depth")?.unwrap_or(1.0);
+            let depth = number("depthabs")?.unwrap_or(depth_rel * current) * depth_scale;
             let is_insert = matches!(target, rustel_audio::ModTarget::InsertParam { .. });
             // A bus modulator takes no range. `connectBusModulator` builds the
             // clamp (a waveshaper carrying `clamp(x·max, min, max)`) and then
@@ -1429,13 +1455,13 @@ pub(super) fn modulator_controls_with_samples(
             // clamped, because each passes its range into the worklet.
             let (min, max) = (f64::NEG_INFINITY, f64::INFINITY);
             bus_mods[slot] = Some(rustel_audio::BusMod {
-                fxi: None,
+                fxi,
                 bus: bus as u8,
                 target,
                 // `/0.3` is the bus signal's fixed normalisation, not a
                 // tuning choice: `gainNode(sign(depth)·|depth| / 0.3)`.
                 depth: checked_f32(depth / 0.3, "bmod depth")?,
-                dc: checked_f32(entry_f64(entry, "dc").unwrap_or(0.0), "bmod dc")?,
+                dc: checked_f32(number("dc")?.unwrap_or(0.0), "bmod dc")?,
                 min: min as f32,
                 max: max as f32,
                 param_base: checked_f32(if is_insert { base } else { current }, "bmod param base")?,
@@ -1459,7 +1485,7 @@ mod lfo_time_base_tests {
             "cutoff": 800, "lprate": 3, "tremolo": 5, "phaserrate": 2,
             "lfo": {
                 "free": { "control": "cutoff", "rate": 7 },
-                "held": { "control": "cutoff", "rate": 7, "retrig": 1 }
+                "held": { "control": "cutoff", "rate": 7, "retrig": true }
             },
             "FX": [{ "tremolo": 5, "phaserrate": 2 }]
         });

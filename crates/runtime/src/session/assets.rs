@@ -144,7 +144,15 @@ impl Session {
     /// producer's turn. A miss is not an error: the first hits are skipped
     /// and the sound enters later.
     pub fn warm_sounds_in_source(&mut self, source: &str) -> usize {
-        let names = crate::sounds::to_warm(source, self.prebake_selects_variants);
+        self.warm_sounds(&crate::sounds::to_warm(
+            source,
+            self.prebake_selects_variants,
+        ))
+    }
+
+    /// [`Self::warm_sounds_in_source`] for names already read from a text, as
+    /// [`crate::sounds::to_warm`] spells them.
+    pub fn warm_sounds(&mut self, names: &[String]) -> usize {
         if names.is_empty() {
             return 0;
         }
@@ -155,7 +163,7 @@ impl Session {
             return 0;
         };
         let access = self.score_sample_access_for(self.next_origin);
-        let files = match library.warm_score_sounds_async(&names, &access) {
+        let files = match library.warm_score_sounds_async(names, &access) {
             Ok(crate::samples::PrefetchStatus::Requested(files)) => files,
             Ok(crate::samples::PrefetchStatus::Deferred)
             | Ok(crate::samples::PrefetchStatus::Unknown) => 0,
@@ -190,6 +198,13 @@ impl Session {
     /// Checked form of [`Self::prefetch_sounds`] for clients that own their
     /// diagnostic surface and must not write behind a full-screen UI.
     pub fn prefetch_sounds_checked(&mut self, names: &[String]) -> Result<usize, RuntimeError> {
+        // A SynthDef is a sound with no file.
+        #[cfg(feature = "supercollider")]
+        let names = &{
+            let synths = self.supercollider_preset_names();
+            let sounds = names.iter().filter(|name| !synths.contains(name));
+            sounds.cloned().collect::<Vec<_>>()
+        };
         if names.is_empty() {
             return Ok(0);
         }
@@ -845,6 +860,21 @@ mod tests {
 
         use super::*;
         use crate::session::test_support::session_with_sample_origin;
+
+        #[cfg(feature = "supercollider")]
+        #[test]
+        fn a_synthdef_is_no_missing_sound() {
+            let mut session = session_with_sample_origin("http://127.0.0.1:9");
+            session.set_direct_diagnostic_logging(false);
+            session.samples = Some(Arc::new(crate::samples::SampleLibrary::empty()));
+            session
+                .evaluate("scd`SynthDef(\\bell, { SinOsc.ar(440) }).add;`; s('bell')")
+                .expect("the score installs");
+            session.prefetch_sounds(&["bell".to_owned(), "belll".to_owned()]);
+            let failures = session.take_sample_failures();
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert!(failures[0].message.contains("\"belll\""), "{failures:?}");
+        }
 
         /// Updates made while the loader is busy install at once and say nothing
         /// about the wait. Their `samples()` registrations, a warm-up and a blocking

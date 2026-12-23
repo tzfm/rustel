@@ -145,6 +145,11 @@ fn chunk_back_into_compress_focus_zoom_and_geometry_helpers_match_strudel() {
     assert_eq!(obj.get("w"), Some(&Value::F64(0.4)));
     assert_eq!(obj.get("h"), Some(&Value::F64(0.1)));
 
+    let set = eval_haps(&runtime, "s('bd').x(0.5).w(0.8).rescale(2)");
+    let obj = set[0].value.as_object().expect("controls");
+    assert_eq!(obj.get("x"), Some(&Value::F64(1.0)));
+    assert_eq!(obj.get("w"), Some(&Value::F64(1.6)));
+
     let moved = eval_haps(&runtime, "pure({ x: 0.2, y: 0.5 }).moveXY(0.25, -0.1)");
     let obj = moved[0].value.as_object().expect("moved object");
     assert!((obj.get("x").and_then(Value::as_f64).unwrap() - 0.45).abs() < 1e-9);

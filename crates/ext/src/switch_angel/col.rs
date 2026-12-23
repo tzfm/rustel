@@ -8,7 +8,7 @@ use crate::{CallableSurface, PatternCallable, PatternCallableBehavior};
 pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
     "col",
     "choose one of seven display colors",
-    "Maps a patterned selector across Switch Angel's seven-color hex palette (#50d1f8, #E91E63, #8EDF5F, #995CD0, #EC7744, #5549B7, #F9E03D), clamped at the ends, and writes the chosen color into the color control. With no selector no events survive the pick.",
+    "Maps a patterned selector across Switch Angel's seven-color hex palette (#50d1f8, #E91E63, #8EDF5F, #995CD0, #EC7744, #5549B7, #F9E03D), clamped at the ends, and writes the chosen color into the color control. Without a selector the query is an error.",
     params: [ReferenceParam {
         name: "selector",
         r#type: "number | Pattern",

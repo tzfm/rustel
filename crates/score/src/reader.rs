@@ -1054,11 +1054,21 @@ impl<'s, F: Fn(&str) -> CallForm> Reader<'s, F> {
         reading: (bool, usize),
         paren: bool,
     ) -> Option<()> {
-        let inner = std::mem::replace(&mut value.expr, ScoreExpr::Number(0.0));
-        let form = match &inner {
+        let form = match &value.expr {
             ScoreExpr::Name(callee) => (self.form_of)(self.held.text(*callee)),
-            _ => CallForm::Written,
+            // A member in parentheses, called.
+            ScoreExpr::Member { .. } => CallForm::Written,
+            _ => CallForm::Other,
         };
+        // The reader gives the call up at its `(`: the arguments and the
+        // gap after them can end on a later line.
+        if form == CallForm::Other {
+            if paren {
+                self.at = self.last;
+            }
+            return None;
+        }
+        let inner = std::mem::replace(&mut value.expr, ScoreExpr::Number(0.0));
         // Only a call for the page opens one: the counter is no work of
         // the calls a score is made of.
         let arguments = if form == CallForm::Page {
@@ -1072,7 +1082,7 @@ impl<'s, F: Fn(&str) -> CallForm> Reader<'s, F> {
         let (arguments, height) = arguments?;
         let written = self.written(start, reading);
         match inner {
-            ScoreExpr::Name(callee) if form != CallForm::Other => {
+            ScoreExpr::Name(callee) => {
                 value.expr = ScoreExpr::Call {
                     callee,
                     arguments,
@@ -1080,7 +1090,6 @@ impl<'s, F: Fn(&str) -> CallForm> Reader<'s, F> {
                 };
                 value.height = height + 1;
             }
-            // A member in parentheses, called.
             ScoreExpr::Member { object, property } => {
                 value.expr = ScoreExpr::Method {
                     receiver: object,
@@ -2315,7 +2324,7 @@ mod tests {
     #[test]
     fn the_line_of_a_call_the_reader_leaves_is_of_its_paren() {
         let form = |name: &str| match name {
-            "K" => CallForm::Other,
+            "K" | "slider" => CallForm::Other,
             "scope" => CallForm::Widget { slot: true },
             "all" | "each" => CallForm::Page,
             _ => CallForm::Written,
@@ -2331,6 +2340,10 @@ mod tests {
             left_at("each(\n  s(\"bd\").scope(\n    1\n  )\n)", form),
             Some(2)
         );
+        // A call of a name, and a call of what a call gives.
+        assert_eq!(left_at("a(1)\nslider(\n  1\n)\n\nb(2)", form), Some(2));
+        assert_eq!(left_at("a(1)\nslider(1)\n", form), Some(2));
+        assert_eq!(left_at("a(1)(2)\n\nb(3)", form), Some(1));
     }
 
     #[test]

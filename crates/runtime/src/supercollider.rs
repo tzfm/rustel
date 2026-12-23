@@ -132,7 +132,7 @@ pub(crate) struct SuperColliderInsert {
 
 impl SuperColliderInsert {
     pub(crate) fn new(key: InsertKey, spec: &ScProgramSpec, sample_rate: f64) -> Self {
-        let has_persistent = !spec.persistent_nodes.is_empty();
+        let has_persistent = !spec.heard_nodes().is_empty();
         let tail_frames = if has_persistent {
             0
         } else {
@@ -146,7 +146,7 @@ impl SuperColliderInsert {
         let persistent_grace_frames = (sample_rate * 0.025).max(1.0) as u32;
         let persistent_fade_total = ((sample_rate * 0.005).round() as u32).max(1);
         let has_explicit_crossfade = spec
-            .persistent_nodes
+            .heard_nodes()
             .iter()
             .any(|n| n.fade_time_secs > 0.0 && n.previous_graph.is_some());
         Self {
@@ -359,7 +359,8 @@ impl OrbitInsert for SuperColliderInsert {
 
     fn score(&mut self, score: u64, frames: u32) {
         match ScCommand::decode(score, self.persistent_default_lease_frames) {
-            Some(ScCommand::PersistentPing { lease_frames }) => {
+            // Without a node to hear, a ping only keeps the insert awake.
+            Some(ScCommand::PersistentPing { lease_frames }) if self.has_persistent => {
                 let lease = lease_frames.saturating_add(self.persistent_grace_frames);
                 if let Some((_, existing)) = self.pings[..self.ping_count]
                     .iter_mut()
@@ -380,7 +381,7 @@ impl OrbitInsert for SuperColliderInsert {
                     }
                 }
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -622,7 +623,7 @@ impl ScRegistry {
             } else {
                 (Vec::new(), ScConsumedControls::default(), false)
             };
-            let node_persistent = spec.is_some_and(|s| !s.persistent_nodes.is_empty());
+            let node_persistent = spec.is_some_and(|s| !s.heard_nodes().is_empty());
             has_persistent |= node_persistent;
             if let Some(name) = preset_names.get(idx) {
                 name_to_idx.entry(name.clone()).or_insert(idx);
@@ -729,17 +730,7 @@ impl ScRegistry {
         // `.scd` score events without explicit `\amp` default to 0.5 to leave headroom
         // for polyphonic SynthDefs; Strudel events keep their standard 1.0 gain scale.
         let default_gain = if from_scd_index { 0.5 } else { 1.0 };
-        let base_gain = request
-            .value
-            .get("gain")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(default_gain);
-        let vel = request
-            .value
-            .get("velocity")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(1.0);
-        let gain = (base_gain * vel).clamp(0.0, 4.0);
+        let gain = (request.gain.unwrap_or(default_gain) * request.velocity).clamp(0.0, 4.0);
         let gate_scale = request
             .value
             .get("legato")
@@ -800,27 +791,19 @@ impl ScRegistry {
                 }
             };
 
-            if let Some(pan) = request.value.get("pan").and_then(serde_json::Value::as_f64)
+            let number = |name: &str| request.value.get(name).and_then(rustel_voice::numeric);
+            if let Some(pan) = number("pan")
                 && let Some(id) = find_param(&["pan"])
             {
                 // Strudel pan is 0..1 (0.5 center), SC Pan2 is -1..1 (0 center).
                 push_param(id, (pan.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(-1.0, 1.0));
             }
-            if let Some(cutoff) = request
-                .value
-                .get("lpf")
-                .or_else(|| request.value.get("cutoff"))
-                .and_then(serde_json::Value::as_f64)
+            if let Some(cutoff) = number("lpf").or_else(|| number("cutoff"))
                 && let Some(id) = find_param(&["cutoff", "lpf", "ffreq", "cut", "cf"])
             {
                 push_param(id, cutoff);
             }
-            if let Some(q) = request
-                .value
-                .get("lpq")
-                .or_else(|| request.value.get("resonance"))
-                .and_then(serde_json::Value::as_f64)
-            {
+            if let Some(q) = number("lpq").or_else(|| number("resonance")) {
                 if let Some(id) = find_param(&["res", "lpq", "resonance"]) {
                     push_param(id, q);
                 } else if let Some(id) = find_param(&["rq"])
@@ -829,21 +812,12 @@ impl ScRegistry {
                     push_param(id, (1.0 / q).clamp(0.05, 1.0));
                 }
             }
-            if let Some(hpf) = request
-                .value
-                .get("hpf")
-                .or_else(|| request.value.get("hcutoff"))
-                .and_then(serde_json::Value::as_f64)
+            if let Some(hpf) = number("hpf").or_else(|| number("hcutoff"))
                 && let Some(id) = find_param(&["hpf", "hcutoff"])
             {
                 push_param(id, hpf);
             }
-            if let Some(hq) = request
-                .value
-                .get("hpq")
-                .or_else(|| request.value.get("hresonance"))
-                .and_then(serde_json::Value::as_f64)
-            {
+            if let Some(hq) = number("hpq").or_else(|| number("hresonance")) {
                 if let Some(id) = find_param(&["hpq", "hresonance", "hres"]) {
                     push_param(id, hq);
                 } else if let Some(id) = find_param(&["hrq"])
@@ -852,21 +826,12 @@ impl ScRegistry {
                     push_param(id, (1.0 / hq).clamp(0.05, 1.0));
                 }
             }
-            if let Some(bpf) = request
-                .value
-                .get("bpf")
-                .or_else(|| request.value.get("bandf"))
-                .and_then(serde_json::Value::as_f64)
+            if let Some(bpf) = number("bpf").or_else(|| number("bandf"))
                 && let Some(id) = find_param(&["bpf", "bandf", "bcutoff"])
             {
                 push_param(id, bpf);
             }
-            if let Some(bq) = request
-                .value
-                .get("bpq")
-                .or_else(|| request.value.get("bandq"))
-                .and_then(serde_json::Value::as_f64)
-            {
+            if let Some(bq) = number("bpq").or_else(|| number("bandq")) {
                 if let Some(id) = find_param(&["bpq", "bandq", "bres"]) {
                     push_param(id, bq);
                 } else if let Some(id) = find_param(&["brq"])
@@ -880,7 +845,7 @@ impl ScRegistry {
                 ("decay", &["decay", "dec"][..]),
                 ("sustain", &["sustain", "sus"][..]),
                 ("release", &["release", "rel"][..]),
-                ("fm", &["fm", "modIndex", "index"][..]),
+                ("fmi", &["fm", "modIndex", "index"][..]),
                 ("fmh", &["fmh", "modRatio", "ratio"][..]),
                 ("distort", &["distort", "drive"][..]),
                 ("detune", &["detune"][..]),
@@ -889,10 +854,7 @@ impl ScRegistry {
                 ("rate", &["rate"][..]),
                 ("speed", &["rate", "speed"][..]),
             ] {
-                if let Some(v) = request
-                    .value
-                    .get(strudel_key)
-                    .and_then(serde_json::Value::as_f64)
+                if let Some(v) = number(strudel_key)
                     && let Some(id) = find_param(sc_names)
                 {
                     push_param(id, v);
@@ -924,7 +886,7 @@ impl ScRegistry {
                 ) {
                     continue;
                 }
-                if let Some(val) = v.as_f64()
+                if let Some(val) = rustel_voice::numeric(v)
                     && let Some(id) = param_names.iter().position(|p| p == k).map(|i| i as u32)
                 {
                     push_param(id, val);
@@ -1454,7 +1416,10 @@ fn specs_equivalent(a: &ScProgramSpec, b: &ScProgramSpec) -> bool {
         || a.external_amp != b.external_amp
         || a.synth_def != b.synth_def
         || a.post_filters != b.post_filters
+        || a.param_names != b.param_names
+        || a.control_values != b.control_values
         || a.persistent_nodes.len() != b.persistent_nodes.len()
+        || a.sources != b.sources
         || a.buffers.len() != b.buffers.len()
     {
         return false;
@@ -1823,6 +1788,8 @@ mod tests {
         let controls = registry
             .resolve_request(&ScVoiceRequest {
                 value: &map,
+                gain: None,
+                velocity: 1.0,
                 frequency: 110.0,
                 duration_secs: 1.0,
                 sample_rate: 48_000,

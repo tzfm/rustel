@@ -234,7 +234,7 @@ impl ProgramCompiler {
                 }
                 eval_top_binary(*op, l, r, expr)
             }
-            ExprKind::Call { callee, args } => self.eval_top_call(callee, args, expr.span),
+            ExprKind::Call { callee, args } => self.eval_top_call(callee, args, expr),
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -358,20 +358,32 @@ impl ProgramCompiler {
         }
     }
 
+    /// The values of a call, each in the place of its parameter.
     fn eval_bound_call_args(
         &mut self,
+        params: &[Param],
         args: &[Arg],
         unpack_array: bool,
-    ) -> Result<Vec<TopVal>, Diagnostic> {
+    ) -> Result<Vec<Option<TopVal>>, Diagnostic> {
         if unpack_array && args.len() == 1 {
             return match self.eval_top_value(&args[0].value)? {
-                TopVal::Array(items) => Ok(items),
-                other => Ok(vec![other]),
+                TopVal::Array(items) => Ok(items.into_iter().map(Some).collect()),
+                other => Ok(vec![Some(other)]),
             };
         }
         let mut bound = Vec::with_capacity(args.len());
-        for a in args {
-            bound.push(self.eval_top_value(&a.value)?);
+        for (i, a) in args.iter().enumerate() {
+            let slot = match &a.name {
+                None => i,
+                Some(name) => match params.iter().position(|p| p.name == *name) {
+                    Some(slot) => slot,
+                    None => continue,
+                },
+            };
+            if bound.len() <= slot {
+                bound.resize(slot + 1, None);
+            }
+            bound[slot] = Some(self.eval_top_value(&a.value)?);
         }
         Ok(bound)
     }
@@ -381,7 +393,7 @@ impl ProgramCompiler {
         params: &[Param],
         body: &[Stmt],
         env: &HashMap<String, TopVal>,
-        bound: Vec<TopVal>,
+        bound: Vec<Option<TopVal>>,
         span: Span,
     ) -> Result<TopVal, Diagnostic> {
         let mut saved: Vec<(String, Option<TopVal>)> = Vec::with_capacity(env.len());
@@ -436,14 +448,14 @@ impl ProgramCompiler {
         orig: &Expr,
     ) -> Result<TopVal, Diagnostic> {
         if let ExprKind::Block { params, body } = &receiver.kind {
-            let bound = self.eval_bound_call_args(args, unpack_array)?;
+            let bound = self.eval_bound_call_args(params, args, unpack_array)?;
             return self.call_block(params, body, bound, orig.span);
         }
         let recv_val = self.eval_top_value(receiver)?;
         match recv_val {
             TopVal::Expr(expr) => {
                 if let ExprKind::Block { params, body } = &expr.kind {
-                    let bound = self.eval_bound_call_args(args, unpack_array)?;
+                    let bound = self.eval_bound_call_args(params, args, unpack_array)?;
                     self.call_block(params, body, bound, orig.span)
                 } else {
                     if self.call_depth >= MAX_CALL_DEPTH {
@@ -459,20 +471,21 @@ impl ProgramCompiler {
                 }
             }
             TopVal::Closure { params, body, env } => {
-                let bound = self.eval_bound_call_args(args, unpack_array)?;
+                let bound = self.eval_bound_call_args(&params, args, unpack_array)?;
                 self.invoke_closure(&params, &body, &env, bound, orig.span)
             }
             other => Ok(other),
         }
     }
 
-    /// Run a block with positional parameter bindings, guarding recursion depth and
+    /// Run a block with one value for each parameter, guarding recursion depth and
     /// restoring only the bound parameters on every exit path (including errors).
+    /// A parameter without a value takes its default.
     pub(super) fn call_block(
         &mut self,
         params: &[Param],
         body: &[Stmt],
-        bound_args: Vec<TopVal>,
+        bound_args: Vec<Option<TopVal>>,
         span: Span,
     ) -> Result<TopVal, Diagnostic> {
         if self.call_depth >= MAX_CALL_DEPTH {
@@ -485,7 +498,7 @@ impl ProgramCompiler {
         let mut saved: Vec<(String, Option<TopVal>)> = Vec::with_capacity(params.len());
         let mut bind_err: Option<Diagnostic> = None;
         for (i, p) in params.iter().enumerate() {
-            let val = if let Some(v) = bound_args.get(i) {
+            let val = if let Some(Some(v)) = bound_args.get(i) {
                 v.clone()
             } else if let Some(def) = &p.default {
                 match self.eval_top_value(def) {
@@ -541,7 +554,7 @@ impl ProgramCompiler {
         self.call_block(
             params,
             body,
-            vec![item, TopVal::Num(idx as f64)],
+            vec![Some(item), Some(TopVal::Num(idx as f64))],
             cb_expr.span,
         )
     }
@@ -555,7 +568,7 @@ impl ProgramCompiler {
         let ExprKind::Block { params, body } = &cb_expr.kind else {
             return Ok(acc);
         };
-        self.call_block(params, body, vec![acc, item], cb_expr.span)
+        self.call_block(params, body, vec![Some(acc), Some(item)], cb_expr.span)
     }
 
     pub(super) fn eval_block_or_value(&mut self, expr: &Expr) -> Result<TopVal, Diagnostic> {
@@ -621,21 +634,7 @@ impl ProgramCompiler {
                         res = self.eval_top_expr(e).map(|()| TopVal::Nil);
                     }
                     ExprKind::MethodCall { method, .. }
-                        if matches!(
-                            method.as_str(),
-                            "play"
-                                | "add"
-                                | "store"
-                                | "load"
-                                | "stop"
-                                | "clear"
-                                | "set"
-                                | "xset"
-                                | "free"
-                                | "release"
-                                | "fork"
-                                | "do"
-                        ) =>
+                        if matches!(method.as_str(), "add" | "store" | "load" | "do") =>
                     {
                         res = self.eval_top_expr(e).map(|()| TopVal::Nil);
                     }
@@ -681,7 +680,7 @@ impl ProgramCompiler {
         let _ = self.call_block(
             params,
             body,
-            vec![item, TopVal::Num(idx as f64)],
+            vec![Some(item), Some(TopVal::Num(idx as f64))],
             cb_expr.span,
         )?;
         Ok(())

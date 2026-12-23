@@ -282,19 +282,17 @@ register('glitch', (amount, pat) => {
   return new Pattern((state) => {
     const seed = typeof state.controls.randSeed === 'number' ? state.controls.randSeed : 0;
     const output = [];
-    const outerHaps = amount.query(state);
-    for (let amountIndex = 0; amountIndex < outerHaps.length; amountIndex++) {
-      const outer = outerHaps[amountIndex];
+    const drawn = new Map();
+    for (const outer of amount.query(state)) {
       const amt = Number(outer.value);
-      const innerHaps = pat.query(state.setSpan(outer.part));
-      for (let hapIndex = 0; hapIndex < innerHaps.length; hapIndex++) {
-        const inner = innerHaps[hapIndex];
-        const t = Number(inner.wholeOrPart().begin);
-        const stream = seed + 65537 + amountIndex * 1009 + hapIndex * 9973;
+      for (const inner of pat.query(state.setSpan(outer.part))) {
         let value = inner.value;
         if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
           const keys = Object.keys(value);
-          const random = getRandsAtTime(t, keys.length * 2, stream);
+          const t = Number(inner.wholeOrPart().begin);
+          const before = drawn.get(t) ?? 0;
+          drawn.set(t, before + 1);
+          const random = getRandsAtTime(t, keys.length * 2, seed + 65537 + before * 9973);
           const next = { ...value };
           let cursor = 0;
           for (const key of keys) {
@@ -354,16 +352,14 @@ register('humanize', (amount, pat) => {
   return new Pattern((state) => {
     const seed = typeof state.controls.randSeed === 'number' ? state.controls.randSeed : 0;
     const output = [];
-    const outerHaps = amount.query(state);
-    for (let amountIndex = 0; amountIndex < outerHaps.length; amountIndex++) {
-      const outer = outerHaps[amountIndex];
+    const drawn = new Map();
+    for (const outer of amount.query(state)) {
       const amt = clamp(Number(outer.value), 0, 1);
-      const innerHaps = pat.query(state.setSpan(outer.part));
-      for (let hapIndex = 0; hapIndex < innerHaps.length; hapIndex++) {
-        const inner = innerHaps[hapIndex];
+      for (const inner of pat.query(state.setSpan(outer.part))) {
         const t = Number(inner.wholeOrPart().begin);
-        const stream = seed + 131071 + amountIndex * 1009 + hapIndex * 9973;
-        const [r0, r1] = getRandsAtTime(t, 2, stream);
+        const before = drawn.get(t) ?? 0;
+        drawn.set(t, before + 1);
+        const [r0, r1] = getRandsAtTime(t, 2, seed + 131071 + before * 9973);
         const offset = Fraction(0.1 * amt * (2 * r0 - 1));
         const velDelta = 0.5 * amt * (2 * r1 - 1);
         const moved = inner.withSpan((span) => span.withTime((pos) => pos.add(offset)));

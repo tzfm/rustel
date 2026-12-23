@@ -44,16 +44,10 @@ pub(super) fn distort_free<'js>(
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
     algorithm: &'static str,
 ) -> NativeResult<'js> {
-    let (piped, args) = if args.0.len() >= 3
-        || (args.0.len() == 2
-            && args
-                .0
-                .last()
-                .map_or(Ok(false), super::super::mondo::holds_controls)?)
-    {
+    let (piped, args) = if args.0.len() >= 3 {
         super::piped(&args.0)
     } else {
-        (None, args.0.as_slice())
+        super::piped_controls(&args.0)?
     };
     let (receiver, mut sidecars) = match piped {
         Some((pattern, sidecar)) => (pattern, vec![sidecar]),
@@ -87,6 +81,20 @@ pub(super) fn append_pattern_value(left: &Value, right: &Value) -> Value {
     Value::list(values)
 }
 
+fn joined_lists(left: &Value, right: &Value) -> Value {
+    match (left, right) {
+        (Value::List(left), Value::List(right)) => {
+            Value::list(left.iter().chain(right.iter()).cloned().collect())
+        }
+        _ => append_pattern_value(left, right),
+    }
+}
+
+/// The pattern of lists that a value or an array of values gives.
+///
+/// Constants next to each other make one list, and the lists join in pairs. A
+/// chain with one link for each value would nest too deep for a query of a
+/// long array, and would copy the list at each link.
 fn reify_pattern_list<'js>(
     ctx: &Ctx<'js>,
     value: &rquickjs::Value<'js>,
@@ -95,14 +103,42 @@ fn reify_pattern_list<'js>(
         let (pattern, sidecar) = reify_bridged(ctx, value)?;
         return Ok((pattern, vec![sidecar]));
     };
-    let mut result = rustel_core::pure(Value::list(Vec::new()));
+    let constant_list = |values| rustel_core::pure(Value::list(values));
     let mut sidecars = reserve_js_array(ctx, js_array_len(array)?)?;
+    let mut lists = Vec::new();
+    let mut constants = Vec::new();
     for value in array.iter::<rquickjs::Value>() {
         let (pattern, sidecar) = reify_bridged(ctx, &value?)?;
         sidecars.push(sidecar);
-        result = result.app_both_with(pattern, append_pattern_value);
+        match pattern.as_unplaced_pure() {
+            Some(value @ (Value::F64(_) | Value::Str(_) | Value::Bool(_))) => constants.push(value),
+            _ => {
+                // The first list is a constant, also when it is empty: it
+                // cuts a value longer than a cycle at the cycle.
+                if lists.is_empty() || !constants.is_empty() {
+                    lists.push(constant_list(std::mem::take(&mut constants)));
+                }
+                lists.push(
+                    pattern
+                        .fmap(|value| Value::list(vec![rustel_core::materialize_js_value(value)])),
+                );
+            }
+        }
     }
-    Ok((result, sidecars))
+    if lists.is_empty() || !constants.is_empty() {
+        lists.push(constant_list(constants));
+    }
+    while lists.len() > 1 {
+        let mut halves = lists.into_iter();
+        lists = Vec::with_capacity(halves.len().div_ceil(2));
+        while let Some(left) = halves.next() {
+            lists.push(match halves.next() {
+                Some(right) => left.app_both_with(right, joined_lists),
+                None => left,
+            });
+        }
+    }
+    Ok((lists.remove(0), sidecars))
 }
 
 fn with_list_control(pattern: Pattern, values: Pattern, name: &'static str) -> Pattern {

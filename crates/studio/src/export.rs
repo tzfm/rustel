@@ -1016,6 +1016,15 @@ fn render(
     }
     let mut session = Session::with_config(config).map_err(|error| error.to_string())?;
     let audio = settings.format.is_audio();
+    // The export chord stops each step before the first frame. The step gives
+    // its own error for that, and the export ends with no file.
+    let failed = |error: String| {
+        if finish.load(Ordering::Relaxed) {
+            rustel_runtime::RENDER_ENDED_BEFORE_AUDIO.to_owned()
+        } else {
+            error
+        }
+    };
     if !shared {
         // Seed cached files before setups can request them again.
         session.restore_csound_snapshot(&score.csound);
@@ -1046,8 +1055,8 @@ fn render(
                 continue;
             }
             session
-                .evaluate_prebake(setup)
-                .map_err(|error| format!("prebake ({}): {error}", scope.label()))?;
+                .evaluate_prebake_cancellable(setup, finish)
+                .map_err(|error| failed(format!("prebake ({}): {error}", scope.label())))?;
         }
         // Keep setup additions, with accepted definitions taking precedence.
         let mut csound = session.csound_snapshot();
@@ -1060,15 +1069,10 @@ fn render(
     // it, rather than written as a silent file.
     session.set_next_origin(score.origin);
     session
-        .evaluate_playable_cancellable(
-            &score.source,
-            score.language,
-            &std::sync::atomic::AtomicBool::new(false),
-        )
-        .map_err(|error| error.to_string())?;
+        .evaluate_playable_cancellable(&score.source, score.language, finish)
+        .map_err(|error| failed(error.to_string()))?;
     if audio {
-        let sounds = rustel_runtime::sounds::in_score(&score.source);
-        session.prefetch_sounds(&sounds);
+        session.warm_sounds_in_source(&score.language.as_strudel(&score.source));
         // The export chord ends this wait. No frame exists yet, so the
         // export ends with no file.
         let _ = session.wait_for_sample_loads_until(SAMPLE_WAIT, || finish.load(Ordering::Relaxed));

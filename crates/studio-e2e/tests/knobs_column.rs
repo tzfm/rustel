@@ -578,6 +578,39 @@ fn drag_rail(studio: &mut Hermetic, label: &str, fractions: &[f64], pause_mid_dr
     );
 }
 
+/// Undo and redo bring back the text that plays, so the rail stays live: after
+/// a typed edit, and after a move of the rail itself.
+#[test]
+fn a_rail_stays_live_through_undo_and_redo() {
+    let mut studio = studio_over("$: note(\"c3 e3 g3\").s(\"sawtooth\").pan(0.5)");
+    open_knobs(&mut studio);
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.settle();
+    assert!(rail_is_live(&mut studio, "pan"));
+
+    studio.press(KeyCode::Backspace, KeyModifiers::NONE);
+    studio.settle();
+    assert!(studio.score().contains("pan(0.)"), "{}", studio.score());
+    studio.chord("ctrl+z");
+    studio.settle();
+    assert!(studio.score().contains("pan(0.5)"), "{}", studio.score());
+    assert!(rail_is_live(&mut studio, "pan"), "after a typed edit");
+
+    drag_rail(&mut studio, "pan", &[0.5, 0.8], false);
+    studio.settle();
+    let moved = studio.score();
+    assert!(!moved.contains("pan(0.5)"), "{moved}");
+    for (chord, live_text) in [("ctrl+z", None), ("ctrl+y", Some(&moved))] {
+        studio.chord(chord);
+        studio.settle();
+        match live_text {
+            Some(text) => assert_eq!(&studio.score(), text),
+            None => assert!(studio.score().contains("pan(0.5)"), "{}", studio.score()),
+        }
+        assert!(rail_is_live(&mut studio, "pan"), "after {chord}");
+    }
+}
+
 /// Real-engine regression for issue #364: a multiline vsti + vst chain ending
 /// in `._pianoroll()` with auto-evaluate off must keep every knob live across
 /// multi-step mouse drags, rapid multi-knob switches, length-changing edits,

@@ -429,10 +429,14 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         notice.contains("Rustel Fixture Tone is an instrument: use .vsti()"),
         "{notice}"
     );
-    // Check fails a plugin, a preset or a parameter the render skips.
+    // Check fails a plugin, a preset or a parameter the render skips. It says
+    // the same with no sample library.
     let check = |call: &str| {
-        let output = run(&["check", "-e", &format!(r#"note("c3").s("sine"){call}"#)]);
+        let score = format!(r#"note("c3").s("sine"){call}"#);
+        let output = run(&["check", "-e", &score]);
         let report = String::from_utf8_lossy(&output.stdout).into_owned();
+        let bare = run(&["check", "-e", &score, "--no-samples"]);
+        assert_eq!(report, String::from_utf8_lossy(&bare.stdout), "{call}");
         (output.status.success(), report)
     };
     let (passed, report) = check(r#".vst("rustel fixture", { gain: 0.25 })"#);
@@ -456,6 +460,54 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         let (passed, report) = check(call);
         assert!(!passed && report.contains(line), "{call}: {report}");
     }
+    // The check reads the calls of another language, and a name the text
+    // does not give, off the notes. It says each fault one time.
+    for (name, score, line) in [
+        (
+            "name.mondo",
+            r#"note [c3 e3] # vsti "nope verb""#,
+            "has the name 'nope verb'",
+        ),
+        (
+            "preset.mondo",
+            r#"note [c3 e3] # s sine # vst "rustel fixture" preset "Nowhere""#,
+            "Rustel Fixture has no preset with the name 'Nowhere'",
+        ),
+        (
+            "value.tidal",
+            r#"d1 $ note "c3 e3" # s "sine" # vst "rustel fixture" "mix" 0.9"#,
+            "Rustel Fixture has no parameter with the name 'mix'",
+        ),
+        (
+            "variable.strudel",
+            r#"const name = 'nope verb'; note("c3 e3").s("sine").vst(name)"#,
+            "has the name 'nope verb'",
+        ),
+    ] {
+        let path = directory.path().join(name);
+        std::fs::write(&path, score).expect("the score is written");
+        let output = run(&["check", path.to_str().expect("utf-8 path")]);
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{score}: {report}");
+        assert_eq!(report.matches(line).count(), 1, "{score}: {report}");
+        assert!(report.contains("1 issue(s) found"), "{score}: {report}");
+    }
+    // The engine takes each key of a `cc` map as a controller of its own.
+    let (passed, report) = check(r#".vsti("rustel fixture tone", { cc: { 1: 0.5 } })"#);
+    assert!(passed, "{report}");
+    let (passed, report) = check(r#".vsti("rustel fixture tone", { cc: { 1: 0.5, 3: 1 } })"#);
+    assert!(!passed, "{report}");
+    let line = r#"Rustel Fixture Tone has no parameter "cc3""#;
+    assert!(report.contains(line), "{report}");
+    assert!(report.contains("1 issue(s) found"), "{report}");
+    // A stage of `.FX()` plays no plugin, so the score is right and the
+    // call gets a note.
+    let (passed, report) = check(r#".FX(vst("nope verb"))"#);
+    assert!(passed, "{report}");
+    assert!(
+        report.contains("vst does nothing in an .FX() stage"),
+        "{report}"
+    );
 
     let listed = invoke(&["vst"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains(rustel_vst3_fixture::NAME));
@@ -2704,6 +2756,62 @@ fn play_prints_a_repeated_log_line_each_time() {
     );
     assert_eq!(printed.matches("repeat-marker").count(), 2, "{printed}");
     let _ = std::fs::remove_file(score);
+}
+
+/// `--score-events` announces the score that plays. An opening score that is
+/// refused does not play.
+#[cfg(feature = "device-audio")]
+#[test]
+fn a_refused_opening_score_is_not_announced() {
+    let score = scratch("refused-opening.strudel");
+    std::fs::write(&score, "$: note(\"c3\" (((broken\n").expect("write score");
+    let out = run(&[
+        "play",
+        score.to_str().expect("UTF-8 score"),
+        "--watch",
+        "--score-events",
+        "--no-save-session",
+        "--output",
+        "silent",
+        "--duration",
+        "0.2",
+    ]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("Expected `)`"),
+        "the score is refused: {said}"
+    );
+    assert!(!said.contains("score_active"), "{said}");
+    let _ = std::fs::remove_file(score);
+}
+
+/// A sound that only a commented-out lane names is loaded ahead when it
+/// exists. When it does not, no note misses it, so nothing reports it.
+#[cfg(feature = "device-audio")]
+#[test]
+fn a_sound_only_the_text_names_is_not_reported() {
+    let source = "$: note(\"c4\").s(\"sine\").gain(0.1)\n// $: s(\"laterlane\")";
+    let score = scratch("text-only-sound.strudel");
+    std::fs::write(&score, source).expect("write score");
+    let tape = installed_tape("text-only-sound.rustel-session", &[(0.0, source)]);
+    let bounce = scratch("text-only-sound.wav");
+    let play = vec![
+        "play",
+        score.to_str().expect("UTF-8 score"),
+        "--output",
+        "silent",
+        "--duration",
+        "0.2",
+    ];
+    let replay = replay_export_args(&tape, &bounce, "0", &["--duration", "0.2"]);
+    for args in [play, replay] {
+        let out = ok_output(&args);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("laterlane"), "{args:?}: {said}");
+    }
+    for path in [score, tape, bounce] {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[test]
@@ -5312,6 +5420,28 @@ fn one_shot_commands_fail_when_an_allowed_local_sample_folder_is_missing() {
         &["query", "-e", source, "--allow-local-samples", root],
         "local samples: cannot read",
     );
+}
+
+/// A map can name a file that is not there. The check reports the file that
+/// a note asks for, and the reason is not the grant.
+#[test]
+fn check_names_the_missing_file_of_a_local_map() {
+    let allowed = tempfile::tempdir().expect("local sample root");
+    let root = allowed.path().to_str().expect("UTF-8 sample root");
+    let map = r#"{ "kick": ["kick/k0.wav"], "unused": ["other.wav"] }"#;
+    std::fs::write(allowed.path().join("map.json"), map).expect("the map is written");
+    let source = "// A map.\nsamples('local:map.json')\ns('kick')";
+    let check = run(&["check", "-e", source, "--allow-local-samples", root]);
+    let report = String::from_utf8_lossy(&check.stdout);
+    assert!(!check.status.success(), "{report}");
+    let missing = "kick/k0.wav: the file does not exist";
+    assert!(
+        report
+            .lines()
+            .any(|line| line.contains("line 2") && line.contains(missing)),
+        "{report}"
+    );
+    assert!(!report.contains("other.wav"), "{report}");
 }
 
 #[test]

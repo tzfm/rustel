@@ -699,29 +699,6 @@ impl Events {
     pub(crate) fn clear(&self) {
         self.used.store(0, Ordering::Relaxed);
     }
-
-    /// Puts the events in the order of their frames. An end goes before a
-    /// start at the same frame: the end is of a note that started before,
-    /// and a plugin ends a note by its key.
-    pub(crate) fn sort(&self) {
-        let used = self.used.load(Ordering::Relaxed);
-        // SAFETY: only the thread that runs the block writes, and no read
-        // runs now.
-        let events = unsafe { &mut (&mut *self.events.get())[..used] };
-        let place = |event: &Event| {
-            let start = event.r#type == Event_::EventTypes_::kNoteOnEvent as u16;
-            (event.sampleOffset, start)
-        };
-        // An insertion sort: most blocks carry a few events, and the sort
-        // makes no allocation. `MAX_EVENTS` bounds the work of a full block.
-        for at in 1..events.len() {
-            let mut slot = at;
-            while slot > 0 && place(&events[slot - 1]) > place(&events[slot]) {
-                events.swap(slot - 1, slot);
-                slot -= 1;
-            }
-        }
-    }
 }
 
 impl Class for Events {

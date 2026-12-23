@@ -662,8 +662,8 @@ fn hermetic_over_inner(
     // bank rather than reach for the network. Registration itself is a
     // disk walk; it must not sit behind the default manifest fetch the
     // open already queued, or a slow first GitHub round-trip spends the
-    // minute budget and this expect dies with "sample manifest deadline
-    // exceeded" before the test body runs.
+    // minute budget and this expect dies with "fetch deadline exceeded"
+    // before the test body runs.
     studio
         .register_local_samples(".samples")
         .expect("local bd bank registers");

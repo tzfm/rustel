@@ -101,7 +101,7 @@ fn successful_score_returns_one_ordered_effect_transaction() {
         &runtime,
         r#"
           samples({ alpha: ['one.wav'] }, 'https://samples.example/kit/');
-          preload('alpha:1', ['beta', 'gamma:2']);
+          preload('alpha:1', ['beta', 'gamma:2'], s('eta:1').bank('kit'));
           samples({ delta: ['two.wav'] });
           preload('delta');
           loadCSound`instr ${'Bell'}\nendin`;
@@ -128,7 +128,7 @@ fn successful_score_returns_one_ordered_effect_transaction() {
             (r#"{"delta":["two.wav"]}"#.to_string(), None),
         ]
     );
-    assert_eq!(effects.preload, ["alpha:1 beta gamma:2", "delta"]);
+    assert_eq!(effects.preload, ["alpha:1 beta gamma:2 kit_eta:1", "delta"]);
     assert_eq!(
         effects.csound,
         [

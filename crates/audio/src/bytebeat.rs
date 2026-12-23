@@ -154,6 +154,63 @@ impl ByteBeatOp {
     }
 }
 
+impl ByteBeatOp {
+    /// How many values the operation takes from the stack. Each operation
+    /// puts one value on it.
+    const fn operands(self) -> usize {
+        match self {
+            Self::PushT | Self::PushConst => 0,
+            Self::Neg
+            | Self::BitNot
+            | Self::LogicalNot
+            | Self::Sin
+            | Self::Cos
+            | Self::Tan
+            | Self::Asin
+            | Self::Acos
+            | Self::Atan
+            | Self::Sqrt
+            | Self::Log
+            | Self::Log2
+            | Self::Exp
+            | Self::Floor
+            | Self::Ceil
+            | Self::Round
+            | Self::Trunc
+            | Self::Abs
+            | Self::Sign
+            | Self::SinF
+            | Self::CosF
+            | Self::TanF => 1,
+            Self::Select | Self::BitC => 3,
+            Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::Div
+            | Self::Rem
+            | Self::Shl
+            | Self::Shr
+            | Self::UShr
+            | Self::BitAnd
+            | Self::BitOr
+            | Self::BitXor
+            | Self::Less
+            | Self::Greater
+            | Self::LessEqual
+            | Self::GreaterEqual
+            | Self::Equal
+            | Self::NotEqual
+            | Self::LogicalAnd
+            | Self::LogicalOr
+            | Self::Min
+            | Self::Max
+            | Self::Pow
+            | Self::Atan2
+            | Self::BitReverse => 2,
+        }
+    }
+}
+
 /// One expression, compiled.
 ///
 /// Two parallel arrays rather than an enum carrying its operand: a fieldless
@@ -196,7 +253,8 @@ impl ByteBeatProgram {
 
     /// Rebuild from an encoded form. Anything past [`MAX_BYTEBEAT_OPS`] is
     /// refused rather than truncated: half an expression is not the
-    /// expression.
+    /// expression. So is one that needs more than [`STACK_DEPTH`] values at
+    /// once, which would play as 0.
     pub fn from_steps(steps: &[(ByteBeatOp, f64)]) -> Result<Self, String> {
         if steps.len() > MAX_BYTEBEAT_OPS {
             return Err(format!(
@@ -205,7 +263,14 @@ impl ByteBeatProgram {
             ));
         }
         let mut program = Self::default();
+        let mut depth = 0usize;
         for (index, (op, constant)) in steps.iter().enumerate() {
+            depth = depth.saturating_sub(op.operands()) + 1;
+            if depth > STACK_DEPTH {
+                return Err(format!(
+                    "bytebeat expression is nested too deep: a voice holds {STACK_DEPTH} values at once"
+                ));
+            }
             program.ops[index] = *op;
             program.constants[index] = *constant;
         }
@@ -875,6 +940,14 @@ mod tests {
         );
         // A blank expression evaluates to 0.
         assert_eq!(eval("", 123.0), 0.0);
+    }
+
+    #[test]
+    fn an_expression_deeper_than_a_voice_holds_is_refused() {
+        let nested = |levels: usize| format!("{}t", "0?0:".repeat(levels));
+        assert_eq!(eval(&nested(15), 7.0), 7.0);
+        let error = compile(&nested(16)).expect_err("33 values at once");
+        assert!(error.contains("too deep"), "{error}");
     }
 
     #[test]

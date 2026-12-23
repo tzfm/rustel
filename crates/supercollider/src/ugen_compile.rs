@@ -4,13 +4,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::{Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Stmt, UnaryOp};
+use crate::ast::{
+    Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Stmt, UnaryOp, is_class_name,
+};
+use crate::dsp::demand_values;
 use crate::lexer::{Diagnostic, Span};
 use crate::server::{BufferRequest, BusHandle, ServerState};
 use crate::ugen::{
     BusOutMode, ChaosKind, DemandSpec, EnvCurve, EnvParam, EnvShape, KlankMode, MAX_DEMAND_DEPTH,
     MAX_DEMAND_NODES, MAX_DEMAND_TABLE_LEN, MAX_ENV_SEGMENTS, MAX_KLANK_MODES, MAX_SELECT_INPUTS,
-    Rate, SynthGraph, UgenOp,
+    Rate, SynthGraph, UgenOp, control_channel,
 };
 
 use crate::compile::MAX_EVAL_VALUES;
@@ -85,6 +88,8 @@ pub(crate) enum ImportedVal {
     Str(String),
     Bus(BusHandle),
     Buffer(usize),
+    /// An `Env`, which the graph that plays it builds.
+    Env(Expr),
     Array(Vec<ImportedVal>),
     Closure {
         params: Arc<[Param]>,
@@ -224,6 +229,14 @@ impl Signal {
             Signal::Multi(ids) => ids.first().copied().unwrap_or(0),
         }
     }
+}
+
+/// An input that is a number while the graph compiles, or the node that gives it
+/// while the synth plays.
+#[derive(Clone, Copy, Debug)]
+enum NumOrNode {
+    Num(f64),
+    Node(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -440,6 +453,27 @@ impl GraphVal {
     }
 }
 
+/// How a control gives its value to the graph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Held(Rate),
+    /// For one control block after each set.
+    Trigger,
+}
+
+impl ControlKind {
+    /// The kind of `\name.method`, where the prefix `t_` gives a trigger too.
+    fn new(name: &str, method: &str) -> Self {
+        match method {
+            "ar" => Self::Held(Rate::Audio),
+            "tr" => Self::Trigger,
+            _ if name.starts_with("t_") => Self::Trigger,
+            "ir" => Self::Held(Rate::Scalar),
+            _ => Self::Held(Rate::Control),
+        }
+    }
+}
+
 struct GraphBuilder<'r> {
     graph: SynthGraph,
     locals: HashMap<String, GraphVal>,
@@ -485,36 +519,77 @@ impl<'r> GraphBuilder<'r> {
                 );
                 continue;
             }
-            let explicit_default = p.default.as_ref().and_then(eval_literal_num);
-            let default = explicit_default.unwrap_or(match p.name.as_str() {
-                "freq" => 440.0,
-                "amp" => 0.25,
-                "gate" => 1.0,
-                "rq" => 0.3,
-                "cutoff" => 1200.0,
-                _ => 0.0,
+            let defaults = p.default.as_ref().and_then(|e| match &e.kind {
+                ExprKind::Array(items) => Some(
+                    items
+                        .iter()
+                        .map(|item| eval_literal_num(item).unwrap_or(0.0))
+                        .collect(),
+                ),
+                _ => eval_literal_num(e).map(|v| vec![v]),
             });
-            if let Some(d) = explicit_default {
-                if p.name == "freq" {
-                    builder.graph.default_freq = Some(d);
-                } else if p.name == "gate" {
-                    builder.graph.default_gate = Some(d);
-                }
-            }
-            let op = match p.name.as_str() {
-                "freq" => UgenOp::Freq,
-                "gate" => UgenOp::Gate,
-                _ => UgenOp::Param {
-                    name: p.name.clone(),
-                    default,
-                },
-            };
-            let id = builder.push(Rate::Control, op, p.span)?;
-            builder
-                .locals
-                .insert(p.name.clone(), GraphVal::Sig(Signal::Mono(id)));
+            let kind = ControlKind::new(&p.name, "kr");
+            let implicit = implicit_param_default(&p.name);
+            let sig = builder.push_control(&p.name, kind, defaults, implicit, None, p.span)?;
+            builder.locals.insert(p.name.clone(), GraphVal::Sig(sig));
         }
         Ok(builder)
+    }
+
+    /// The control `name` with a channel for each of its `defaults`, or with one channel that
+    /// starts at `implicit`.
+    fn push_control(
+        &mut self,
+        name: &str,
+        kind: ControlKind,
+        defaults: Option<Vec<f64>>,
+        implicit: f64,
+        lag: Option<f64>,
+        span: Span,
+    ) -> Result<Signal, Diagnostic> {
+        let rate = match kind {
+            ControlKind::Held(rate) => rate,
+            ControlKind::Trigger => Rate::Control,
+        };
+        let explicit = defaults.is_some();
+        let defaults = defaults.unwrap_or_else(|| vec![implicit]);
+        let mut channels = Vec::with_capacity(defaults.len().min(MAX_DUP_VOICES));
+        for (channel, default) in defaults.into_iter().take(MAX_DUP_VOICES).enumerate() {
+            let name = control_channel(name, channel);
+            let op = match name.as_str() {
+                _ if kind == ControlKind::Trigger => UgenOp::TrigParam { name, default },
+                "freq" => {
+                    self.graph.default_freq =
+                        explicit.then_some(default).or(self.graph.default_freq);
+                    UgenOp::Freq
+                }
+                "gate" => {
+                    self.graph.default_gate =
+                        explicit.then_some(default).or(self.graph.default_gate);
+                    UgenOp::Gate
+                }
+                _ => UgenOp::Param { name, default },
+            };
+            let mut id = self.push(rate, op, span)?;
+            if let Some(lag) = lag {
+                let time = self.push_const(lag, span)?;
+                let input = id;
+                id = self.push(
+                    rate,
+                    UgenOp::Lag {
+                        input,
+                        time,
+                        order: 1,
+                    },
+                    span,
+                )?;
+            }
+            channels.push(id);
+        }
+        match Signal::from_ids(channels) {
+            Some(sig) => Ok(sig),
+            None => Ok(Signal::Mono(self.push_const(0.0, span)?)),
+        }
     }
 
     fn charge_budget(&mut self, weight: usize, span: Span) -> Result<(), Diagnostic> {
@@ -533,12 +608,15 @@ impl<'r> GraphBuilder<'r> {
             self.charge_budget(w, span)?;
             return Ok(Some(cloned));
         }
-        if let Some(outer) = self.outer_vars.get(name)
-            && let Some(gv) = self.import_val(outer, 0)?
-        {
-            self.charge_budget(graph_val_weight(&gv), span)?;
-            self.locals.insert(name.to_owned(), gv.clone());
-            return Ok(Some(gv));
+        if let Some(outer) = self.outer_vars.get(name) {
+            // An `Env` can name the variable that holds it.
+            self.locals.insert(name.to_owned(), GraphVal::Nil);
+            if let Some(gv) = self.import_val(outer, 0)? {
+                self.charge_budget(graph_val_weight(&gv), span)?;
+                self.locals.insert(name.to_owned(), gv.clone());
+                return Ok(Some(gv));
+            }
+            self.locals.remove(name);
         }
         Ok(None)
     }
@@ -565,6 +643,7 @@ impl<'r> GraphBuilder<'r> {
             ImportedVal::Buffer(bufnum) => Some(GraphVal::Sig(Signal::Mono(
                 self.push_const(*bufnum as f64, span)?,
             ))),
+            ImportedVal::Env(expr) => Some(self.eval_val(expr)?),
             ImportedVal::Array(items) => {
                 let mut out = Vec::with_capacity(items.len().min(MAX_EVAL_VALUES));
                 for item in items.iter().take(MAX_EVAL_VALUES) {
@@ -689,11 +768,23 @@ pub(crate) fn ident_name(expr: &Expr) -> Option<&str> {
     }
 }
 
-fn is_env_expr(expr: &Expr) -> bool {
+pub(crate) fn is_env_expr(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Call { callee, .. } => ident_name(callee) == Some("Env"),
         ExprKind::MethodCall { receiver, .. } => ident_name(receiver) == Some("Env"),
         _ => false,
+    }
+}
+
+/// The default of a parameter that a function gives none.
+pub(crate) fn implicit_param_default(name: &str) -> f64 {
+    match name {
+        "freq" => 440.0,
+        "amp" => 0.25,
+        "gate" => 1.0,
+        "rq" => 0.3,
+        "cutoff" => 1200.0,
+        _ => 0.0,
     }
 }
 

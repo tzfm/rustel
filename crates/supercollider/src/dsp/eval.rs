@@ -22,9 +22,7 @@ impl DspGraph {
             UgenOp::Const(v) => *v,
             UgenOp::Freq => eff_freq,
             UgenOp::Gate => eff_gate,
-            UgenOp::Param { default, .. } => self.param_map[idx]
-                .and_then(|slot| self.param_values.get(slot).copied())
-                .unwrap_or(*default),
+            UgenOp::Param { .. } | UgenOp::TrigParam { .. } => self.param_value(idx),
             UgenOp::Add(a, b) => self.values[*a] + self.values[*b],
             UgenOp::Sub(a, b) => self.values[*a] - self.values[*b],
             UgenOp::Mul(a, b) => self.values[*a] * self.values[*b],
@@ -2606,7 +2604,7 @@ impl DspGraph {
                     st.demand_slots.fill(state::DemandSlot::default());
                 }
                 let mut triggered = false;
-                if !st.node_done && (st.counter == 0 || st.phase <= 0.0) {
+                if st.counter == 0 || st.phase <= 0.0 {
                     let cur_idx = st.counter;
                     let dur_slots = dur_spec.state_slot_count();
                     let (raw_dur, dur_done) = eval_demand_at(dur_spec, cur_idx, st, 0);
@@ -2616,11 +2614,18 @@ impl DspGraph {
                         if *done_action >= 2 {
                             self.done = true;
                         }
+                    }
+                    st.counter = cur_idx.saturating_add(1);
+                    // Without a duration there is no next demand. Without a level there is, as
+                    // a `Dswitch1` can come back to a stream that has more values.
+                    st.phase = if dur_done {
+                        f64::INFINITY
                     } else {
-                        st.counter = cur_idx.saturating_add(1);
-                        st.phase = finite_or(raw_dur, dt).max(dt);
+                        finite_or(raw_dur, dt).max(dt)
+                    };
+                    triggered = !dur_done && !lvl_done;
+                    if triggered {
                         st.held = lvl_val;
-                        triggered = true;
                     }
                 }
                 st.phase -= dt;

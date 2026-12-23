@@ -24,14 +24,14 @@ fn ensure_demand_bounds(spec: DemandSpec, span: Span) -> Result<DemandSpec, Diag
 }
 
 impl<'r> GraphBuilder<'r> {
-    fn parse_demand_count(&mut self, arg: Option<&Arg>, default: usize) -> usize {
-        let Some(a) = arg else {
+    fn demand_count_arg(&mut self, args: &[Arg], pos: usize, name: &str, default: usize) -> usize {
+        let Some(e) = find_arg(args, pos, name) else {
             return default;
         };
-        if matches!(a.value.kind, ExprKind::Inf) {
+        if matches!(e.kind, ExprKind::Inf) {
             return usize::MAX;
         }
-        match self.eval_const_num_in_graph(&a.value) {
+        match self.eval_const_num_in_graph(e) {
             Some(n) if !n.is_finite() => default,
             Some(n) => clamp_count(n, 1, 10_000, default),
             None => default,
@@ -102,7 +102,6 @@ impl<'r> GraphBuilder<'r> {
         if let ExprKind::MethodCall {
             receiver, method, ..
         } = &expr.kind
-            && method != "new"
         {
             match method.as_str() {
                 "midicps" => {
@@ -129,20 +128,11 @@ impl<'r> GraphBuilder<'r> {
         }
         let (class, args) = match &expr.kind {
             ExprKind::Call { callee, args } => (ident_name(callee).unwrap_or(""), args.as_slice()),
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } if method == "new" => (ident_name(receiver).unwrap_or(""), args.as_slice()),
             _ => ("", &[][..]),
         };
         let spec = match class {
             "Dbufrd" => {
-                let bufnum = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0)
-                    .max(0.0) as usize;
+                let bufnum = self.const_arg_num(args, 0, "bufnum", 0.0).max(0.0) as usize;
                 let values: Vec<f64> = self
                     .server
                     .buffer_requests
@@ -165,8 +155,8 @@ impl<'r> GraphBuilder<'r> {
                         _ => None,
                     })
                     .unwrap_or_else(|| vec![0.0]);
-                if let Some(phase_arg) = args.get(1) {
-                    let phase_spec = self.extract_demand_spec(&phase_arg.value, depth + 1)?;
+                if let Some(phase) = find_arg(args, 1, "phase") {
+                    let phase_spec = self.extract_demand_spec(phase, depth + 1)?;
                     DemandSpec::Table {
                         values: Arc::from(values),
                         index: Box::new(phase_spec),
@@ -179,31 +169,30 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "Dseq" => {
-                let values = match args.first() {
-                    Some(a) => self.extract_demand_array(&a.value, depth + 1)?,
+                let values = match find_arg(args, 0, "list") {
+                    Some(e) => self.extract_demand_array(e, depth + 1)?,
                     None => vec![0.0],
                 };
-                let repeats = self.parse_demand_count(args.get(1), 1);
+                let repeats = self.demand_count_arg(args, 1, "repeats", 1);
                 DemandSpec::Seq { values, repeats }
             }
             "Dser" => {
-                let values = match args.first() {
-                    Some(a) => self.extract_demand_array(&a.value, depth + 1)?,
+                let values = match find_arg(args, 0, "list") {
+                    Some(e) => self.extract_demand_array(e, depth + 1)?,
                     None => vec![0.0],
                 };
-                let length = self.parse_demand_count(args.get(1), values.len().max(1));
+                let length = self.demand_count_arg(args, 1, "repeats", values.len().max(1));
                 DemandSpec::Ser { values, length }
             }
             "Dwrand" => {
-                let values = match args.first() {
-                    Some(a) => self.extract_demand_array(&a.value, depth + 1)?,
+                let values = match find_arg(args, 0, "list") {
+                    Some(e) => self.extract_demand_array(e, depth + 1)?,
                     None => vec![0.0],
                 };
-                let weights = args
-                    .get(1)
-                    .map(|a| self.extract_const_array(&a.value))
+                let weights = find_arg(args, 1, "weights")
+                    .map(|e| self.extract_const_array(e))
                     .unwrap_or_else(|| vec![1.0; values.len()]);
-                let repeats = self.parse_demand_count(args.get(2), 1);
+                let repeats = self.demand_count_arg(args, 2, "repeats", 1);
                 DemandSpec::Wrand {
                     values,
                     weights,
@@ -211,24 +200,14 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "Dibrown" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0)
-                    .round() as i64;
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(12.0)
-                    .round() as i64;
-                let step = args
-                    .get(2)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0)
+                let lo = self.const_arg_num(args, 0, "lo", 0.0).round() as i64;
+                let hi = self.const_arg_num(args, 1, "hi", 12.0).round() as i64;
+                let step = self
+                    .const_arg_num(args, 2, "step", 1.0)
                     .abs()
                     .round()
                     .max(1.0) as i64;
-                let length = self.parse_demand_count(args.get(3), usize::MAX);
+                let length = self.demand_count_arg(args, 3, "length", usize::MAX);
                 DemandSpec::IBrown {
                     lo,
                     hi,
@@ -237,16 +216,9 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "Dstutter" => {
-                let n = clamp_count(
-                    args.first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(2.0),
-                    1,
-                    128,
-                    2,
-                );
-                let inner = match args.get(1) {
-                    Some(a) => self.extract_demand_spec(&a.value, depth + 1)?,
+                let n = clamp_count(self.const_arg_num(args, 0, "n", 2.0), 1, 128, 2);
+                let inner = match find_arg(args, 1, "in") {
+                    Some(e) => self.extract_demand_spec(e, depth + 1)?,
                     None => default_demand_zero(),
                 };
                 DemandSpec::Stutter {
@@ -255,15 +227,15 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "Dswitch" | "Dswitch1" => {
-                let index = match args.get(1) {
-                    Some(a) => self.extract_demand_spec(&a.value, depth + 1)?,
+                let index = match find_arg(args, 1, "index") {
+                    Some(e) => self.extract_demand_spec(e, depth + 1)?,
                     None => default_demand_zero(),
                 };
                 let mut total_nodes =
                     1usize.saturating_add(index.node_count_capped(MAX_DEMAND_NODES + 1));
                 let mut choices = Vec::new();
-                if let Some(a) = args.first() {
-                    if let ExprKind::Array(items) = &a.value.kind {
+                if let Some(list) = find_arg(args, 0, "list") {
+                    if let ExprKind::Array(items) = &list.kind {
                         for it in items {
                             let c = self.extract_demand_spec(it, depth + 1)?;
                             total_nodes = total_nodes
@@ -278,7 +250,7 @@ impl<'r> GraphBuilder<'r> {
                             choices.push(c);
                         }
                     } else {
-                        let c = self.extract_demand_spec(&a.value, depth + 1)?;
+                        let c = self.extract_demand_spec(list, depth + 1)?;
                         total_nodes =
                             total_nodes.saturating_add(c.node_count_capped(MAX_DEMAND_NODES + 1));
                         if total_nodes > MAX_DEMAND_NODES {
@@ -296,61 +268,38 @@ impl<'r> GraphBuilder<'r> {
                 DemandSpec::Switch {
                     index: Box::new(index),
                     choices,
+                    embed: class == "Dswitch",
                 }
             }
-            "Dpoll" => match args.first() {
-                Some(a) => self.extract_demand_spec(&a.value, depth + 1)?,
+            "Dpoll" => match find_arg(args, 0, "in") {
+                Some(e) => self.extract_demand_spec(e, depth + 1)?,
                 None => default_demand_zero(),
             },
             "Drand" => {
-                let values = match args.first() {
-                    Some(a) => self.extract_demand_array(&a.value, depth + 1)?,
+                let values = match find_arg(args, 0, "list") {
+                    Some(e) => self.extract_demand_array(e, depth + 1)?,
                     None => vec![0.0],
                 };
-                let repeats = self.parse_demand_count(args.get(1), 1);
+                let repeats = self.demand_count_arg(args, 1, "repeats", 1);
                 DemandSpec::Rand { values, repeats }
             }
             "Dwhite" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let length = self.parse_demand_count(args.get(2), usize::MAX);
+                let lo = self.const_arg_num(args, 0, "lo", 0.0);
+                let hi = self.const_arg_num(args, 1, "hi", 1.0);
+                let length = self.demand_count_arg(args, 2, "length", usize::MAX);
                 DemandSpec::White { lo, hi, length }
             }
             "Diwhite" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0)
-                    .round() as i64;
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0)
-                    .round() as i64;
-                let length = self.parse_demand_count(args.get(2), usize::MAX);
+                let lo = self.const_arg_num(args, 0, "lo", 0.0).round() as i64;
+                let hi = self.const_arg_num(args, 1, "hi", 1.0).round() as i64;
+                let length = self.demand_count_arg(args, 2, "length", usize::MAX);
                 DemandSpec::IWhite { lo, hi, length }
             }
             "Dbrown" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let step = args
-                    .get(2)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.125)
-                    .abs();
-                let length = self.parse_demand_count(args.get(3), usize::MAX);
+                let lo = self.const_arg_num(args, 0, "lo", 0.0);
+                let hi = self.const_arg_num(args, 1, "hi", 1.0);
+                let step = self.const_arg_num(args, 2, "step", 0.125).abs();
+                let length = self.demand_count_arg(args, 3, "length", usize::MAX);
                 DemandSpec::Brown {
                     lo,
                     hi,
@@ -359,35 +308,27 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "Dxrand" => {
-                let values = args
-                    .first()
-                    .map(|a| self.extract_const_array(&a.value))
+                let values = find_arg(args, 0, "list")
+                    .map(|e| self.extract_const_array(e))
                     .unwrap_or_else(|| vec![0.0]);
-                let repeats = self.parse_demand_count(args.get(1), 1);
+                let repeats = self.demand_count_arg(args, 1, "repeats", 1);
                 DemandSpec::Xrand { values, repeats }
             }
             "Dshuf" => {
-                let mut values = args
-                    .first()
-                    .map(|a| self.extract_const_array(&a.value))
+                let mut values = find_arg(args, 0, "list")
+                    .map(|e| self.extract_const_array(e))
                     .unwrap_or_else(|| vec![0.0]);
                 for i in (1..values.len()).rev() {
                     let j = (self.rng.next_u64() % ((i + 1) as u64)) as usize;
                     values.swap(i, j);
                 }
-                let repeats = self.parse_demand_count(args.get(1), 1);
+                let repeats = self.demand_count_arg(args, 1, "repeats", 1);
                 DemandSpec::Seq { values, repeats }
             }
             "Dseries" => {
-                let start = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
-                let step = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let length = self.parse_demand_count(args.get(2), usize::MAX);
+                let start = self.const_arg_num(args, 0, "start", 0.0);
+                let step = self.const_arg_num(args, 1, "step", 1.0);
+                let length = self.demand_count_arg(args, 2, "length", usize::MAX);
                 DemandSpec::Series {
                     start,
                     step,
@@ -395,15 +336,9 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "Dgeom" => {
-                let start = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let grow = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(2.0);
-                let length = self.parse_demand_count(args.get(2), usize::MAX);
+                let start = self.const_arg_num(args, 0, "start", 1.0);
+                let grow = self.const_arg_num(args, 1, "grow", 2.0);
+                let length = self.demand_count_arg(args, 2, "length", usize::MAX);
                 DemandSpec::Geom {
                     start,
                     grow,
@@ -675,10 +610,8 @@ pub(super) fn unroll_demand_spec(
                 out.push(mid);
             }
         }
-        DemandSpec::Switch { choices, .. } => {
-            if let Some(first) = choices.first() {
-                unroll_demand_spec(first, out, limit, depth + 1);
-            }
+        DemandSpec::Switch { .. } => {
+            out.extend(demand_values(spec, 256 - out.len()));
         }
     }
 }

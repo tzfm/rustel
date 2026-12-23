@@ -785,9 +785,7 @@ fn parse_user_dictionary_json(
         let mut legacy_valid = true;
         for voicing in voicings.iter() {
             match voicing {
-                serde_json::Value::String(text) => {
-                    legacy_voicings.push(text.split(' ').map(ToOwned::to_owned).collect::<Vec<_>>())
-                }
+                serde_json::Value::String(text) => legacy_voicings.push(intervals(text)),
                 _ => legacy_valid = false,
             }
             let steps: Option<Vec<f64>> = match voicing {
@@ -836,6 +834,11 @@ fn parse_user_dictionary_json(
     Ok((dict, legacy))
 }
 
+/// The interval names of one voicing, such as `"3m 7m 9M"`.
+fn intervals(voicing: &str) -> Vec<String> {
+    voicing.split_whitespace().map(ToOwned::to_owned).collect()
+}
+
 fn parse_legacy_dictionary(
     entries: &serde_json::Map<String, serde_json::Value>,
 ) -> LegacyDictionary {
@@ -847,7 +850,7 @@ fn parse_legacy_dictionary(
                 .into_iter()
                 .flatten()
                 .filter_map(|voicing| voicing.as_str())
-                .map(|voicing| voicing.split(' ').map(ToOwned::to_owned).collect())
+                .map(intervals)
                 .collect();
             (symbol.clone(), parsed)
         })

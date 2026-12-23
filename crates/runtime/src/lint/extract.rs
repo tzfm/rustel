@@ -392,6 +392,20 @@ pub struct MiniWord {
     pub ranged: bool,
 }
 
+impl MiniWord {
+    /// A text that is one word from its start to its end.
+    pub(super) fn whole(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            from: 0,
+            to: text.len(),
+            tail: None,
+            written_index: false,
+            ranged: false,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Tail {
     text: String,
@@ -474,6 +488,20 @@ pub struct NamedSound {
     pub banks: Vec<String>,
 }
 
+impl NamedSound {
+    /// The names the voice looks the sound up by: one for each machine of
+    /// its bank, else its own.
+    pub fn spellings(&self) -> Vec<String> {
+        if self.banks.is_empty() {
+            return vec![self.name.clone()];
+        }
+        self.banks
+            .iter()
+            .map(|bank| rustel_voice::banked_name(bank, &self.name))
+            .collect()
+    }
+}
+
 /// The links applying to `literal` in `code`, computed once using a prebuilt
 /// paren index so callers can inspect both banks and external outputs.
 pub(super) fn literal_applied_links(
@@ -500,6 +528,69 @@ pub(super) fn links_play_elsewhere(code: &str, links: &[scan::Link]) -> bool {
             &code[link.name.clone()],
             "osc" | "oscport" | "superdirt" | "csound" | "csoundm" | "vsti" | "scsynth"
         )
+    })
+}
+
+/// Whether a `voicing()` looks up the chord that `links` apply to. A chord
+/// in a variable is looked up where the variable is. `rootNotes()` reads the
+/// root alone, and a chord that no `voicing()` reads plays nothing.
+pub(super) fn chord_is_voiced(code: &str, parens: &scan::ParenIndex, links: &[scan::Link]) -> bool {
+    let voiced = |links: &[scan::Link]| {
+        links
+            .iter()
+            .find_map(|link| match &code[link.name.clone()] {
+                "voicing" => Some(true),
+                "rootNotes" => Some(false),
+                _ => None,
+            })
+    };
+    voiced(links).unwrap_or_else(|| {
+        let head = links.iter().map(|link| link.name.start).min();
+        let Some(variable) = head.and_then(|head| assigned_name(code, head)) else {
+            return false;
+        };
+        code.match_indices(variable).any(|(at, _)| {
+            let before = code.as_bytes()[..at].last().copied();
+            !before.is_some_and(|byte| byte == b'.' || scan::continues_name(byte))
+                && scan::starts_with_word(code, at, variable)
+                && voiced(&scan::applied_links_indexed(
+                    code,
+                    parens,
+                    at,
+                    Some(at + variable.len() - 1),
+                )) == Some(true)
+        })
+    })
+}
+
+/// The name that takes the value at `at`, as `def` in `const def = '...'`.
+pub(super) fn assigned_name(code: &str, at: usize) -> Option<&str> {
+    let before = code[..at].trim_end().strip_suffix('=')?;
+    if before.ends_with(['=', '!', '<', '>']) {
+        return None;
+    }
+    let before = before.trim_end();
+    Some(&before[scan::name_ending_at(before, before.len())]).filter(|name| !name.is_empty())
+}
+
+/// Whether each dictionary the text picks for its chords is a quoted name,
+/// as in `.dict('lefthand')` and `{ dictionary: 'lefthand' }`. A dictionary
+/// in a variable, or written as an object, can hold any chord. `code` is the
+/// text with comments and strings blank.
+pub(super) fn names_its_dictionaries(source: &str, code: &str) -> bool {
+    ["dict", "dictionary"].iter().all(|word| {
+        code.match_indices(word).all(|(at, _)| {
+            let before = code.as_bytes()[..at].last().copied();
+            if before.is_some_and(scan::continues_name) || !scan::starts_with_word(code, at, word) {
+                return true;
+            }
+            let given = scan::space_after(code, at + word.len());
+            matches!(code.as_bytes().get(given), Some(b'(' | b':'))
+                && matches!(
+                    source.as_bytes().get(scan::space_after(source, given + 1)),
+                    Some(b'"' | b'\'' | b'`')
+                )
+        })
     })
 }
 
@@ -554,27 +645,57 @@ pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::
 /// another instrument plays and a bank named by anything but a quoted string
 /// name nothing here; nor do rests, numbers and the input `in`.
 pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
+    let words = sample_words(source).into_iter();
+    let live = words.filter(|word| !word.muted && !word.impulse);
+    live.map(|word| word.sound).collect()
+}
+
+/// Every sample the code names, in the order written: the sounds, and the
+/// impulse responses of `ir`, which no bank renames. A muted lane counts,
+/// and so do the calls of a Mondo or a Tidal text. The rest is read as in
+/// [`live_sound_names`].
+pub fn named_samples(source: &str) -> Vec<NamedSound> {
+    let words = sample_words(&crate::sounds::with_calls(source)).into_iter();
+    words.map(|word| word.sound).collect()
+}
+
+/// A word of the code that names a sample.
+struct SampleWord {
+    sound: NamedSound,
+    /// It names the impulse response of a reverb.
+    impulse: bool,
+    /// The lane of the word has a mute.
+    muted: bool,
+}
+
+/// Each word of the code that names a sample, in the order written.
+fn sample_words(source: &str) -> Vec<SampleWord> {
     let code = code_only(source);
     let parens = scan::ParenIndex::new(&code);
     let lines = LineSpans::new(&code);
     let mut named = Vec::new();
     for literal in string_literals(source) {
-        if !matches!(literal_role(source, &literal), Some("s" | "sound"))
-            || in_muted_lane(&code, &parens, &lines, literal.content.start)
-        {
-            continue;
-        }
+        let impulse = match literal_role(source, &literal) {
+            Some("s" | "sound") => false,
+            Some("ir" | "iresponse") => true,
+            _ => continue,
+        };
         let links = literal_applied_links(&code, &parens, &literal);
         if links_play_elsewhere(&code, &links) {
             continue;
         }
-        let (banks, banked_opaquely) = banks_from_links(source, &code, &links);
+        let (banks, banked_opaquely) = if impulse {
+            (Vec::new(), false)
+        } else {
+            banks_from_links(source, &code, &links)
+        };
         let Some(words) = mini_words_of(&source[literal.content.clone()]) else {
             continue;
         };
         if banked_opaquely {
             continue;
         }
+        let muted = in_muted_lane(&code, &parens, &lines, literal.content.start);
         for word in words {
             let mut parts = word.text.split(':');
             let head = parts.next().unwrap_or_default();
@@ -586,10 +707,14 @@ pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
                 .and_then(|index| index.parse::<f64>().ok())
                 .filter(|n| n.is_finite())
                 .unwrap_or(0.0);
-            named.push(NamedSound {
-                name: head.to_owned(),
-                n,
-                banks: banks.clone(),
+            named.push(SampleWord {
+                sound: NamedSound {
+                    name: head.to_owned(),
+                    n,
+                    banks: banks.clone(),
+                },
+                impulse,
+                muted,
             });
         }
     }
@@ -612,6 +737,8 @@ pub struct NamedPlugin {
     pub preset_at: Option<std::ops::Range<usize>>,
     /// The place of each key of the object of the call, in the text.
     pub keys: Vec<std::ops::Range<usize>>,
+    /// The place of each key of the `cc` map of that object, in the text.
+    pub cc_keys: Vec<std::ops::Range<usize>>,
 }
 
 /// The place of each key in the object of a plugin call: `depth` and
@@ -675,6 +802,38 @@ fn object_keys(
     keys
 }
 
+/// Takes `cc` off the keys of a plugin call when its value is a map, whose
+/// keys come back, or is code that can give one.
+fn take_cc_keys(
+    code: &str,
+    literals: &[Literal],
+    keys: &mut Vec<std::ops::Range<usize>>,
+    source: &str,
+    close: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let Some(cc) = keys.iter().position(|key| &source[key.clone()] == "cc") else {
+        return Vec::new();
+    };
+    let colon = keys[cc].end + code[keys[cc].end..close].find(':').unwrap_or(0);
+    let value = scan::space_after(code, colon + 1).min(close);
+    let text = literals
+        .iter()
+        .any(|text| (colon..value).contains(&text.content.start));
+    match code.as_bytes().get(value) {
+        // A text or a number sets a parameter with the name `cc`.
+        _ if text => Vec::new(),
+        Some(b'0'..=b'9' | b'.' | b'-') => Vec::new(),
+        Some(b'{') => {
+            keys.remove(cc);
+            object_keys(code, literals, value, close)
+        }
+        _ => {
+            keys.remove(cc);
+            Vec::new()
+        }
+    }
+}
+
 /// Reports each key in the object of a plugin call that is no parameter of
 /// the plugin. The check loads no plugin: a plugin not yet loaded is not
 /// judged. The engine then drops the value of the wrong key, keeps the
@@ -685,17 +844,31 @@ pub(super) fn plugin_key_problems(source: &str, diagnostics: &mut Vec<Diagnostic
         return;
     };
     for call in live_plugins(source) {
-        let Some(plugin) = host.loaded(&call.name).filter(|_| !call.keys.is_empty()) else {
+        let Some(plugin) = host.loaded(&call.name) else {
             continue;
         };
-        for key in &call.keys {
+        let keys = call.keys.iter();
+        let keys = keys.map(|key| (key, std::borrow::Cow::from(&source[key.clone()])));
+        // The engine takes `cc: { 1: 0.5 }` as `cc1: 0.5`.
+        let controllers = call.cc_keys.iter().map(|key| {
             let word = &source[key.clone()];
-            if word == "preset" || plugin.param(word).is_some() {
+            let number = word.parse::<u8>().is_ok_and(|number| number <= 127);
+            (
+                key,
+                if number {
+                    format!("cc{word}").into()
+                } else {
+                    word.into()
+                },
+            )
+        });
+        for (key, word) in keys.filter(|(_, word)| word != "preset").chain(controllers) {
+            if plugin.param(&word).is_some() {
                 continue;
             }
             let mut message = format!("{} has no parameter \"{word}\"", plugin.name());
             let known = plugin.params().iter().map(|param| param.key.as_str());
-            if let Some(near) = closest(word, known) {
+            if let Some(near) = closest(&word, known) {
                 message.push_str(&format!(" - did you mean \"{near}\"?"));
             }
             diagnostics.push(Diagnostic {
@@ -785,6 +958,12 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
         if name.trim().is_empty() || !taken_as_written(source, &code, literal, b')') {
             continue;
         }
+        // A stage of `.FX()` plays no plugin, so the call asks for none.
+        let in_stage =
+            |open| scan::name_before(&code, open).is_some_and(|name| &code[name] == "FX");
+        if parens.open_parens(at).any(in_stage) {
+            continue;
+        }
         // The call runs from its open bracket to its close bracket, or to
         // the end of a text still in the works.
         let open = scan::space_before(&code, at - 1) - 1;
@@ -813,13 +992,16 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
                 && names_preset(value.content.start - 1)
                 && taken_as_written(source, &code, value, b'}')
         });
+        let mut keys = object_keys(&code, &literals, open, close);
+        let cc_keys = take_cc_keys(&code, &literals, &mut keys, source, close);
         let plugin = NamedPlugin {
             name: name.to_owned(),
             name_at: literal.content.clone(),
             instrument,
             preset: preset.map(|value| source[value.content.clone()].to_owned()),
             preset_at: preset.map(|value| value.content.clone()),
-            keys: object_keys(&code, &literals, open, close),
+            keys,
+            cc_keys,
         };
         plugins.push(PluginCall {
             plugin,

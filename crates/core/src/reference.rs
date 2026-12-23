@@ -349,7 +349,7 @@ const SPEED_UNITS: &[ReferenceChoice] = &[
     },
     ReferenceChoice {
         value: "c",
-        description: "Cycles: stretches the sample so `speed` is its duration in cycles.",
+        description: "Whole sample: `speed(1)` plays all of it in one second, at any tempo.",
     },
     ReferenceChoice {
         value: "s",

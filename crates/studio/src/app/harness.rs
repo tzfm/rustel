@@ -238,7 +238,13 @@ impl Studio {
         // plugin of the runner. A test with a plugin pins its own folder
         // after the open.
         #[cfg(feature = "vst")]
-        rustel_runtime::vst::pin_standard_folders(Vec::new());
+        {
+            // In the unit tests of this crate another test can hold the
+            // fixture plugins, and they must not go away under it.
+            #[cfg(test)]
+            let _one = crate::engine::load_mode_tests::fixture_test_lock();
+            rustel_runtime::vst::pin_standard_folders(Vec::new());
+        }
         // Paint the opening frame now. The real loop paints before it reads
         // a key (`dirty_frame` starts true), and key handlers read the
         // frame's geometry - the log panel's scroll rows among them - so a

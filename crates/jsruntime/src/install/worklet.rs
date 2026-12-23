@@ -14,26 +14,27 @@ pub(super) fn method<'js>(
         let wrapper = this.0.borrow();
         (wrapper.pattern.clone(), Sidecar::of(&wrapper))
     };
-    build(ctx, pattern, vec![owner], args.0)
+    build(ctx, pattern, vec![owner], &args.0)
 }
 
 pub(super) fn free<'js>(
     ctx: Ctx<'js>,
     args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<Wrapper<'js>> {
-    build(
-        ctx,
-        rustel_core::pure(Value::object([])),
-        Vec::new(),
-        args.0,
-    )
+    // Piped, the call goes on the notes of that pattern, as the method does.
+    let (piped, args) = native_surface::piped_controls(&args.0)?;
+    let (receiver, owners) = match piped {
+        Some((pattern, owner)) => (pattern, vec![owner]),
+        None => (rustel_core::pure(Value::object([])), Vec::new()),
+    };
+    build(ctx, receiver, owners, args)
 }
 
 fn build<'js>(
     ctx: Ctx<'js>,
     receiver: Pattern,
     mut sidecars: Vec<Sidecar<'js>>,
-    args: Vec<rquickjs::Value<'js>>,
+    args: &[rquickjs::Value<'js>],
 ) -> rquickjs::Result<Wrapper<'js>> {
     let source = args
         .first()
@@ -46,6 +47,8 @@ fn build<'js>(
             "KabelSalat source or input limit exceeded",
         ));
     }
+    // A list with the cycle as its whole: a signal such as `sine` gives one
+    // value for each cycle.
     let mut inputs = rustel_core::pure(Value::list(Vec::new()));
     for argument in args.iter().skip(1) {
         let (pattern, owner) = reify_bridged(&ctx, argument)?;

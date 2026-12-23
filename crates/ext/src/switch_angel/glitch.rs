@@ -4,7 +4,7 @@ use rustel_core::reference::{ReferenceEntry, ReferenceParam};
 use rustel_core::register::{DeclaredIn, Registry, add_in};
 use rustel_core::{Hap, Pattern, State, Value};
 
-use super::shared::number;
+use super::shared::{Draws, number};
 use super::{NativeExtensionOperand, ORIGIN};
 
 pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
@@ -46,15 +46,10 @@ impl ExtensionPatternNode for GlitchNode {
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let mut output = Vec::new();
-        for (amount_index, outer) in self.children[0].query(state).into_iter().enumerate() {
+        let mut draws = Draws::default();
+        for outer in self.children[0].query(state) {
             let amount = number(&outer.value);
-            for (hap_index, hap) in query_inner(&outer, &self.children[1], state)
-                .into_iter()
-                .enumerate()
-            {
-                let time = hap.whole_or_part().begin.to_f64();
-                let stream =
-                    seed + 65_537.0 + amount_index as f64 * 1_009.0 + hap_index as f64 * 9_973.0;
+            for hap in query_inner(&outer, &self.children[1], state) {
                 let value = match &hap.value {
                     Value::Object(object) => {
                         let mut object = object.clone();
@@ -63,11 +58,8 @@ impl ExtensionPatternNode for GlitchNode {
                             .into_iter()
                             .map(|(key, _)| key.to_owned())
                             .collect::<Vec<_>>();
-                        let random = rustel_core::rng::rands_at_time(
-                            time,
-                            keys.len().saturating_mul(2),
-                            stream,
-                        );
+                        let random =
+                            draws.next(&hap, keys.len().saturating_mul(2), seed + 65_537.0);
                         let mut cursor = 0;
                         for key in keys {
                             let signed = random.get(cursor).copied().unwrap_or(0.5) * 2.0 - 1.0;

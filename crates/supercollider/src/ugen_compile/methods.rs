@@ -1,6 +1,43 @@
 use super::*;
 
+/// The proxy that `Ndef(\name).ar`, `Ndef.ar(\name)` or `~name.ar` reads, and the place of
+/// `numChannels` in the arguments.
+fn proxy_ref<'a>(receiver: &'a Expr, args: &'a [Arg]) -> Option<(&'a str, usize)> {
+    let (key, pos) = match &receiver.kind {
+        ExprKind::EnvVar(name) => return Some((name, 0)),
+        ExprKind::Ident(class) if class == "Ndef" => (find_arg(args, 0, "key")?, 1),
+        ExprKind::Call { callee, args } if ident_name(callee) == Some("Ndef") => {
+            (find_arg(args, 0, "key")?, 0)
+        }
+        _ => return None,
+    };
+    match &key.kind {
+        ExprKind::Symbol(name) | ExprKind::String(name) => Some((name, pos)),
+        _ => None,
+    }
+}
+
 impl<'r> GraphBuilder<'r> {
+    /// The bus that a variable of the score holds.
+    fn outer_bus(&self, expr: &Expr) -> Option<BusHandle> {
+        let value = match &expr.kind {
+            ExprKind::Ident(name) => self.outer_vars.get(name),
+            ExprKind::EnvVar(name) => self.outer_vars.get(&format!("~{name}")),
+            _ => None,
+        };
+        match value {
+            Some(ImportedVal::Bus(bus)) => Some(*bus),
+            _ => None,
+        }
+    }
+
+    /// The `numChannels` and `offset` of a method that reads a bus with `all` channels.
+    fn bus_channels(&mut self, args: &[Arg], pos: usize, all: usize) -> (usize, usize) {
+        let count = self.const_arg_num(args, pos, "numChannels", all as f64);
+        let offset = self.const_arg_num(args, pos + 1, "offset", 0.0);
+        (clamp_count(count, 1, 16, 1), clamp_count(offset, 0, 15, 0))
+    }
+
     pub(super) fn eval_method_call(
         &mut self,
         receiver: &Expr,
@@ -12,135 +49,96 @@ impl<'r> GraphBuilder<'r> {
         if let ExprKind::Symbol(ctrl_name) = &receiver.kind
             && matches!(method, "kr" | "ar" | "ir" | "tr")
         {
-            return self.compile_named_control(ctrl_name, method, args, span);
+            let value = find_arg(args, 0, "val");
+            // The second argument of `ir` and `tr` is a spec.
+            let lag = match method {
+                "kr" | "ar" => find_arg(args, 1, "lag"),
+                _ => None,
+            };
+            return self.compile_named_control(ctrl_name, method, value, lag, span);
         }
         // `NamedControl.kr(\cutoff, 1200, 0.1)` / `.ar` / `.ir` / `.tr`
         if ident_name(receiver) == Some("NamedControl")
             && matches!(method, "kr" | "ar" | "ir" | "tr")
         {
-            let ctrl_name = args
-                .first()
-                .and_then(|a| match &a.value.kind {
-                    ExprKind::Symbol(s) | ExprKind::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "ctrl".to_owned());
-            let rest = if args.len() > 1 { &args[1..] } else { &[] };
-            return self.compile_named_control(&ctrl_name, method, rest, span);
-        }
-
-        // Cross-proxy Ndef lookup: `Ndef.kr(\lfo, ch)`, `Ndef.ar(\mod, ch)`, `Ndef(\lfo).kr(ch)`, `Ndef(\mod).ar(ch)`
-        if matches!(method, "kr" | "ar") {
-            let ndef_ref: Option<(String, usize)> = if ident_name(receiver) == Some("Ndef") {
-                args.first()
-                    .and_then(|a| match &a.value.kind {
-                        ExprKind::Symbol(s) | ExprKind::String(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .map(|name| {
-                        let ch = clamp_count(
-                            args.get(1)
-                                .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                                .unwrap_or(1.0),
-                            1,
-                            16,
-                            1,
-                        );
-                        (name, ch)
-                    })
-            } else if let ExprKind::Call {
-                callee,
-                args: c_args,
-            } = &receiver.kind
-                && ident_name(callee) == Some("Ndef")
-            {
-                c_args
-                    .first()
-                    .and_then(|a| match &a.value.kind {
-                        ExprKind::Symbol(s) | ExprKind::String(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .map(|name| {
-                        let ch = clamp_count(
-                            args.first()
-                                .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                                .unwrap_or(1.0),
-                            1,
-                            16,
-                            1,
-                        );
-                        (name, ch)
-                    })
-            } else {
-                None
+            let ctrl_name = match find_arg(args, 0, "name").map(|e| &e.kind) {
+                Some(ExprKind::Symbol(s) | ExprKind::String(s)) => s,
+                _ => "ctrl",
             };
-            if let Some((proxy_name, ch_count)) = ndef_ref {
-                let rate = if method == "ar" {
-                    Rate::Audio
-                } else {
-                    Rate::Control
-                };
-                let mut ids = Vec::with_capacity(ch_count);
-                for ch in 0..ch_count {
-                    let id = self.push(
-                        rate,
-                        UgenOp::Param {
-                            name: format!("__ndef_{method}_{ch}_{proxy_name}"),
-                            default: 0.0,
-                        },
-                        span,
-                    )?;
-                    ids.push(id);
-                }
-                return Ok(GraphVal::Sig(match Signal::from_ids(ids) {
-                    Some(s) => s,
-                    None => Signal::Mono(self.push_const(0.0, span)?),
-                }));
-            }
+            let value = find_arg(args, 1, "values");
+            let lag = find_arg(args, 2, "lags");
+            return self.compile_named_control(ctrl_name, method, value, lag, span);
         }
 
-        // `Env.perc(...).ar(doneAction: 2)`, `Env.asr(...).kr(2, gate)`, or `envVar.kr(2, gate)`.
         if matches!(method, "ar" | "kr") {
-            let env_val = if is_env_expr(receiver) {
-                Some(*EnvVal::new(self.parse_env_shape_in_graph(receiver)?))
-            } else if let Some(name) = ident_name(receiver)
-                && let Some(GraphVal::Env(ev)) = self.lookup_var(name, receiver.span)?
-            {
-                Some(*ev)
-            } else {
-                None
+            let value = match &receiver.kind {
+                _ if is_env_expr(receiver) => {
+                    let shape = self.parse_env_shape_in_graph(receiver)?;
+                    Some(GraphVal::Env(EnvVal::new(shape)))
+                }
+                ExprKind::Ident(name) => self.lookup_var(name, receiver.span)?,
+                ExprKind::EnvVar(name) => self.lookup_var(&format!("~{name}"), receiver.span)?,
+                _ => None,
             };
-            if let Some(ev) = env_val {
-                let sig = self.emit_env_method_gen(ev, method, args, span)?;
+            // `Env.perc(...).ar(doneAction: 2)`, `Env.asr(...).kr(2, gate)`, or `envVar.kr(2, gate)`.
+            if let Some(GraphVal::Env(ev)) = value {
+                let sig = self.emit_env_method_gen(*ev, method, args, span)?;
+                return Ok(GraphVal::Sig(sig));
+            }
+            let rate = if method == "ar" {
+                Rate::Audio
+            } else {
+                Rate::Control
+            };
+            // `aBus.kr(numChannels, offset)`
+            if let Some(bus) = self.outer_bus(receiver) {
+                let (channels, offset) = self.bus_channels(args, 0, bus.channels);
+                let index = self.push_const(bus.index as f64, span)?;
+                let sig = self.push_channels(channels, rate, span, |channel| UgenOp::In {
+                    bus: index,
+                    channel: offset + channel,
+                    is_control: bus.is_control,
+                })?;
+                return Ok(GraphVal::Sig(sig));
+            }
+            // In a `ProxySpace` `~freq = 440` makes a proxy that is always 440.
+            if let (ExprKind::EnvVar(_), Some(value)) = (&receiver.kind, value) {
+                return Ok(value);
+            }
+            // `Ndef.kr(\lfo, ch)`, `Ndef(\lfo).kr(ch)` and in a `ProxySpace` `~lfo.kr(ch)`. Named
+            // controls stand for the channels until all proxies have their buses.
+            if let Some((name, pos)) = proxy_ref(receiver, args) {
+                // An audio bus has two channels.
+                let all = match (self.server.proxies.get(name), rate) {
+                    (Some(proxy), Rate::Audio) => proxy.channels.min(2),
+                    (Some(proxy), _) => proxy.channels,
+                    (None, Rate::Audio) => 2,
+                    (None, _) => 1,
+                };
+                let (channels, offset) = self.bus_channels(args, pos, all);
+                let sig = self.push_channels(channels, rate, span, |channel| UgenOp::Param {
+                    name: format!("__ndef_{method}_{}_{name}", (offset + channel) % 16),
+                    default: 0.0,
+                })?;
                 return Ok(GraphVal::Sig(sig));
             }
         }
 
         // `{ ... }.dup(N)`
         if method == "dup" && matches!(receiver.kind, ExprKind::Block { .. }) {
-            let count = clamp_count(
-                args.first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(2.0),
-                1,
-                MAX_DUP_VOICES,
-                2,
-            );
+            let count = clamp_count(self.const_arg_num(args, 0, "n", 2.0), 1, MAX_DUP_VOICES, 2);
             return self.eval_dup(receiver, count, span);
         }
 
         // Class helpers inside UGen graphs: `Env.*`, `Done.*`, `Mix.fill`, `Array.fill/series/geom`.
         if let Some(class_name) = ident_name(receiver)
-            && class_name
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_uppercase())
+            && is_class_name(class_name)
         {
             match (class_name, method) {
                 (
                     "Env",
-                    "new" | "perc" | "adsr" | "asr" | "linen" | "triangle" | "sine" | "newClear"
-                    | "xyc" | "pairs" | "dadsr" | "circle" | "step" | "cutoff",
+                    "perc" | "adsr" | "asr" | "linen" | "triangle" | "sine" | "newClear" | "xyc"
+                    | "pairs" | "dadsr" | "circle" | "step" | "cutoff",
                 ) => {
                     let env_expr = Expr {
                         kind: ExprKind::MethodCall {
@@ -154,9 +152,8 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::Env(EnvVal::new(shape)));
                 }
                 ("LocalBuf", "newFrom") => {
-                    let vals = args
-                        .first()
-                        .map(|a| self.extract_const_array(&a.value))
+                    let vals = find_arg(args, 0, "list")
+                        .map(|e| self.extract_const_array(e))
                         .unwrap_or_default();
                     let samples: Vec<f32> = vals.into_iter().map(|v| v as f32).collect();
                     let bufnum = self.server.alloc_buffer(|id| BufferRequest::Collection {
@@ -172,8 +169,8 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?)));
                 }
                 ("Control", "kr" | "ar" | "ir") => {
-                    if let Some(arg0) = args.first() {
-                        return self.eval_val(&arg0.value);
+                    if let Some(values) = find_arg(args, 0, "values") {
+                        return self.eval_val(values);
                     }
                     return Ok(GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?)));
                 }
@@ -199,10 +196,7 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::Sig(Signal::Mono(self.push_const(code, span)?)));
                 }
                 ("Array", "fill") => {
-                    let raw_count = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0);
+                    let raw_count = self.const_arg_num(args, 0, "size", 0.0);
                     if raw_count.is_finite() && raw_count > MAX_DUP_VOICES as f64 {
                         return Err(Diagnostic {
                             message: format!(
@@ -214,8 +208,8 @@ impl<'r> GraphBuilder<'r> {
                     }
                     let count = clamp_count(raw_count, 0, MAX_DUP_VOICES, 0);
                     let mut out = Vec::with_capacity(count);
-                    if let Some(fn_arg) = args.get(1) {
-                        let func = self.eval_val(&fn_arg.value)?;
+                    if let Some(function) = find_arg(args, 1, "function") {
+                        let func = self.eval_val(function)?;
                         let is_callable =
                             matches!(func, GraphVal::Closure { .. } | GraphVal::Composed(_, _));
                         if !is_callable {
@@ -238,7 +232,7 @@ impl<'r> GraphBuilder<'r> {
                                 let idx_val =
                                     GraphVal::Sig(Signal::Mono(self.push_const(i as f64, span)?));
                                 let item =
-                                    self.call_graph_val(func.clone(), vec![idx_val], span)?;
+                                    self.call_graph_val(func.clone(), vec![Some(idx_val)], span)?;
                                 weight = weight.saturating_add(graph_val_weight(&item));
                                 if weight > MAX_EVAL_VALUES
                                     || graph_val_depth(&item) >= MAX_GRAPH_VAL_DEPTH
@@ -252,19 +246,9 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::List(out));
                 }
                 ("Array", "series") => {
-                    let size = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0)
-                        .clamp(0.0, 64.0) as usize;
-                    let start = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0);
-                    let step = args
-                        .get(2)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(1.0);
+                    let size = self.const_arg_num(args, 0, "size", 0.0).clamp(0.0, 64.0) as usize;
+                    let start = self.const_arg_num(args, 1, "start", 0.0);
+                    let step = self.const_arg_num(args, 2, "step", 1.0);
                     let mut out = Vec::with_capacity(size);
                     for i in 0..size {
                         let id = self.push_const(start + step * i as f64, span)?;
@@ -273,19 +257,11 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::List(out));
                 }
                 ("Array", "geom") => {
-                    let size = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0)
+                    let size = self
+                        .const_arg_num(args, 0, "size", 0.0)
                         .clamp(0.0, MAX_DUP_VOICES as f64) as usize;
-                    let start = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(1.0);
-                    let grow = args
-                        .get(2)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(2.0);
+                    let start = self.const_arg_num(args, 1, "start", 1.0);
+                    let grow = self.const_arg_num(args, 2, "grow", 2.0);
                     let mut out = Vec::with_capacity(size);
                     for i in 0..size {
                         let id = self.push_const(start * libm::pow(grow, i as f64), span)?;
@@ -294,19 +270,12 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::List(out));
                 }
                 ("Array", "rand" | "exprand") => {
-                    let size = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0)
+                    let size = self
+                        .const_arg_num(args, 0, "size", 0.0)
                         .clamp(0.0, MAX_DUP_VOICES as f64) as usize;
-                    let lo = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(if method == "exprand" { 0.01 } else { 0.0 });
-                    let hi = args
-                        .get(2)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(1.0);
+                    let default_lo = if method == "exprand" { 0.01 } else { 0.0 };
+                    let lo = self.const_arg_num(args, 1, "minVal", default_lo);
+                    let hi = self.const_arg_num(args, 2, "maxVal", 1.0);
                     let mut out = Vec::with_capacity(size);
                     for _ in 0..size {
                         let v = if method == "exprand" {
@@ -320,19 +289,11 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::List(out));
                 }
                 ("Array", "interpolation") => {
-                    let size = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0)
+                    let size = self
+                        .const_arg_num(args, 0, "size", 0.0)
                         .clamp(0.0, MAX_DUP_VOICES as f64) as usize;
-                    let start = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0);
-                    let end = args
-                        .get(2)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(1.0);
+                    let start = self.const_arg_num(args, 1, "start", 0.0);
+                    let end = self.const_arg_num(args, 2, "end", 1.0);
                     let mut out = Vec::with_capacity(size);
                     for i in 0..size {
                         let t = if size <= 1 {
@@ -345,29 +306,18 @@ impl<'r> GraphBuilder<'r> {
                     }
                     return Ok(GraphVal::List(out));
                 }
-                ("Mix", "new" | "ar" | "kr") => {
+                ("Mix", "ar" | "kr") => {
                     let rate = if method == "kr" {
                         Rate::Control
                     } else {
                         Rate::Audio
                     };
-                    if let Some(arg0) = args.first() {
-                        let val = self.eval_val(&arg0.value)?;
-                        let sig = self.mix_graph_val(val, rate, span)?;
-                        return Ok(GraphVal::Sig(sig));
-                    }
-                    return Ok(GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?)));
+                    return Ok(GraphVal::Sig(self.eval_ugen_ctor("Mix", rate, args, span)?));
                 }
                 ("RunningSum", "rms") => {
                     let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                    let numsamp = clamp_count(
-                        args.get(1)
-                            .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                            .unwrap_or(40.0),
-                        1,
-                        65_536,
-                        40,
-                    );
+                    let numsamp =
+                        clamp_count(self.const_arg_num(args, 1, "numsamp", 40.0), 1, 65_536, 40);
                     let sq = self.map_unary_at(&input, Rate::Audio, span, |i| UgenOp::Mul(i, i))?;
                     let sum =
                         self.map_unary_at(&sq, Rate::Audio, span, |i| UgenOp::RunningSum {
@@ -381,10 +331,7 @@ impl<'r> GraphBuilder<'r> {
                     return Ok(GraphVal::Sig(rms));
                 }
                 ("Mix", "fill" | "arFill" | "krFill") => {
-                    let raw_count = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0);
+                    let raw_count = self.const_arg_num(args, 0, "n", 0.0);
                     if raw_count.is_finite() && raw_count > MAX_DUP_VOICES as f64 {
                         return Err(Diagnostic {
                             message: format!(
@@ -399,14 +346,14 @@ impl<'r> GraphBuilder<'r> {
                         return Ok(GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?)));
                     }
                     let mut channels: Vec<Vec<usize>> = Vec::new();
-                    if let Some(fn_arg) = args.get(1) {
-                        let func = self.eval_val(&fn_arg.value)?;
+                    if let Some(function) = find_arg(args, 1, "function") {
+                        let func = self.eval_val(function)?;
                         for i in 0..count {
                             let idx_val =
                                 GraphVal::Sig(Signal::Mono(self.push_const(i as f64, span)?));
                             let item = match &func {
                                 GraphVal::Closure { .. } | GraphVal::Composed(_, _) => {
-                                    self.call_graph_val(func.clone(), vec![idx_val], span)?
+                                    self.call_graph_val(func.clone(), vec![Some(idx_val)], span)?
                                 }
                                 other => other.clone(),
                             };
@@ -444,7 +391,7 @@ impl<'r> GraphBuilder<'r> {
             let rate = match method {
                 "ar" => Rate::Audio,
                 "kr" => Rate::Control,
-                "ir" | "new" => Rate::Scalar,
+                "ir" => Rate::Scalar,
                 _ => {
                     return Err(Diagnostic {
                         message: format!(
@@ -465,8 +412,8 @@ impl<'r> GraphBuilder<'r> {
                 .eval_const_num_in_graph(receiver)
                 .unwrap_or(0.0)
                 .clamp(0.0, 64.0) as usize;
-            if let Some(block_arg) = args.first()
-                && let ExprKind::Block { params, body } = &block_arg.value.kind
+            if let Some(function) = find_arg(args, 0, "function")
+                && let ExprKind::Block { params, body } = &function.kind
             {
                 for i in 0..count {
                     if let Some(first_param) = params.first() {
@@ -476,7 +423,7 @@ impl<'r> GraphBuilder<'r> {
                             GraphVal::Sig(Signal::Mono(idx_id)),
                         );
                     }
-                    let _ = self.eval_stmt_list(body, block_arg.span)?;
+                    let _ = self.eval_stmt_list(body, function.span)?;
                 }
             }
             return Ok(GraphVal::Sig(Signal::Mono(
@@ -501,16 +448,16 @@ impl<'r> GraphBuilder<'r> {
                     .collect(),
                 other => vec![other],
             };
-            if let Some(block_arg) = args.first() {
-                let is_partial = !matches!(block_arg.value.kind, ExprKind::Block { .. })
-                    && eval::expr_mentions_name(&block_arg.value, "_", None, 0);
+            if let Some(function) = find_arg(args, 0, "function") {
+                let is_partial = !matches!(function.kind, ExprKind::Block { .. })
+                    && eval::expr_mentions_name(function, "_", None, 0);
                 let mut out = Vec::with_capacity(items.len().min(MAX_EVAL_VALUES));
                 let mut weight = 1usize;
                 if is_partial {
                     // Partial application expression like `_.digit` or `_.midicps`
                     for item in items {
                         let saved = self.locals.insert("_".to_owned(), item);
-                        let res = self.eval_val(&block_arg.value);
+                        let res = self.eval_val(function);
                         match saved {
                             Some(prev) => {
                                 self.locals.insert("_".to_owned(), prev);
@@ -528,7 +475,7 @@ impl<'r> GraphBuilder<'r> {
                         out.push(val);
                     }
                 } else {
-                    let func = self.eval_val(&block_arg.value)?;
+                    let func = self.eval_val(function)?;
                     let is_callable =
                         matches!(func, GraphVal::Closure { .. } | GraphVal::Composed(_, _));
                     if !is_callable {
@@ -548,8 +495,11 @@ impl<'r> GraphBuilder<'r> {
                         for (i, item) in items.into_iter().enumerate() {
                             let idx_val =
                                 GraphVal::Sig(Signal::Mono(self.push_const(i as f64, span)?));
-                            let val =
-                                self.call_graph_val(func.clone(), vec![item, idx_val], span)?;
+                            let val = self.call_graph_val(
+                                func.clone(),
+                                vec![Some(item), Some(idx_val)],
+                                span,
+                            )?;
                             weight = weight.saturating_add(graph_val_weight(&val));
                             if weight > MAX_EVAL_VALUES
                                 || graph_val_depth(&val) >= MAX_GRAPH_VAL_DEPTH
@@ -622,11 +572,7 @@ impl<'r> GraphBuilder<'r> {
 
         if matches!(method, "at" | "wrapAt" | "clipAt") {
             let recv_val = self.eval_val(receiver)?;
-            let raw = args
-                .first()
-                .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                .unwrap_or(0.0)
-                .clamp(-1e15, 1e15) as i64;
+            let raw = self.const_arg_num(args, 0, "index", 0.0).clamp(-1e15, 1e15) as i64;
             let pick_idx = |len: usize| -> usize {
                 if len == 0 {
                     return 0;
@@ -709,8 +655,21 @@ impl<'r> GraphBuilder<'r> {
         if method == "value" {
             let func = self.eval_val(receiver)?;
             let mut arg_vals = Vec::with_capacity(args.len());
-            for a in args {
-                arg_vals.push(self.eval_val(&a.value)?);
+            for (i, a) in args.iter().enumerate() {
+                let slot = match (&a.name, &func) {
+                    (None, _) => i,
+                    (Some(name), GraphVal::Closure { params, .. }) => {
+                        match params.iter().position(|p| p.name == *name) {
+                            Some(slot) => slot,
+                            None => continue,
+                        }
+                    }
+                    (Some(_), _) => continue,
+                };
+                if arg_vals.len() <= slot {
+                    arg_vals.resize(slot + 1, None);
+                }
+                arg_vals[slot] = Some(self.eval_val(&a.value)?);
             }
             return self.call_graph_val(func, arg_vals, span);
         }
@@ -740,43 +699,6 @@ impl<'r> GraphBuilder<'r> {
         if method == "asArray" {
             return self.eval_val(receiver);
         }
-        // ProxySpace cross-proxy lookup (`~modulation.kr(2)`, `~source.ar(2)`) inside UGen blocks
-        if matches!(method, "kr" | "ar")
-            && let ExprKind::EnvVar(name) = &receiver.kind
-        {
-            if let Some(existing) = self
-                .locals
-                .get(&format!("~{name}"))
-                .or_else(|| self.locals.get(name))
-                .cloned()
-            {
-                return Ok(existing);
-            }
-            let ch = args
-                .first()
-                .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                .unwrap_or(1.0)
-                .clamp(1.0, 16.0) as usize;
-            let rate = if method == "ar" {
-                Rate::Audio
-            } else {
-                Rate::Control
-            };
-            let id = self.push(
-                rate,
-                UgenOp::Param {
-                    name: name.clone(),
-                    default: 1.0,
-                },
-                span,
-            )?;
-            return Ok(GraphVal::Sig(if ch <= 1 {
-                Signal::Mono(id)
-            } else {
-                Signal::Multi(vec![id; ch])
-            }));
-        }
-
         // `Control.names([\env]).kr(env.asArray)` passes through the default Env or signal.
         if matches!(method, "kr" | "ar" | "ir")
             && matches!(
@@ -785,21 +707,14 @@ impl<'r> GraphBuilder<'r> {
                     if ident_name(inner) == Some("Control") && m == "names"
             )
         {
-            if let Some(arg0) = args.first() {
-                return self.eval_val(&arg0.value);
+            if let Some(values) = find_arg(args, 0, "values") {
+                return self.eval_val(values);
             }
             return Ok(GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?)));
         }
 
         if method == "clump" {
-            let size = clamp_count(
-                args.first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(2.0),
-                1,
-                32,
-                2,
-            );
+            let size = clamp_count(self.const_arg_num(args, 0, "groupSize", 2.0), 1, 32, 2);
             let recv_val = self.eval_val(receiver)?;
             let flat: Vec<GraphVal> = match recv_val {
                 GraphVal::List(items) => items,
@@ -854,9 +769,7 @@ impl<'r> GraphBuilder<'r> {
         if method == "reverse" || method == "scramble" || method == "rotate" {
             let recv_val = self.eval_val(receiver)?;
             let rotate_amount = if method == "rotate" {
-                args.first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0)
+                self.const_arg_num(args, 0, "n", 1.0)
                     .clamp(-1e15, 1e15)
                     .round() as i64
             } else {
@@ -1067,14 +980,7 @@ impl<'r> GraphBuilder<'r> {
                 self.map_binary(&recv, &other, span, UgenOp::Max)?
             }
             "dup" => {
-                let count = clamp_count(
-                    args.first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(2.0),
-                    1,
-                    16,
-                    2,
-                );
+                let count = clamp_count(self.const_arg_num(args, 0, "n", 2.0), 1, 16, 2);
                 match recv {
                     Signal::Mono(id) => {
                         Signal::from_ids(vec![id; count]).unwrap_or(Signal::Mono(id))

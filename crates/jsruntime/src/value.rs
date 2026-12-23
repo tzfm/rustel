@@ -100,10 +100,52 @@ pub(super) fn to_js<'js>(ctx: &Ctx<'js>, v: &Value) -> rquickjs::Result<rquickjs
     })
 }
 
-/// Read a time value exactly: a bridge Fraction's integer `n`/`d`/`s` limbs
-/// cross without passing through f64, and limbs whose value does not fit an
-/// `i128` fraction are refused. A plain number takes the same Farey search as
-/// `Fraction(number)`, so both routes read `1/3` as 1/3.
+/// What the integer `n`/`d`/`s` limbs of an object say about a time value.
+pub(super) enum FractionLimbs {
+    /// The object is no bridge Fraction.
+    Absent,
+    /// The value does not fit an `i128` fraction.
+    TooLarge,
+    Exact(Fraction),
+}
+
+/// Read a bridge Fraction's limbs without passing through f64.
+pub(super) fn fraction_limbs<'js>(
+    ctx: &Ctx<'js>,
+    fraction: &rquickjs::Object<'js>,
+) -> rquickjs::Result<FractionLimbs> {
+    // `Some(None)` is an integer limb outside `i128`.
+    let read_int = |field: &str| -> rquickjs::Result<Option<Option<i128>>> {
+        let raw: rquickjs::Value = fraction.get(field)?;
+        if raw.as_big_int().is_some() {
+            // Exact, unlike rquickjs `to_i64`, which wraps modulo 2^64.
+            let int = crate::fraction::bigint_from_primitive(ctx, &raw)?;
+            return Ok(Some(int.to_i128()));
+        }
+        if let Some(number) = raw.as_number()
+            && number.is_finite()
+            && number.fract() == 0.0
+        {
+            return Ok(Some(number.to_i128()));
+        }
+        Ok(None)
+    };
+    let (Some(n), Some(d), Some(sign)) = (read_int("n")?, read_int("d")?, read_int("s")?) else {
+        return Ok(FractionLimbs::Absent);
+    };
+    if d == Some(0) {
+        return Ok(FractionLimbs::Absent);
+    }
+    Ok(n.zip(d)
+        .zip(sign)
+        .and_then(|((n, d), sign)| Fraction::checked_new(sign.checked_mul(n)?, d))
+        .map_or(FractionLimbs::TooLarge, FractionLimbs::Exact))
+}
+
+/// Read a time value exactly: a bridge Fraction keeps its limbs, and limbs
+/// whose value does not fit an `i128` fraction are refused. A plain number
+/// takes the same Farey search as `Fraction(number)`, so both routes read
+/// `1/3` as 1/3.
 pub(super) fn fraction_property<'js>(
     ctx: &Ctx<'js>,
     object: &rquickjs::Object<'js>,
@@ -117,30 +159,10 @@ pub(super) fn fraction_property<'js>(
     };
     let value: rquickjs::Value = object.get(name)?;
     if let Some(fraction) = value.as_object() {
-        // `Some(None)` is an integer limb outside `i128`.
-        let read_int = |field: &str| -> rquickjs::Result<Option<Option<i128>>> {
-            let raw: rquickjs::Value = fraction.get(field)?;
-            if raw.as_big_int().is_some() {
-                // Exact, unlike rquickjs `to_i64`, which wraps modulo 2^64.
-                let int = crate::fraction::bigint_from_primitive(ctx, &raw)?;
-                return Ok(Some(int.to_i128()));
-            }
-            if let Some(number) = raw.as_number()
-                && number.is_finite()
-                && number.fract() == 0.0
-            {
-                return Ok(Some(number.to_i128()));
-            }
-            Ok(None)
-        };
-        if let (Some(n), Some(d), Some(sign)) = (read_int("n")?, read_int("d")?, read_int("s")?)
-            && d != Some(0)
-        {
-            return n
-                .zip(d)
-                .zip(sign)
-                .and_then(|((n, d), sign)| Fraction::checked_new(sign.checked_mul(n)?, d))
-                .ok_or_else(unrepresentable);
+        match fraction_limbs(ctx, fraction)? {
+            FractionLimbs::Exact(fraction) => return Ok(fraction),
+            FractionLimbs::TooLarge => return Err(unrepresentable()),
+            FractionLimbs::Absent => {}
         }
     }
     let number = number_property(ctx, object, name)?;

@@ -16,8 +16,8 @@ use rustel_fraction::Fraction;
 use rustel_hydra::{
     HYDRA_DEFAULT_AUDIO_BINS, HYDRA_MAX_AUDIO_BINS, HYDRA_SIGNAL_SAMPLES, HYDRA_SIGNAL_STEP_MS,
     HYDRA_SOURCE_SLOTS, HYDRA_TUI_FRAMES_PER_SECOND, HydraAudioFrame, HydraEvent, HydraFrames,
-    HydraHost, HydraProgram, HydraSignalFrame, HydraSource, HydraStatement, HydraTuiFrame,
-    HydraTuiSink,
+    HydraHost, HydraNode, HydraProgram, HydraSignalFrame, HydraSource, HydraStatement,
+    HydraTuiFrame, HydraTuiSink, glsl,
 };
 
 use crate::hap_json::ValueJson;
@@ -77,6 +77,32 @@ impl HydraUpdate {
             signals: candidate.signals().to_vec(),
             explicit_resolution: candidate.explicit_resolution(),
         })
+    }
+
+    /// Why an output of the sketch stays empty, in the words of the window.
+    /// The window makes a shader of the last chain of each output, and a
+    /// callback that is no shader expression is refused there.
+    pub(crate) fn refused_chain(&self) -> Option<String> {
+        let mut outputs = std::collections::BTreeMap::new();
+        for statement in &self.program.statements {
+            let HydraStatement::Evaluate { node } = statement else {
+                continue;
+            };
+            match node {
+                // A command has no call after its name.
+                HydraNode::Chain { head, calls, .. } if calls.is_empty() => {
+                    if head == "hush" {
+                        outputs.clear();
+                    }
+                }
+                _ => {
+                    outputs.insert(glsl::output_of(node), node);
+                }
+            }
+        }
+        let composed = |node| glsl::compose(node, "highp");
+        let refused = outputs.into_values().find_map(|node| composed(node).err());
+        refused.map(|error| error.to_string())
     }
 }
 

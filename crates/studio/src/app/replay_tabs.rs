@@ -48,8 +48,11 @@ impl App {
         // One replay tab: choosing another tape replaces what it shows,
         // the run of the old one stopping with it.
         let opened = match self.scenes.replay_scene() {
-            Some(id) => self.scenes.retarget_replay(id, path, &text).map(|()| id),
-            None => self.scenes.open_replay(path, &text),
+            Some(id) => self
+                .scenes
+                .retarget_replay(id, path, tab.language, &text)
+                .map(|()| id),
+            None => self.scenes.open_replay(path, tab.language, &text),
         };
         match opened {
             Ok(id) => {
@@ -350,7 +353,8 @@ impl App {
             return;
         };
         match super::super::editor::Editor::new(&source) {
-            Ok(editor) => {
+            Ok(mut editor) => {
+                editor.set_line_comment(crate::metadata::line_comment(scene.language()));
                 scene.editor = editor;
                 // The new document restarts at revision zero, the cache key.
                 scene.minimap = Default::default();
@@ -850,6 +854,27 @@ mod tests {
             );
         }
 
+        /// The blocks of a tape are read in the language its header names,
+        /// also when the tab moves on to another tape.
+        #[test]
+        fn a_tape_is_read_in_the_language_of_its_header() {
+            use rustel_runtime::session_log::SessionMode;
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            for language in [Language::Tidal, Language::Strudel, Language::Mini] {
+                let tape = directory
+                    .path()
+                    .join(format!("{}.rustel-session", language.extension()));
+                SessionRecorder::create(tape.clone(), SessionMode::Normal, None, language)
+                    .expect("a tape")
+                    .record_save(0.0, SaveStatus::Installed, "bd", None);
+                app.open_replay_tab(&tape);
+                assert_eq!(app.scenes.current().path, tape);
+                assert_eq!(app.scenes.current().language(), language);
+            }
+        }
+
         /// A replay tab open on the tape being written grows a block on every
         /// save from any tab, and the sessions panel will not delete that tape.
         #[test]
@@ -865,7 +890,13 @@ mod tests {
                 file: Some(path.clone()),
             });
             // The first save starts the tape; the tab opens on it.
-            app.record_save(SaveStatus::Installed, "$: s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "$: s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             app.open_replay_tab(&path);
             let id = app.scenes.current().id;
             assert!(app.scenes.current().is_replay());
@@ -873,14 +904,26 @@ mod tests {
 
             // Every later save lands on the same tape, and the tab sees the
             // block arrive.
-            app.record_save(SaveStatus::Installed, "$: s(\"sd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "$: s(\"sd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             assert_eq!(
                 app.replays[&id].events.len(),
                 2,
                 "the save landed as a block"
             );
             assert_eq!(&*app.replays[&id].events[1].source, "$: s(\"sd\")");
-            app.record_save(SaveStatus::Installed, "$: s(\"hh\")", None, Some("replay"));
+            app.record_save(
+                SaveStatus::Installed,
+                "$: s(\"hh\")",
+                Language::Strudel,
+                None,
+                Some("replay"),
+            );
             assert_eq!(
                 app.replays[&id].events.len(),
                 2,

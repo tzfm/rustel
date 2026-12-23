@@ -2,7 +2,7 @@
 
 use rustel_fraction::Fraction;
 use rustel_runtime::Language;
-use rustel_runtime::{Session, SessionConfig};
+use rustel_runtime::{QUERY_WORKER_STACK_BYTES, Session, SessionConfig};
 
 #[test]
 fn mondo_evaluates_brackets_ops_pipes_special_forms_and_offsets() {
@@ -108,7 +108,8 @@ fn mondo_evaluates_brackets_ops_pipes_special_forms_and_offsets() {
     );
 }
 
-/// The events of the first two cycles of `source`, as text.
+/// The events of the first two cycles of `source`, as text: when each one
+/// starts, and what it plays.
 fn notes(source: &str) -> Vec<String> {
     let mut session = Session::new().expect("session");
     session
@@ -116,9 +117,9 @@ fn notes(source: &str) -> Vec<String> {
         .unwrap_or_else(|error| panic!("{source}: {error}"));
     session
         .query(Fraction::ZERO, Fraction::from(2))
-        .expect("query")
+        .unwrap_or_else(|error| panic!("{source}: {error}"))
         .iter()
-        .map(|hap| hap.value.show())
+        .map(|hap| format!("{} {}", hap.part().begin, hap.value.show()))
         .collect()
 }
 
@@ -139,9 +140,10 @@ fn a_method_only_function_is_piped_in_mondo() {
 }
 
 /// A function a prebake registers is a Mondo name like any other: piped,
-/// chosen from a pattern of functions, and over a built-in it replaces.
+/// chosen from a pattern of functions, and over a built-in it replaces. It is
+/// a Tidal name too.
 #[test]
-fn a_registered_function_is_a_mondo_name() {
+fn a_registered_function_is_a_mondo_and_tidal_name() {
     let mut session = Session::new().expect("session");
     session
         .evaluate_prebake(
@@ -167,6 +169,8 @@ fn a_registered_function_is_a_mondo_name() {
             "mondo`note [0 4] # <twice fast> 2`",
         ),
         (r#"note("0 4").ply(2)"#, "mondo`note [0 4] # ply 2`"),
+        (r#"note("0 4").twice(2)"#, r#"tidal`twice 2 $ note "0 4"`"#),
+        (r#"note("0 4").twice(2)"#, r#"tidal`note "0 4" # twice 2`"#),
     ] {
         let expected = first_cycle(strudel);
         assert_eq!(first_cycle(mondo), expected, "{mondo}");
@@ -206,6 +210,160 @@ fn a_free_function_acts_on_the_pattern_piped_to_it() {
     }
 }
 
+/// A call that takes a value gets the value, whether it is called on its own
+/// or piped, and with its defaults when it has any.
+#[test]
+fn a_call_reads_its_arguments_as_its_method_does() {
+    for (strudel, mondo) in [
+        (r#"note("c4 e4").midi(0)"#, "note [c4 e4] # midi 0"),
+        (
+            r#"note("c4 e4").midi('Midi Through')"#,
+            r#"note [c4 e4] # midi "Midi Through""#,
+        ),
+        (
+            r#"note("c4").serial(9600, 1, 1, '/dev/ttyUSB0')"#,
+            r#"note c4 # serial 9600 1 1 "/dev/ttyUSB0""#,
+        ),
+        (
+            r#"note("c4").robot('bot1', 'mqtt://127.0.0.1:1883')"#,
+            "note c4 # robot 'bot1' 'mqtt://127.0.0.1:1883'",
+        ),
+        (
+            r#"note("c4").topic("lead").mqtt('', '', '', 'mqtt://127.0.0.1:1883', 0.1, false)"#,
+            "note c4 # topic lead # mqtt '' '' '' 'mqtt://127.0.0.1:1883' 0.1 false",
+        ),
+        (r#"note("c4").osc()"#, "note c4 # osc"),
+        (r#"note("c4").csound()"#, "note c4 # csound"),
+        (r#"s("hola").speak("es")"#, "s hola # speak es"),
+        (r#"s("hola").speak("es", 1)"#, "s hola # speak es 1"),
+        (r#"note("c4").scsynth()"#, "note c4 # scsynth"),
+        (r#"note("c4").superdirt()"#, "note c4 # superdirt"),
+        (
+            r#"note("c4").superdirt(57125)"#,
+            "note c4 # superdirt 57125",
+        ),
+        (
+            r#"note("c4").worklet('sine(sFreq).mul(sGate).out()')"#,
+            "note c4 # worklet 'sine(sFreq).mul(sGate).out()'",
+        ),
+        (r#"s("bd").noisehat()"#, "s bd # noisehat"),
+        (r#"s("bd").zap(0.5)"#, "s bd # zap 0.5"),
+        (
+            r#"s("bd").markcss('color:red')"#,
+            "s bd # markcss 'color:red'",
+        ),
+        ("randrun(4).note()", "randrun 4 # note"),
+        ("pure(60).note()", "pure 60 # note"),
+        (
+            r#"note("c3 e3").bind(x => pure(x).fast(2))"#,
+            "note [c3 e3] # bind (fn (x) (pure x # fast 2))",
+        ),
+        (
+            r#"s("bd sd").every(2, x => x.fast(2))"#,
+            "s [bd sd] # every 2 (fast 2)",
+        ),
+        (
+            r#"s("bd sd").superimpose(rev)"#,
+            "s [bd sd] # superimpose rev",
+        ),
+        (
+            r#"s("bd sd").echoWith(2, 0.125, rev)"#,
+            "s [bd sd] # echoWith 2 0.125 rev",
+        ),
+        (r#"s("bd").cps(1)"#, "s bd # cps 1"),
+    ] {
+        let expected = notes(strudel);
+        assert!(!expected.is_empty(), "{strudel}");
+        assert_eq!(notes(&format!("mondo`{mondo}`")), expected, "{mondo}");
+    }
+}
+
+/// A call gives a pattern with steps, so a bracket or `%` counts them.
+#[test]
+fn the_result_of_a_call_keeps_its_steps() {
+    for (strudel, mondo) in [
+        (r#"s("{bd hh sd}%4")"#, "s {bd hh sd}%4"),
+        (r#"stepcat(stepcat("a", "b", "c"), "d")"#, "{{a b c} d}"),
+        (r#""a!2 b""#, "[(replicate 2 a) b]"),
+        (
+            r#"stackLeft("c4 d4 e4", "g4 a4").pace(6).note()"#,
+            "stackLeft {c4 d4 e4} {g4 a4} # pace 6 # note",
+        ),
+    ] {
+        assert_eq!(notes(&format!("mondo`{mondo}`")), notes(strudel), "{mondo}");
+    }
+}
+
+/// Where a pattern of functions rests, nothing plays, and the functions after
+/// the rest still apply.
+#[test]
+fn a_rest_in_a_pattern_of_functions_plays_nothing() {
+    for (strudel, mondo) in [
+        (
+            r#"note("c3 e3 g3").rev().mask("<0 1>")"#,
+            "note [c3 e3 g3] # <~ rev>",
+        ),
+        (
+            r#"note("c3 e3").fast(2).mask("<0 1>")"#,
+            "note [c3 e3] # <~ (# fast 2)>",
+        ),
+    ] {
+        let expected = notes(strudel);
+        assert!(!expected.is_empty(), "{strudel}");
+        assert_eq!(notes(&format!("mondo`{mondo}`")), expected, "{mondo}");
+    }
+}
+
+/// A call that sets up the score runs while the score is read, and once.
+#[test]
+fn a_call_on_the_whole_score_runs_while_it_is_read() {
+    let parts = "$ (note [c3 e3])\n$ (note [g4 b4])";
+    let doubled = notes("$: note(\"c3 e3\").fast(2)\n$: note(\"g4 b4\").fast(2)");
+    for call in ["each (# fast 2)", "all (# fast 2)", "each (fast 2)"] {
+        let mondo = format!("mondo`{parts}\n$ ({call})`");
+        assert_eq!(notes(&mondo), doubled, "{call}");
+    }
+    for score in [
+        "$ (note [c3 e3])\n$ (hush)\n$ (note [g4 b4])",
+        // Piped, it silences that pattern and no other part.
+        "$ (note [g4 b4])\n$ (note [c3 e3] # hush)",
+    ] {
+        assert_eq!(
+            notes(&format!("mondo`{score}`")),
+            notes(r#"note("g4 b4")"#),
+            "{score}"
+        );
+    }
+    assert_eq!(
+        notes("mondo`$ (setDefaultVoicings lefthand)\n$ (chord Cm7 # voicing)`"),
+        notes("setDefaultVoicings('lefthand')\nchord(\"Cm7\").voicing()")
+    );
+    for call in ["setCpm 30", "setCps 0.5", "setcpm 30", "cps 0.5 # gain 0"] {
+        let mut session = Session::new().expect("session");
+        session
+            .evaluate_as(&format!("$ ({call})\n{parts}"), Language::Mondo)
+            .unwrap_or_else(|error| panic!("{call}: {error}"));
+        assert_eq!(session.cps(), 0.5, "{call}");
+        let events = session
+            .query(Fraction::ZERO, Fraction::ONE)
+            .unwrap_or_else(|error| panic!("{call}: {error}"));
+        assert_eq!(events.len(), 4, "{call}");
+    }
+}
+
+#[test]
+fn a_condition_on_a_constant_reads_its_value() {
+    let branch = |condition: &str| notes(&format!("mondo`note (if {condition} c3 g3)`"));
+    let [holds, fails] = [r#"note("c3")"#, r#"note("g3")"#].map(notes);
+    for condition in ["1", "0.5", "true", "bd", "[1 1]", "<~ 1>"] {
+        assert_eq!(branch(condition), holds, "{condition}");
+    }
+    for condition in ["0", "false", "''", "~"] {
+        assert_eq!(branch(condition), fails, "{condition}");
+    }
+    assert_eq!(notes("mondo`note (match (0 c3) (else g3))`"), fails);
+}
+
 #[test]
 fn mondo_renders_audio_and_supports_mondolang_and_patterned_functions() {
     let mut session = Session::with_config(SessionConfig::default()).expect("session");
@@ -236,6 +394,36 @@ fn mondo_refuses_invalid_and_oversized_inputs_cleanly() {
 
     let deep = format!("mondo`{}s bd{}`", "(".repeat(80), ")".repeat(80));
     assert!(session.evaluate(&deep).is_err());
+
+    for (source, reason) in [
+        ("s bd # 5", "expected function, got 5"),
+        ("$ s bd\n$ s hh # fast", "is a function, not a pattern"),
+        ("$ s bd\n$ hush", "is a function, not a pattern"),
+    ] {
+        let error = session
+            .evaluate(&format!("mondo`{source}`"))
+            .expect_err(source)
+            .to_string();
+        assert!(error.contains(reason), "{source}: {error}");
+    }
+}
+
+#[test]
+fn mondo_refuses_unbounded_recursion_cleanly() {
+    std::thread::Builder::new()
+        .stack_size(QUERY_WORKER_STACK_BYTES)
+        .spawn(|| {
+            let mut session = Session::new().expect("session");
+            let error = session
+                .evaluate("mondo`$ (def (again x) (again x))\n$ (again 1)`")
+                .expect_err("endless recursion")
+                .to_string();
+            assert!(error.contains("evaluation depth exceeded"), "{error}");
+            session.evaluate("mondo`s bd`").expect("the next score");
+        })
+        .expect("score thread")
+        .join()
+        .expect("score test");
 }
 
 #[test]

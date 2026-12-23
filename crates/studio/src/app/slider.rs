@@ -1241,7 +1241,9 @@ impl App {
         let source = scene.editor.source();
         let restored = rustel_runtime::ui_events::literal_sliders(&source);
         if Some(scene_id) == self.audible_scene {
+            self.refresh_live_numbers_after_history(scene_id);
             self.rebind_audible_sliders_after_history(scene_id, revision, &restored);
+            self.sync_live_numbers();
         }
         self.live_sliders.insert(
             scene_id,
@@ -1328,6 +1330,29 @@ impl App {
                         from: range.start,
                         to: range.end,
                         ..span
+                    });
+                }
+            }
+        }
+        // No `slider(...)` of the text claims a live number's span: it
+        // stands where the number does.
+        if let Some(layout) = self.visual.layout() {
+            for (id, range) in self.live_number_places(scene_id) {
+                if let Some(slider) = layout.sliders.iter().find(|slider| slider.id == id)
+                    && !next_spans.iter().any(|kept| kept.id == id)
+                {
+                    next_spans.push(SliderSpan {
+                        from: range.start,
+                        to: range.end,
+                        min: slider.min,
+                        max: slider.max,
+                        step: slider.step,
+                        value: self
+                            .moved_slider_values
+                            .get(&id)
+                            .copied()
+                            .unwrap_or(slider.value),
+                        id,
                     });
                 }
             }
@@ -2134,6 +2159,7 @@ mod tests {
                         LayoutOwner {
                             origin: rustel_runtime::ScoreOrigin::Own,
                             text: part.map_or(LayoutText::Score, LayoutText::Part),
+                            language: rustel_runtime::Language::Strudel,
                         },
                     ));
                 };

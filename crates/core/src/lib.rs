@@ -4,6 +4,7 @@
 //! span. Query semantics track the Strudel language exactly, including its
 //! observable error behaviour.
 
+mod arp;
 pub mod callback_ir;
 pub mod combinators;
 pub mod compose;
@@ -73,9 +74,10 @@ pub use host::{
     refuse_native_fraction, reset_haps_materialised, reset_stepwise_entries_materialised,
     reset_stepwise_segments_materialised, signal_callback_failure, signal_query_error,
     stepwise_entries_materialised, stepwise_segments_materialised, take_query_callback_failure,
-    take_query_contained_throw, take_query_error, uncacheable_touches, with_callback_host,
-    with_callback_query_metrics, with_cancellation, with_cancellation_and_query_budget,
-    with_query_budget, with_query_deadline, with_query_deadline_from,
+    take_query_contained_throw, take_query_error, tempo_reads, uncacheable_touches,
+    with_callback_host, with_callback_query_metrics, with_cancellation,
+    with_cancellation_and_query_budget, with_query_budget, with_query_deadline,
+    with_query_deadline_from,
 };
 pub(crate) use query::*;
 
@@ -4337,6 +4339,13 @@ impl Pattern {
         Some(value)
     }
 
+    /// [`Self::as_pure`] of a pattern that names no place in the score.
+    pub fn as_unplaced_pure(&self) -> Option<Value> {
+        (matches!(self.node_kind(), Node::Pure(_)) && self.pure_loc_raw().is_none())
+            .then(|| self.as_pure())
+            .flatten()
+    }
+
     fn pick_lookup_with_runtime_settings(&self, mut lookup: PickLookup) -> Option<PickLookup> {
         let owner = self
             .runtime_settings()
@@ -7184,7 +7193,7 @@ impl Pattern {
                     .map(combinators::as_js_number)
                     .unwrap_or(fallback)
             };
-            let cps = truthy_number(state.controls.get("_cps"), 1.0);
+            let cps = truthy_number(state.cps(), 1.0);
             let slices =
                 combinators::as_js_number(value.get("_slices").unwrap_or(&Value::Undefined));
             let prior_speed = truthy_number(value.get("speed"), 1.0);
@@ -7222,8 +7231,7 @@ impl Pattern {
                 .map(combinators::as_js_number)
                 .unwrap_or(1.0);
             let cps = state
-                .controls
-                .get("_cps")
+                .cps()
                 .filter(|value| value.js_truthy())
                 .map(combinators::as_js_number)
                 .unwrap_or(1.0);
@@ -8393,7 +8401,8 @@ pub fn timeline(time_pattern: Pattern, pattern: Pattern, state: TimelineState) -
     ))
 }
 
-/// `arp(indices, pat)` - play a chord one voice at a time.
+/// `arp(indices, pat)` - play a chord one voice at a time, by voice number or
+/// in the order of a mode such as `up`.
 ///
 /// `register('arp', ..., false)`: the indices are not patternified, so a
 /// pattern argument stays one pattern rather than being lifted hap-by-hap.
@@ -9155,24 +9164,36 @@ pub fn unjoin(pattern: Pattern, pieces: Pattern, function: Option<&value::Functi
     ))))
 }
 
-pub fn chunk_into(pattern: Pattern, count: f64, function: Option<&value::FunctionRef>) -> Pattern {
+/// A pattern that is true in the first of `count` equal parts of a cycle and
+/// false in the others, with that count, or the refusal of the count.
+fn first_of_parts(operation: &'static str, count: f64) -> Result<(Pattern, Fraction), Pattern> {
     if !count.is_finite() || count.fract() != 0.0 || count < 1.0 {
-        return query_error_pattern("Invalid array length");
+        return Err(query_error_pattern(format!(
+            "{operation} needs a whole count of 1 or more"
+        )));
     }
     let parts = count.min(u64::MAX as f64) as u64;
     if parts > combinators::MAX_ITER_PARTS {
-        return query_limit_pattern(QueryLimit::IterParts {
-            operation: "chunkInto",
+        return Err(query_limit_pattern(QueryLimit::IterParts {
+            operation,
             parts,
             limit: combinators::MAX_ITER_PARTS,
-        });
+        }));
     }
-    let selector = fastcat(
+    let first = fastcat(
         std::iter::once(pure(Value::Bool(true)))
             .chain((1..parts).map(|_| pure(Value::Bool(false))))
             .collect(),
     );
-    let pieces = combinators::iter(&selector, Fraction::from(i128::from(parts)), true);
+    Ok((first, Fraction::from(i128::from(parts))))
+}
+
+pub fn chunk_into(pattern: Pattern, count: f64, function: Option<&value::FunctionRef>) -> Pattern {
+    let (first, parts) = match first_of_parts("chunkInto", count) {
+        Ok(selection) => selection,
+        Err(refusal) => return refusal,
+    };
+    let pieces = combinators::iter(&first, parts, true);
     unjoin(pattern, pieces, function).inner_join()
 }
 
@@ -9181,24 +9202,11 @@ pub fn chunk_back_into(
     count: f64,
     function: Option<&value::FunctionRef>,
 ) -> Pattern {
-    if !count.is_finite() || count.fract() != 0.0 || count < 1.0 {
-        return query_error_pattern("Invalid array length");
-    }
-    let parts = count.min(u64::MAX as f64) as u64;
-    if parts > combinators::MAX_ITER_PARTS {
-        return query_limit_pattern(QueryLimit::IterParts {
-            operation: "chunkBackInto",
-            parts,
-            limit: combinators::MAX_ITER_PARTS,
-        });
-    }
-    let selector = fastcat(
-        std::iter::once(pure(Value::Bool(true)))
-            .chain((1..parts).map(|_| pure(Value::Bool(false))))
-            .collect(),
-    );
-    let pieces =
-        combinators::iter(&selector, Fraction::from(i128::from(parts)), false).early(Fraction::ONE);
+    let (first, parts) = match first_of_parts("chunkBackInto", count) {
+        Ok(selection) => selection,
+        Err(refusal) => return refusal,
+    };
+    let pieces = combinators::iter(&first, parts, false).early(Fraction::ONE);
     unjoin(pattern, pieces, function).inner_join()
 }
 

@@ -155,15 +155,8 @@ impl ProgramCompiler {
             match stmt {
                 Stmt::VarDecl { bindings, .. } => {
                     for (name, init) in bindings {
-                        if let Some(e) = init
-                            && let Some(ev_idx) = self.try_routine_synth_expr(e, *beat, events)?
-                        {
-                            self.vars
-                                .insert(name.clone(), TopVal::Sym(format!("__rs_{ev_idx}")));
-                            continue;
-                        }
                         let v = match init {
-                            Some(e) => self.eval_top_value(e)?,
+                            Some(e) => self.routine_value(e, beat, events, depth, span)?,
                             None => TopVal::Num(0.0),
                         };
                         self.vars.insert(name.clone(), v);
@@ -174,29 +167,19 @@ impl ProgramCompiler {
                         target: AssignTarget::Ident(name),
                         value,
                     } => {
-                        if let Some(ev_idx) = self.try_routine_synth_expr(value, *beat, events)? {
-                            self.vars
-                                .insert(name.clone(), TopVal::Sym(format!("__rs_{ev_idx}")));
-                        } else {
-                            let v = self.eval_top_value(value)?;
-                            self.vars.insert(name.clone(), v);
-                        }
+                        let v = self.routine_value(value, beat, events, depth, span)?;
+                        self.vars.insert(name.clone(), v);
                     }
                     ExprKind::Assign {
                         target: AssignTarget::EnvVar(name),
                         value,
                     } => {
-                        if let Some(ev_idx) = self.try_routine_synth_expr(value, *beat, events)? {
-                            self.env_vars
-                                .insert(name.clone(), TopVal::Sym(format!("__rs_{ev_idx}")));
-                        } else {
-                            let v = self.eval_top_value(value)?;
-                            self.env_vars.insert(name.clone(), v);
-                        }
+                        let v = self.routine_value(value, beat, events, depth, span)?;
+                        self.env_vars.insert(name.clone(), v);
                     }
                     ExprKind::Call { callee, args } => match ident_name(callee) {
                         Some("Synth") => {
-                            let ev = self.routine_synth_event(args, *beat)?;
+                            let ev = self.routine_synth_event("new", args, *beat)?;
                             events.push(ev);
                         }
                         Some("loop") => {
@@ -291,8 +274,8 @@ impl ProgramCompiler {
                             *beat += dt;
                         }
                         "play" => {
-                            if matches!(receiver.kind, ExprKind::Block { .. }) {
-                                let _ = self.emit_playable(receiver, span, None);
+                            if let Ok(Some(synth)) = self.play_synth(receiver, args, span) {
+                                last_val = synth;
                             } else if let TopVal::Event(map) = self.eval_top_value(receiver)? {
                                 for mut ev in self.event_map_to_materialized_list(&map) {
                                     if events.len() >= MAX_ROUTINE_STEPS {
@@ -301,16 +284,21 @@ impl ProgramCompiler {
                                     ev.start_beat += *beat;
                                     events.push(ev);
                                 }
-                            } else if let Ok(spec) = self.compile_event_pattern(receiver, 0) {
-                                let target = spec.max_dur.unwrap_or(4.0);
-                                let (evs, _, _) =
-                                    materialize_event_pattern_ex(&spec, target, &mut self.pat_rng);
-                                for mut ev in evs {
-                                    if events.len() >= MAX_ROUTINE_STEPS {
-                                        break;
+                            } else if let Ok(pattern) = self.compile_event_pattern(receiver, 0) {
+                                let lanes = unroll(&pattern, &self.jit, &mut self.pat_rng);
+                                for lane in lanes.into_iter().flatten() {
+                                    // The routine goes on, so a pattern without an end plays
+                                    // its first beats only.
+                                    let beats = if lane.loops { 4.0 } else { lane.beats };
+                                    for mut ev in lane.notes {
+                                        if events.len() >= MAX_ROUTINE_STEPS {
+                                            break;
+                                        }
+                                        if ev.start_beat < beats {
+                                            ev.start_beat += *beat + lane.start_beat;
+                                            events.push(ev);
+                                        }
                                     }
-                                    ev.start_beat += *beat;
-                                    events.push(ev);
                                 }
                             }
                         }
@@ -387,14 +375,8 @@ impl ProgramCompiler {
                                 let mut next_ev = events[idx].clone();
                                 next_ev.start_beat = *beat;
                                 next_ev.dur_beats = 0.5;
-                                let mut i = 0;
-                                while i + 1 < args.len() {
-                                    if let Some(k) = self.eval_sym_or_str(&args[i].value)
-                                        && let Some(val) = self
-                                            .eval_top_value(&args[i + 1].value)?
-                                            .as_num()
-                                            .filter(|v| v.is_finite())
-                                    {
+                                for (k, val) in self.parse_param_pairs(args)? {
+                                    if val.is_finite() {
                                         match k.as_str() {
                                             "freq" => {
                                                 next_ev.freq_hz = val.clamp(8.0, 20_000.0);
@@ -428,7 +410,6 @@ impl ProgramCompiler {
                                             }
                                         }
                                     }
-                                    i += 2;
                                 }
                                 let new_idx = events.len();
                                 events.push(next_ev);
@@ -518,12 +499,15 @@ impl ProgramCompiler {
                                         instrument: inst,
                                         ..MaterializedEvent::default()
                                     };
-                                    let mut i = 5;
-                                    while i + 1 < msg_items.len() {
-                                        if let (TopVal::Sym(k) | TopVal::Str(k), Some(val)) = (
-                                            &msg_items[i],
-                                            msg_items[i + 1].as_num().filter(|v| v.is_finite()),
-                                        ) {
+                                    let mut params = Vec::new();
+                                    let pairs = &msg_items[5.min(msg_items.len())..];
+                                    for [key, value] in pairs.as_chunks().0 {
+                                        if let TopVal::Sym(k) | TopVal::Str(k) = key {
+                                            push_control_values(&mut params, k, value);
+                                        }
+                                    }
+                                    for (k, val) in params {
+                                        if val.is_finite() {
                                             match k.as_str() {
                                                 "freq" => {
                                                     ev.freq_hz = val.clamp(8.0, 20_000.0);
@@ -536,12 +520,11 @@ impl ProgramCompiler {
                                                 }
                                                 "pan" => ev.pan = Some(val.clamp(-1.0, 1.0)),
                                                 _ if ev.extra_params.len() < 128 => {
-                                                    ev.extra_params.push((k.clone(), val));
+                                                    ev.extra_params.push((k, val));
                                                 }
                                                 _ => {}
                                             }
                                         }
-                                        i += 2;
                                     }
                                     events.push(ev);
                                 }
@@ -584,15 +567,10 @@ impl ProgramCompiler {
                                 }
                             }
                         }
-                        "new" if ident_name(receiver) == Some("Synth") => {
-                            let ev = self.routine_synth_event(args, *beat)?;
-                            events.push(ev);
-                        }
                         "head" | "tail" | "before" | "after"
                             if ident_name(receiver) == Some("Synth") =>
                         {
-                            let synth_args = if args.len() > 1 { &args[1..] } else { args };
-                            let ev = self.routine_synth_event(synth_args, *beat)?;
+                            let ev = self.routine_synth_event(method, args, *beat)?;
                             events.push(ev);
                         }
                         _ => {
@@ -612,19 +590,36 @@ impl ProgramCompiler {
         Ok(last_val)
     }
 
+    /// The value that a routine gives a variable. What it plays starts at the beat of the
+    /// routine.
+    fn routine_value(
+        &mut self,
+        expr: &Expr,
+        beat: &mut f64,
+        events: &mut Vec<MaterializedEvent>,
+        depth: usize,
+        span: Span,
+    ) -> Result<TopVal, Diagnostic> {
+        if let Some(index) = self.try_routine_synth_expr(expr, *beat, events)? {
+            return Ok(TopVal::Sym(format!("__rs_{index}")));
+        }
+        if matches!(&expr.kind, ExprKind::MethodCall { method, .. } if method == "play") {
+            let play = [Stmt::Expr(expr.clone())];
+            return self.exec_routine_stmts(&play, beat, events, depth + 1, span);
+        }
+        self.eval_top_value(expr)
+    }
+
     pub(super) fn try_routine_synth_expr(
         &mut self,
         expr: &Expr,
         beat: f64,
         events: &mut Vec<MaterializedEvent>,
     ) -> Result<Option<usize>, Diagnostic> {
-        let synth_args: Option<&[Arg]> = match &expr.kind {
-            ExprKind::Call { callee, args } if ident_name(callee) == Some("Synth") => Some(args),
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } if ident_name(receiver) == Some("Synth") && method == "new" => Some(args),
+        let ctor: Option<(&str, &[Arg])> = match &expr.kind {
+            ExprKind::Call { callee, args } if ident_name(callee) == Some("Synth") => {
+                Some(("new", args))
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -632,12 +627,12 @@ impl ProgramCompiler {
             } if ident_name(receiver) == Some("Synth")
                 && matches!(method.as_str(), "head" | "tail" | "before" | "after") =>
             {
-                Some(if args.len() > 1 { &args[1..] } else { args })
+                Some((method, args))
             }
             _ => None,
         };
-        if let Some(args) = synth_args {
-            let ev = self.routine_synth_event(args, beat)?;
+        if let Some((method, args)) = ctor {
+            let ev = self.routine_synth_event(method, args, beat)?;
             let idx = events.len();
             events.push(ev);
             return Ok(Some(idx));
@@ -647,18 +642,11 @@ impl ProgramCompiler {
 
     pub(super) fn routine_synth_event(
         &mut self,
+        method: &str,
         args: &[Arg],
         beat: f64,
     ) -> Result<MaterializedEvent, Diagnostic> {
-        let inst = args
-            .first()
-            .and_then(|a| self.eval_sym_or_str(&a.value))
-            .unwrap_or_else(|| "default".to_owned());
-        let params = if let Some(arr_arg) = args.get(1) {
-            self.parse_param_array(&arr_arg.value)?
-        } else {
-            Vec::new()
-        };
+        let (inst, params) = self.synth_name_and_params(method, args)?;
         let mut ev = MaterializedEvent {
             start_beat: beat,
             dur_beats: 0.5,
@@ -759,14 +747,8 @@ impl ProgramCompiler {
         {
             ev.dur_beats = d.clamp(0.05, 1_024.0);
         }
-        if ev.event_type == "rest"
-            || ["dur", "freq", "midinote", "note", "degree"]
-                .iter()
-                .any(|k| pat_map.get(*k).is_some_and(PatVal::is_rest))
-        {
-            ev.is_rest = true;
-        }
-        ev.explicit_pitch = ["freq", "midinote", "note", "degree"]
+        ev.is_rest = crate::pattern::event_is_rest(pat_map);
+        ev.explicit_pitch = crate::pattern::PITCH_KEYS
             .iter()
             .any(|k| pat_map.contains_key(*k));
         if let Some(a) = map

@@ -788,6 +788,7 @@ impl SampleLookup for Lookup<'_> {
         resolve,
         time_stretch,
         note_range,
+        wavetable_name,
         bus_names,
         insert,
         insert_param,
@@ -843,19 +844,22 @@ impl SampleLookup for Lookup<'_> {
     }
 }
 
+/// The lookup of a check of controls. It prepares no Csound event.
 pub(crate) struct ValidationLookup<'a> {
     inner: &'a dyn SampleLookup,
+    /// The SynthDefs of a score not installed yet. A request then resolves
+    /// with no answer about its name. `None` asks `inner`, which holds those
+    /// of an installed score.
     #[cfg(feature = "supercollider")]
-    staged_sc_synths: &'a [String],
+    staged_sc_synths: Option<&'a [String]>,
 }
 
 impl<'a> ValidationLookup<'a> {
-    #[cfg(any(test, not(feature = "supercollider")))]
     pub(crate) fn new(inner: &'a dyn SampleLookup) -> Self {
         Self {
             inner,
             #[cfg(feature = "supercollider")]
-            staged_sc_synths: &[],
+            staged_sc_synths: None,
         }
     }
 
@@ -866,7 +870,7 @@ impl<'a> ValidationLookup<'a> {
     ) -> Self {
         Self {
             inner,
-            staged_sc_synths,
+            staged_sc_synths: Some(staged_sc_synths),
         }
     }
 }
@@ -877,6 +881,7 @@ impl SampleLookup for ValidationLookup<'_> {
         resolve,
         time_stretch,
         note_range,
+        wavetable_name,
         bus_names,
         insert,
         insert_param,
@@ -891,14 +896,18 @@ impl SampleLookup for ValidationLookup<'_> {
     #[cfg(feature = "supercollider")]
     fn supercollider(
         &self,
-        _request: &rustel_voice::ScVoiceRequest<'_>,
+        request: &rustel_voice::ScVoiceRequest<'_>,
     ) -> Result<InsertControls, String> {
-        Ok(InsertControls::new(InsertKey::default()))
+        match self.staged_sc_synths {
+            Some(_) => Ok(InsertControls::new(InsertKey::default())),
+            None => self.inner.supercollider(request),
+        }
     }
 
     #[cfg(feature = "supercollider")]
     fn has_supercollider_synth(&self, name: &str, target_time: f64) -> bool {
-        self.staged_sc_synths.iter().any(|s| s == name)
+        self.staged_sc_synths
+            .is_some_and(|names| names.iter().any(|s| s == name))
             || self.inner.has_supercollider_synth(name, target_time)
     }
 

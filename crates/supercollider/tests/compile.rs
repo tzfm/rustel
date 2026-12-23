@@ -3,6 +3,54 @@ use rustel_fraction::Fraction;
 use rustel_supercollider::compile;
 use rustel_supercollider::dsp::ScVoiceEngine;
 
+/// What the events of the first `cycles` cycles set `key` to, as (beat, value),
+/// in the order they sound.
+fn timed(src: &str, cycles: i128, key: &str) -> Vec<(f64, f64)> {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+    let mut values: Vec<(f64, f64)> = compiled
+        .pattern
+        .query_arc(Fraction::new(0, 1), Fraction::new(cycles, 1))
+        .iter()
+        .filter(|hap| hap.has_onset())
+        .filter_map(|hap| {
+            let value = hap.value.get(key).and_then(Value::as_f64)?;
+            Some((hap.part().begin.to_f64() * 4.0, value))
+        })
+        .collect();
+    values.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    values
+}
+
+/// The MIDI notes of the first `cycles` cycles, in the order they sound.
+fn notes(src: &str, cycles: i128) -> Vec<f64> {
+    timed(src, cycles, "note")
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect()
+}
+
+/// The beats at which the gate of a mono synth opens and closes in the first `cycles` cycles.
+fn gates(src: &str, cycles: i128) -> Vec<(f64, f64)> {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+    let end = Fraction::new(cycles, 1);
+    let mut haps = compiled.pattern.query_arc(Fraction::new(0, 1), end);
+    haps.sort_by_key(|hap| hap.whole_or_part().begin);
+    let mut gates: Vec<(f64, f64)> = Vec::new();
+    for hap in haps {
+        let number = |key: &str| hap.value.get(key).and_then(Value::as_f64);
+        let span = hap.whole_or_part();
+        let beat = span.begin.to_f64() * 4.0;
+        let beats = (span.end - span.begin).to_f64() * 4.0;
+        let closes = beat + beats * number("legato").unwrap_or(0.8);
+        match gates.last_mut() {
+            Some(gate) if number("_sc_retrig") == Some(0.0) && gate.1 >= beat => gate.1 = closes,
+            _ => gates.push((beat, closes)),
+        }
+    }
+    let round = |beat: f64| (beat * 100.0).round() / 100.0;
+    gates.iter().map(|g| (round(g.0), round(g.1))).collect()
+}
+
 #[test]
 fn compiles_rich_ugens_and_renders_native_audio() {
     let src = r#"
@@ -25,6 +73,32 @@ fn compiles_rich_ugens_and_renders_native_audio() {
     engine.process_block(&mut l, &mut r);
     let peak = l.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     assert!(peak > 0.01 && peak.is_finite(), "peak={peak}");
+}
+
+#[test]
+fn class_new_makes_what_the_class_alone_makes() {
+    for score in [
+        r"Routine@({ (midinote: 60).play; 1.wait; (midinote: 62).play }).play;",
+        r"Task@({ (midinote: 60).play; 1.wait; (midinote: 62).play }).play;",
+        r"Tdef@(\t, { (midinote: 60).play; 1.wait; (midinote: 62).play }).play;",
+        r"Pdef@(\p, Pbind(\midinote, Pseq([60, 62]))); Pdef@(\p).play;",
+        r"Ndef@(\n, { |freq = 220| SinOsc.ar(freq) }); Ndef@(\n).set(\freq, 330); Ndef@(\n).play;",
+        r"d = Dictionary@(); d[\a] = 60; Pbind(\midinote, d[\a]).play;",
+        r"a = List@(); a.add(60); Pbind(\midinote, Pseq(a, 2)).play;",
+    ] {
+        let [long, short] = [".new", ""].map(|form| {
+            let score = score.replace('@', form);
+            compile(&score)
+                .unwrap_or_else(|e| panic!("{score}: {}", e.message))
+                .pattern
+                .query_arc(Fraction::new(0, 1), Fraction::new(2, 1))
+                .into_iter()
+                .map(|hap| (hap.part(), hap.value))
+                .collect::<Vec<_>>()
+        });
+        assert!(!short.is_empty(), "{score}");
+        assert_eq!(long, short, "{score}");
+    }
 }
 
 #[test]
@@ -198,6 +272,362 @@ fn nested_pseq_and_pbindf_pkey_preserve_sc_semantics() {
         .collect();
     // Scale.major degrees [0,2,4,7] + 12 degrees -> 4 distinct ascending MIDI notes: [81, 84, 88, 93]
     assert_eq!(notes, vec![81.0, 84.0, 88.0, 93.0]);
+}
+
+#[test]
+fn a_value_in_a_list_plays_once_and_a_pattern_plays_to_its_end() {
+    for (list, want) in [
+        (
+            "Pseq([69.midicps.cpsmidi, 30 * 2, 61 + 1], 1)",
+            vec![69.0, 60.0, 62.0],
+        ),
+        ("Pser([59 + 1, 62], 3)", vec![60.0, 62.0, 60.0]),
+        ("Prand([59 + 1], 2)", vec![60.0, 60.0]),
+        ("Pn(59 + 1, 2)", vec![60.0, 60.0]),
+        (
+            "Pseq([[0, 4].collect({ |x| x + 60 }), 72], 1)",
+            vec![60.0, 64.0, 72.0],
+        ),
+        ("Pseq([72, 74] - 12, 1)", vec![60.0, 62.0]),
+        (
+            "Pseq([60 ! 2, [62] ++ [64], 65], 1)",
+            vec![60.0, 60.0, 62.0, 64.0, 65.0],
+        ),
+        (
+            "Pslide([Pseq([60, 61], 1), 64], 2, 1)",
+            vec![60.0, 61.0, 64.0],
+        ),
+    ] {
+        let src = format!("Pbind(\\midinote, {list}, \\dur, 0.5).play;");
+        assert_eq!(notes(&src, 2), want, "{list}");
+    }
+}
+
+#[test]
+fn a_rest_in_any_key_silences_its_event() {
+    let beats = |src: &str| -> Vec<f64> { timed(src, 2, "note").iter().map(|(b, _)| *b).collect() };
+    for key in [
+        r"\type, Pseq([\note, \rest], inf)",
+        r"\amp, Pseq([0.1, \rest], inf)",
+        r"\instrument, Pseq([\default, \r], inf)",
+        r"\pan, Pseq([0, Rest(1)], inf)",
+    ] {
+        let src = format!(r"Pbind(\midinote, 60, \dur, 1, {key}).play;");
+        assert_eq!(beats(&src), [0.0, 2.0, 4.0, 6.0], "{key}");
+    }
+    for src in [
+        r"Pstretch(2, Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1))).play;",
+        r"Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1) * 2).play;",
+        r"Pbind(\midinote, 60, \dur, Pseq([3, Rest(), 1], 1)).play;",
+        r"~beats = [1, Rest(1), 1]; Pbind(\midinote, 60, \dur, Pseq(~beats * 2, 1)).play;",
+    ] {
+        assert_eq!(beats(src), [0.0, 4.0], "{src}");
+    }
+    assert!(notes(r"(midinote: 60, type: \rest).play;", 1).is_empty());
+    assert_eq!(
+        notes(r"Pbind(\midinote, Pseq([[60, \rest, 67]], 1)).play;", 1),
+        [60.0, 67.0]
+    );
+}
+
+#[test]
+fn sclang_midi_channels_count_from_zero() {
+    for (src, want) in [
+        (
+            r"Pbind(\type, \midi, \chan, Pseq([0, 1, 15], 1)).play;",
+            vec![1.0, 2.0, 16.0],
+        ),
+        (
+            r"Pbind(\type, \midi, \midichan, Pseq([1, 16], 1)).play;",
+            vec![1.0, 16.0],
+        ),
+        ("var m = MIDIOut(0); m.noteOn(15, 60, 100);", vec![16.0]),
+    ] {
+        let channels: Vec<f64> = timed(src, 1, "midichan").iter().map(|(_, c)| *c).collect();
+        assert_eq!(channels, want, "{src}");
+    }
+}
+
+#[test]
+fn an_index_past_an_end_of_a_list_wraps_around() {
+    for (list, want) in [
+        ("Pseq([60, 64, 67], 1, -1)", vec![67.0, 60.0, 64.0]),
+        ("Pser([60, 64, 67], 3, -1)", vec![67.0, 60.0, 64.0]),
+        (
+            "Ppatlace([Pseq([60], inf), Pseq([64], inf)], 1, -1)",
+            vec![64.0, 60.0],
+        ),
+        ("Pslide([60, 64, 67], 1, 2, 1, -1)", vec![67.0, 60.0]),
+        ("Pswitch([60, 64, 67], Pseq([-1, 0], 1))", vec![67.0, 60.0]),
+        (
+            "Pwalk([60, 64, 67], Pseq([1], 4))",
+            vec![60.0, 64.0, 67.0, 60.0],
+        ),
+        (
+            "Pwalk([60, 64, 67], Pseq([1], 4), Pseq([1, -1], inf))",
+            vec![60.0, 64.0, 67.0, 64.0],
+        ),
+        (
+            "Pwalk([60, 64, 67], Pseq([-1], 4))",
+            vec![60.0, 67.0, 64.0, 60.0],
+        ),
+    ] {
+        let src = format!(r"Pbind(\midinote, {list}, \dur, 0.5).play;");
+        assert_eq!(notes(&src, 2), want, "{list}");
+    }
+    // Without a step the walk goes up or down by chance.
+    let walk = notes(
+        r"Pbind(\midinote, Pwalk([60, 62, 64, 65, 67]), \dur, 0.25).play;",
+        2,
+    );
+    for step in [[60.0, 62.0], [62.0, 60.0]] {
+        assert!(
+            walk.windows(2).any(|pair| pair == step),
+            "{step:?} {walk:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_plays_all_of_its_parts_inside_another_pattern() {
+    let bind = |notes: &str| format!(r"Pbind(\midinote, Pseq([{notes}], 1), \dur, 0.25)");
+    let (a, b) = (bind("60, 64"), bind("67, 72"));
+    let up = [60.0, 64.0, 67.0, 72.0];
+    for (src, want) in [
+        (
+            format!("var p = Pseq([{a}, {b}], 2); p.play;"),
+            up.repeat(2),
+        ),
+        (format!("~p = Pn({a}, 3); ~p.play;"), up[..2].repeat(3)),
+        (
+            format!(r"Pbindf(Pseq([{a}, {b}], 1), \amp, 0.3).play;"),
+            up.to_vec(),
+        ),
+        (
+            format!("Pseq([{a}, {b}], 1, 1).play;"),
+            vec![67.0, 72.0, 60.0, 64.0],
+        ),
+        (
+            format!("var parts = [{a}, {b}]; Pseq(parts, 1).play;"),
+            up.to_vec(),
+        ),
+        (
+            format!(
+                r"Pdef(\a, {a}); Pdef(\b, {b});
+                Pdef(\main, Psym(Pseq([\a, \b], inf))).play;"
+            ),
+            up.repeat(4),
+        ),
+    ] {
+        assert_eq!(notes(&src, 1), want, "{src}");
+    }
+
+    let layers = r"[0, Pbind(\midinote, 60, \dur, 2), 0.5, Pbind(\midinote, 67, \dur, 2)]";
+    let want = [(0.0, 60.0), (0.5, 67.0), (2.0, 60.0), (2.5, 67.0)];
+    for src in [
+        format!("~p = Ptpar({layers}); ~p.play;"),
+        format!(r"Pset(\amp, 0.3, Ptpar({layers})).play;"),
+        format!(r"(Pbind(\amp, 0.3) <> Ptpar({layers})).play;"),
+        format!("Pfindur(4, Ptpar({layers})).play;"),
+    ] {
+        assert_eq!(timed(&src, 1, "note"), want, "{src}");
+    }
+}
+
+#[test]
+fn a_played_pattern_follows_later_changes_of_its_pdefs() {
+    for play in [
+        r"Pdef(\x)",
+        r"Ppar([Pdef(\x)])",
+        r"Pbindf(Pdef(\x), \amp, 0.3)",
+        r"Psym(Pseq([\x], inf))",
+    ] {
+        let src = format!(
+            r"Pdef(\x, Pbind(\midinote, Pseq([60, 64], inf), \dur, 1));
+            {play}.play;
+            Pbindef(\x, \midinote, Pseq([72, 76], inf));"
+        );
+        assert_eq!(notes(&src, 1), [72.0, 76.0, 72.0, 76.0], "{play}");
+    }
+}
+
+#[test]
+fn a_changed_pattern_keeps_its_length_and_paddp_repeats_it() {
+    let two = r"Pbind(\midinote, Pseq([60, 64], 1), \dur, 0.25)";
+    let set = format!(r"Pset(\midinote, 72, {two}).play;");
+    assert_eq!(notes(&set, 1), [72.0, 72.0]);
+    let add = format!(r"Paddp(\midinote, Pseq([0, 12], 1), {two}).play;");
+    assert_eq!(notes(&add, 1), [60.0, 64.0, 72.0, 76.0]);
+}
+
+#[test]
+fn a_pmono_keeps_its_gate_open_and_a_pmonoartic_closes_it() {
+    for (src, expected) in [
+        (
+            r"Pmono(\default, \degree, Pseq([0, 2, Rest(1), 4], inf), \dur, 1).play;",
+            vec![(0.0, 32.0)],
+        ),
+        (
+            r"Pmono(\default, \degree, Pseq([Rest(1), 0, 2, 4], inf), \dur, 1).play;",
+            vec![(1.0, 33.0)],
+        ),
+        (
+            r"PmonoArtic(\default, \dur, 8, \legato, Pseq([1, 0.5], inf)).play;",
+            vec![(0.0, 12.0), (16.0, 28.0)],
+        ),
+        (
+            r"PmonoArtic(\default, \dur, 16).play;",
+            vec![(0.0, 12.8), (16.0, 28.8)],
+        ),
+        (
+            r"Pn(Pmono(\default, \degree, Pseq([0, 2], 1), \dur, 8), 2).play;",
+            vec![(0.0, 16.0), (16.0, 32.0)],
+        ),
+    ] {
+        assert_eq!(gates(src, 8), expected, "{src}");
+    }
+}
+
+#[test]
+fn each_pmono_plays_its_own_synth() {
+    for (src, synths) in [
+        (
+            r"Ppar([Pmono(\default, \degree, 0), Pmono(\default, \degree, 4)]).play;",
+            2,
+        ),
+        (
+            r"Pmono(\default, \degree, 0).play; Pmono(\default, \degree, 4).play;",
+            2,
+        ),
+        (
+            r"(Pmono(\default) <> Ppar([Pbind(\degree, 0), Pbind(\pan, 1)])).play;",
+            1,
+        ),
+    ] {
+        assert_eq!(compile(src).expect(src).programs.len(), synths, "{src}");
+    }
+}
+
+#[test]
+fn a_key_that_an_event_does_not_set_starts_from_its_default() {
+    for src in [
+        r"Padd(\octave, 1, Pbind(\degree, 0, \dur, 4)).play;",
+        r"Padd(\midinote, 12, Pbind(\degree, 0, \dur, 4)).play;",
+        r"Pbind(\octave, Pkey(\octave) + 1, \dur, 4).play;",
+        r"Pbind(\octave, Pfunc({ |e| e[\octave] + 1 }), \dur, 4).play;",
+    ] {
+        assert_eq!(notes(src, 1), [72.0], "{src}");
+    }
+    let level = |src: &str| timed(src, 1, "gain")[0].1;
+    let half = level(r"Pmul(\amp, 0.5, Pbind(\dur, 4)).play;");
+    assert_eq!(half * 2.0, level(r"Pbind(\dur, 4).play;"));
+    let longer = r"Pmul(\sustain, 3, Pbind(\legato, 0.5, \dur, 4)).play;";
+    assert_eq!(timed(longer, 1, "legato"), [(0.0, 1.5)]);
+}
+
+#[test]
+fn a_proxy_plays_its_last_source_until_it_stops() {
+    let set = r"~out = { |freq| SinOsc.ar(freq) }; ~out[1] = \set -> Pbind(\midinote, 60);";
+    for (src, expected) in [
+        (r"~out = Pbind(\midinote, 60);", vec![60.0; 4]),
+        (r"~out = Pbind(\midinote, 60); ~out.stop;", vec![]),
+        (
+            r"~out = Pbind(\midinote, 60); ~out.clear; ~out.play;",
+            vec![],
+        ),
+        (r"~out = Pbind(\midinote, 60); ~out = nil;", vec![]),
+        (
+            r"~out = Pbind(\midinote, 60); ~out = Pbind(\midinote, 72);",
+            vec![72.0; 4],
+        ),
+        (
+            r"~out = Pbind(\midinote, 60); ~out = { SinOsc.ar(220) };",
+            vec![],
+        ),
+        (set, vec![60.0; 4]),
+        (&format!(r"{set} ~out.stop;"), vec![]),
+        (&format!(r"{set} ~out[1] = nil;"), vec![]),
+        (
+            &format!(r"{set} ~out[1] = \set -> Pbind(\midinote, 72);"),
+            vec![72.0; 4],
+        ),
+    ] {
+        let src = format!("ProxySpace.push(s); ~out.play; {src}");
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+    for (src, sounds) in [
+        ("~out = { SinOsc.ar(220) };", true),
+        ("~out = { SinOsc.ar(220) }; ~out = nil;", false),
+        ("~out = { SinOsc.ar(220) }; ~out[0] = nil;", false),
+        ("~pad = { SinOsc.ar(220) }; ~out = ~pad;", true),
+        ("~pad = { SinOsc.ar(220) }; ~out = ~pad; ~out.stop;", false),
+    ] {
+        let src = format!("ProxySpace.push(s); ~out.play; {src}");
+        assert_eq!(compile(&src).expect(&src).has_pattern, sounds, "{src}");
+    }
+}
+
+#[test]
+fn a_tdef_plays_its_last_task_until_it_stops() {
+    let task = |note: u8| format!("Tdef(\\a, {{ loop {{ (midinote: {note}).play; 1.wait }} }})");
+    let (a, b) = (task(60), task(72));
+    for (src, expected) in [
+        (format!("{a}.play;"), vec![60.0; 4]),
+        (format!("{a}.play; Tdef(\\a).stop;"), vec![]),
+        (
+            format!("{a}.play; Tdef(\\a).clear; Tdef(\\a).play;"),
+            vec![],
+        ),
+        (format!("{a}.play; {b};"), vec![72.0; 4]),
+        (format!("{a}.play; {b}.play;"), vec![72.0; 4]),
+    ] {
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+}
+
+#[test]
+fn a_player_in_a_variable_stops_and_starts_again() {
+    let bind = "Pbind(\\degree, 4, \\dur, 4).play";
+    let routine = "r = Routine({ (degree: 4).play; 4.wait }); r.play;";
+    let cases: [(String, &[f64]); 8] = [
+        (format!("x = {bind};"), &[67.0]),
+        (format!("x = {bind}; x.stop;"), &[]),
+        (format!("x = {bind}; x.stop; x.play;"), &[67.0]),
+        (format!("f = {{ {bind} }}; x = f.value; x.stop;"), &[]),
+        (
+            format!("p = [{bind}, Pbind(\\degree, 2, \\dur, 4).play]; p[0].stop;"),
+            &[64.0],
+        ),
+        (routine.to_owned(), &[67.0]),
+        (format!("{routine} r.stop;"), &[]),
+        (
+            format!("x = Pdef(\\a, Pbind(\\degree, 4, \\dur, 4)).play; x.stop; {routine}"),
+            &[67.0],
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+    let later = "fork { 2.wait; x = Pbind(\\degree, 4, \\dur, 4).play; 2.wait };";
+    assert_eq!(timed(later, 1, "note"), [(2.0, 67.0)]);
+}
+
+#[test]
+fn a_pattern_without_a_length_plays_nothing() {
+    for src in [
+        r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",
+        r"Pfindur(-1, Pbind(\midinote, 60, \dur, 0.25)).play;",
+        r"Pbind(\midinote, 60, \dur, Pconst(0, 0.25)).play;",
+        r"Pbind(\midinote, Pslide([60, 62, 64], 4, 0, 1, 0), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pindex([], Pseq([0, 1], 1)), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pclump(0, Pseq([60, 64, 67], 1)), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pstep([60, 64], [0, 0], 1), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pseg([60, 72], [0], \lin, 1), \dur, 0.25).play;",
+    ] {
+        assert!(notes(src, 2).is_empty(), "{src}");
+    }
+    let no_time_between = r"Pbind(\midinote, Pseg([60, 64, 72, 76], [1, 0, 1]), \dur, 0.5).play;";
+    assert_eq!(notes(no_time_between, 2), [60.0, 62.0, 72.0, 74.0]);
 }
 
 #[test]
@@ -986,30 +1416,41 @@ fn sclang_stdlib_methods_slicing_case_for_and_closure_value_work() {
 
 #[test]
 fn scale_tuning_and_microtonal_pbind_preserve_exact_pitches() {
-    let src = r#"
-        SynthDef(\ping, { |out=0, freq=220, amp=0.2|
-            Out.ar(out, SinOsc.ar(freq) * Env.perc(0.002, 0.05).ar(2) * amp ! 2);
-        }).add;
-        ~sc = Scale.bhairav.tuning_(Tuning.just);
-        Pbind(\instrument, \ping, \scale, ~sc, \octave, 4, \degree, Pseq([0, 2, 4], 1), \dur, 0.25).play;
-    "#;
-    let compiled = compile(src).expect("compile just-tuned Scale in Pbind");
-    let events = compiled.pattern.query_arc(
-        rustel_fraction::Fraction::new(0, 1),
-        rustel_fraction::Fraction::new(1, 1),
-    );
-    let freqs: Vec<f64> = events
-        .iter()
-        .filter_map(|h| h.value.get("freq").and_then(rustel_core::Value::as_f64))
-        .collect();
-    assert_eq!(
-        freqs.len(),
-        3,
-        "expected 3 just-intonation notes, got {freqs:?}"
-    );
-    assert!((freqs[0] - 130.8128).abs() < 0.05, "C3 freq={}", freqs[0]);
-    assert!((freqs[1] - 163.516).abs() < 0.05, "JI E3 freq={}", freqs[1]);
-    assert!((freqs[2] - 196.219).abs() < 0.05, "JI G3 freq={}", freqs[2]);
+    let just = [130.8128, 163.516, 196.219];
+    for (scale, wanted) in [
+        (r"Scale.bhairav.tuning_(Tuning.just)", just),
+        (r"Scale.bhairav(Tuning.just)", just),
+        (r"Scale.bhairav(\just)", just),
+        // A tuning with 19 steps does not fit a scale that counts 12.
+        (r"Scale.bhairav(\et19)", [130.8128, 164.8138, 195.9977]),
+    ] {
+        let src = format!(
+            r#"
+            SynthDef(\ping, {{ |out=0, freq=220, amp=0.2|
+                Out.ar(out, SinOsc.ar(freq) * Env.perc(0.002, 0.05).ar(2) * amp ! 2);
+            }}).add;
+            ~sc = {scale};
+            Pbind(\instrument, \ping, \scale, ~sc, \octave, 4, \degree, Pseq([0, 2, 4], 1), \dur, 0.25).play;
+            "#
+        );
+        let compiled = compile(&src).expect("compile just-tuned Scale in Pbind");
+        let events = compiled.pattern.query_arc(
+            rustel_fraction::Fraction::new(0, 1),
+            rustel_fraction::Fraction::new(1, 1),
+        );
+        let freqs: Vec<f64> = events
+            .iter()
+            .filter_map(|h| h.value.get("freq").and_then(rustel_core::Value::as_f64))
+            .collect();
+        assert_eq!(
+            freqs.len(),
+            3,
+            "expected 3 notes from {scale}, got {freqs:?}"
+        );
+        for (freq, want) in freqs.iter().zip(wanted) {
+            assert!((freq - want).abs() < 0.05, "{scale}: {freq}, want {want}");
+        }
+    }
 
     let src_19 = r#"
         SynthDef(\ping, { |out=0, freq=220, amp=0.2|
@@ -1254,4 +1695,680 @@ fn ndef_count_cap_returns_diagnostic_instead_of_overwriting() {
         "unexpected error: {}",
         err.message
     );
+}
+
+/// Left and right output of the first program of a score that plays without notes.
+fn render(src: &str, frames: usize) -> (Vec<f32>, Vec<f32>) {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{}: {src}", e.message));
+    let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+    let mut l = vec![0.0f32; frames];
+    let mut r = vec![0.0f32; frames];
+    for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        engine.process_block(l, r);
+    }
+    (l, r)
+}
+
+#[test]
+fn named_arguments_give_the_same_result_as_positional_ones() {
+    let voice = "{ |i| SinOsc.ar(220 * (i + 1)) * 0.1 }";
+    for (named, positional) in [
+        (
+            format!("Mix.fill(function: {voice}, n: 3)"),
+            format!("Mix.fill(3, {voice})"),
+        ),
+        (
+            format!("Array.fill(function: {voice}, size: 2)"),
+            format!("Array.fill(2, {voice})"),
+        ),
+        (
+            "SinOsc.ar(Array.series(step: 110, start: 220, size: 2)) * 0.1".to_owned(),
+            "SinOsc.ar(Array.series(2, 220, 110)) * 0.1".to_owned(),
+        ),
+        (
+            "RunningSum.ar(numsamp: 8, in: SinOsc.ar(10) * 0.01)".to_owned(),
+            "RunningSum.ar(SinOsc.ar(10) * 0.01, 8)".to_owned(),
+        ),
+        (
+            "Duty.ar(level: Dseq(repeats: inf, list: [0.1, 0.3]), dur: 0.001)".to_owned(),
+            "Duty.ar(0.001, 0, Dseq([0.1, 0.3], inf))".to_owned(),
+        ),
+        (
+            "Klank.ar(input: Impulse.ar(20), specificationsArrayRef: `[[400, 900]]) * 0.1"
+                .to_owned(),
+            "Klank.ar(`[[400, 900]], Impulse.ar(20)) * 0.1".to_owned(),
+        ),
+        (
+            "{ |freq, amp| SinOsc.ar(freq) * amp }.value(amp: 0.2, freq: 330)".to_owned(),
+            "{ |freq, amp| SinOsc.ar(freq) * amp }.value(330, 0.2)".to_owned(),
+        ),
+        (
+            "SinOsc.ar(\\hz.kr(lag: 0.1, val: 330)) * NamedControl.kr(values: 0.2, name: \\amp)"
+                .to_owned(),
+            "SinOsc.ar(\\hz.kr(330, 0.1)) * NamedControl.kr(\\amp, 0.2)".to_owned(),
+        ),
+    ] {
+        let play = |body: &str| render(&format!("{{ {body} }}.play;"), 2048);
+        let audio = play(&named);
+        assert!(audio.0.iter().any(|s| s.abs() > 1e-3), "silent: {named}");
+        assert!(audio == play(&positional), "{named} is not {positional}");
+    }
+
+    let def = "SynthDef(\\t, { |freq = 220| Out.ar(0, SinOsc.ar(freq) * 0.1) }).add;";
+    assert!(
+        render(
+            &format!("{def} Synth(args: [\\freq, 330], defName: \\t);"),
+            512
+        ) == render(&format!("{def} Synth(\\t, [\\freq, 330]);"), 512)
+    );
+
+    for (named, positional) in [
+        (
+            "Array.series(step: 110, start: 220, size: 3)",
+            "Array.series(3, 220, 110)",
+        ),
+        ("Array.fib(b: 3, a: 2, size: 4)", "Array.fib(4, 2, 3)"),
+        (
+            "Array.fill(function: { |i| i * 2 }, size: 3)",
+            "Array.fill(3, { |i| i * 2 })",
+        ),
+        (
+            "5.linlin(outMax: 100, outMin: 50, inMax: 10, inMin: 0)",
+            "5.linlin(0, 10, 50, 100)",
+        ),
+        (
+            "{ |a = 1, b = 2| a - b }.value(b: 5)",
+            "{ |a = 1, b = 2| a - b }.value(1, 5)",
+        ),
+    ] {
+        let post = |expr: &str| compile(&format!("{expr}.postln;")).unwrap().post_lines;
+        assert_eq!(post(named), post(positional), "{named}");
+    }
+
+    let events = |score: &str| {
+        compile(score)
+            .unwrap()
+            .pattern
+            .query_arc(Fraction::new(0, 1), Fraction::new(1, 1))
+            .into_iter()
+            .map(|hap| format!("{:?}", hap.value))
+            .collect::<Vec<_>>()
+    };
+    let routine = |synth: &str| events(&format!("fork {{ {synth}; 1.wait; }};"));
+    assert_eq!(
+        routine("Synth(args: [\\pan, 0.5], defName: \\t)"),
+        routine("Synth(\\t, [\\pan, 0.5])")
+    );
+    let note = |args: &str| events(&format!("~out = MIDIOut(0); ~out.noteOn({args});"));
+    assert_eq!(note("veloc: 64, chan: 0"), note("0, 60, 64"));
+
+    let channel = |def: &str| compile(&format!("MIDIdef.{def};")).unwrap().midi_defs[0].channel;
+    assert_eq!(channel("cc(\\k, { }, chan: 2)"), Some(2));
+    assert_eq!(channel("bend(\\k, { }, 2)"), Some(2));
+}
+
+#[test]
+fn local_in_starts_each_channel_at_its_own_default() {
+    let (l, r) = render(
+        "{ var x = LocalIn.ar(2, [0.5, 0.25]); LocalOut.ar(x); x }.play;",
+        64,
+    );
+    assert_eq!((l[0], r[0]), (0.5, 0.25));
+
+    let (l, r) = render(
+        "{ var x = LocalIn.kr(3, [0.5, 0.25]); LocalOut.kr(x); K2A.ar([x[2], x[1]]) }.play;",
+        64,
+    );
+    assert_eq!((l[0], r[0]), (0.5, 0.25));
+}
+
+#[test]
+fn splay_follows_spread_and_center_while_it_plays() {
+    let splay = |spread: &str, center: &str, synth: &str| {
+        render(
+            &format!(
+                "SynthDef(\\s, {{ |spread = 0, center = -1|
+                    Out.ar(0, Splay.ar([DC.ar(0.5), DC.ar(0.2)], {spread}, 1, {center}));
+                }}).add; {synth}"
+            ),
+            512,
+        )
+    };
+    let set = splay(
+        "spread",
+        "center",
+        "Synth(\\s, [\\spread, 0.8, \\center, 0.3]);",
+    );
+    let literal = splay("0.8", "0.3", "Synth(\\s);");
+    for (a, b) in [(&set.0, &literal.0), (&set.1, &literal.1)] {
+        assert!(
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4),
+            "{} is not {}",
+            a[511],
+            b[511]
+        );
+    }
+
+    let (l, r) = splay("0", "Line.kr(-1, 1, 0.005)", "Synth(\\s);");
+    assert!(
+        l[0] > 0.4 && r[0].abs() < 0.01,
+        "starts left: {} {}",
+        l[0],
+        r[0]
+    );
+    assert!(
+        l[511].abs() < 0.01 && r[511] > 0.4,
+        "ends right: {} {}",
+        l[511],
+        r[511]
+    );
+}
+
+#[test]
+fn sine_tables_use_their_frequencies_amplitudes_and_phases() {
+    let table = |fill: &str| {
+        render(
+            &format!("b = {fill}; {{ PlayBuf.ar(1, b, 1, loop: 1) * 0.25 ! 2 }}.play;"),
+            2048,
+        )
+        .0
+    };
+    let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+
+    let fourth = table("Buffer.sine1(s, [0, 0, 0, 1])");
+    assert!(close(&table("Buffer.sine2(s, [4], [1])"), &fourth));
+    assert!(close(
+        &table("Buffer.alloc(s, 2048).sine2([4], [1])"),
+        &fourth
+    ));
+
+    // A quarter turn of phase moves the fourth partial by a quarter of its period.
+    let turned = table("Buffer.sine3(s, [4], [1], [0.5pi])");
+    assert!(close(&turned[..1900], &fourth[128..2028]));
+
+    // One amplitude serves every partial.
+    assert!(close(
+        &table("Buffer.sine2(s, freqs: [1, 3], amps: [0.5])"),
+        &table("Buffer.sine1(s, [1, 0, 1])"),
+    ));
+}
+
+#[test]
+fn a_group_passes_set_free_and_release_to_every_synth_below_it() {
+    let play = |calls: &str| {
+        render(
+            &format!(
+                "SynthDef(\\t, {{ |freq = 220, gate = 1|
+                    Out.ar(0, SinOsc.ar(freq) * EnvGen.kr(Env.asr(0, 1, 0.001), gate) * 0.25);
+                }}).add;
+                SynthDef(\\other, {{ Out.ar(0, DC.ar(0.01)) }}).add;
+                g = Group.new; h = Group.tail(g); Synth(\\other);
+                x = Synth.head(g, \\t); y = Synth.head(h, \\t, [\\freq, 330]);
+                {calls}"
+            ),
+            1024,
+        )
+        .0
+    };
+    let running = play("");
+    for (group, synths) in [
+        (
+            "g.set(\\freq, 880);",
+            "x.set(\\freq, 880); y.set(\\freq, 880);",
+        ),
+        ("g.free;", "x.free; y.free;"),
+        ("g.stop;", "x.free; y.free;"),
+        ("g.freeAll;", "x.free; y.free;"),
+        ("g.release;", "x.release; y.release;"),
+        ("h.free;", "y.free;"),
+    ] {
+        let audio = play(group);
+        assert!(audio != running, "{group} changes nothing");
+        assert!(audio == play(synths), "{group} is not {synths}");
+    }
+}
+
+#[test]
+fn a_node_runs_behind_what_it_reads_and_a_tail_synth_runs_last() {
+    let fx = "b = Bus.audio(s, 2); c = Bus.audio(s, 2);
+        SynthDef(\\fx, { |in = 0| ReplaceOut.ar(0, In.ar(in, 1) * 0.25) }).add;";
+    for (score, level) in [
+        (
+            "{ Out.ar(b, DC.ar(0.4)) }.play; Synth.tail(nil, \\fx, [\\in, b]);",
+            0.1,
+        ),
+        ("{ DC.ar(0.4) }.play; Synth.tail(nil, \\fx);", 0.1),
+        ("Synth.tail(nil, \\fx); { DC.ar(0.4) }.play;", 0.1),
+        (
+            "Ndef(\\tone, { DC.ar(0.4) }).play; Synth.tail(nil, \\fx);",
+            0.1,
+        ),
+        (
+            "Ndef(\\a, { Ndef(\\b).ar * 0.5 }).play; Ndef(\\b, { DC.ar(0.4) });
+                Synth.tail(nil, \\fx);",
+            0.05,
+        ),
+        // Functions in the order of the signal, and in the order that SuperCollider needs.
+        (
+            "{ Out.ar(b, DC.ar(0.4)) }.play; { Out.ar(c, In.ar(b) * 0.5) }.play;
+                { In.ar(c) }.play; Synth.tail(nil, \\fx);",
+            0.05,
+        ),
+        (
+            "{ In.ar(c) }.play; { Out.ar(c, In.ar(b) * 0.5) }.play;
+                { Out.ar(b, DC.ar(0.4)) }.play;",
+            0.2,
+        ),
+    ] {
+        let (l, _) = render(&format!("{fx} {score}"), 256);
+        assert!(
+            (l[255] - level).abs() < 1e-6,
+            "{} is not {level}: {score}",
+            l[255]
+        );
+    }
+
+    // A change elsewhere in the tree does not restart a function that plays.
+    let order = |score: &str| compile(score).unwrap().programs[0].persistent_nodes[0].order;
+    assert_eq!(
+        order("Group.new; { DC.ar(0.1) }.play; Group.new;"),
+        order("{ DC.ar(0.1) }.play;")
+    );
+}
+
+#[test]
+fn play_starts_a_synth_def_or_a_function_with_its_arguments() {
+    let def = "\\t, { |out = 0, freq = 440, amp = 0.25| Out.ar(out, SinOsc.ar(freq) * amp) }";
+    let synth = |call: &str| render(&format!("SynthDef({def}).add; {call}"), 512);
+    let quiet = "Synth(\\t, [\\freq, 330, \\amp, 0.1]);";
+    for (played, started) in [
+        (format!("SynthDef.new({def}).play;"), "Synth(\\t);"),
+        (
+            format!("SynthDef({def}).play(s, [\\freq, 330, \\amp, 0.1]);"),
+            quiet,
+        ),
+        (
+            format!("x = SynthDef({def}).play(args: [\\freq, 330]); x.set(\\amp, 0.1);"),
+            quiet,
+        ),
+        (
+            "{ |freq = 440| SinOsc.ar(freq) * 0.1 }.play(args: [\\freq, 330]);".to_owned(),
+            quiet,
+        ),
+        (
+            "{ SinOsc.ar(330) * 0.1 }.play(outbus: 0);".to_owned(),
+            quiet,
+        ),
+    ] {
+        assert!(
+            render(&played, 512) == synth(started),
+            "{played} is not {started}"
+        );
+    }
+
+    let fx = "b = Bus.audio(s, 2); g = Group.new; h = Group.after(g);
+        SynthDef(\\fx, { |in = 0| ReplaceOut.ar(0, In.ar(in, 1) * 0.25) }).add;";
+    for (score, level) in [
+        (
+            "{ DC.ar(0.4) }.play(s, b); Synth.tail(nil, \\fx, [\\in, b]);",
+            0.1,
+        ),
+        (
+            "Synth.tail(nil, \\fx); { DC.ar(0.4) }.play(addAction: \\addToTail);",
+            0.4,
+        ),
+        ("{ DC.ar(0.4) }.play(h); Synth(\\fx, target: g);", 0.4),
+        (
+            "{ DC.ar(0.4) }.play(g); { DC.ar(0.1) }.play(h); g.free;",
+            0.1,
+        ),
+        (
+            "{ DC.ar(0.4) }.play(g); { DC.ar(0.1) }.play(h); g.release;",
+            0.1,
+        ),
+    ] {
+        let (l, _) = render(&format!("{fx} {score}"), 256);
+        assert!(
+            (l[255] - level).abs() < 1e-6,
+            "{} is not {level}: {score}",
+            l[255]
+        );
+    }
+}
+
+#[test]
+fn a_method_in_a_chain_acts_on_what_plays() {
+    let sine = "{ SinOsc.ar(\\freq.kr(440)) * 0.1 }";
+    for src in [
+        format!("Ndef(\\a, {sine}).set(\\freq, 330).play;"),
+        format!("Ndef(\\a, {sine}).play.set(\\freq, 330);"),
+        format!("Ndef(\\a, {sine}).set(\\freq, 330); Ndef(\\a).play;"),
+        format!("Ndef(\\a).source = {sine}; Ndef(\\a).set(\\freq, 330).play;"),
+        format!("a = Ndef(\\a, {sine}).fadeTime_(2); a.play; a.set(\\freq, 330);"),
+        format!("{sine}.play.set(\\freq, 330);"),
+        format!("f = {sine}; x = f.play; x.set(\\freq, 330);"),
+    ] {
+        let (l, _) = render(&src, 48_000);
+        let rises = l.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        assert!((329..=331).contains(&rises), "{src}: {rises} Hz");
+    }
+}
+
+#[test]
+fn an_array_gives_each_channel_of_a_control_its_own_value() {
+    let play = |control: &str, after: &str| {
+        let score = format!(
+            "SynthDef(\\t, {{ {control} Out.ar(0, Mix(SinOsc.ar(freqs)) * 0.15) }}).add; {after}"
+        );
+        render(&score, 512).0
+    };
+    let defaults = "|freqs = #[220, 440]|";
+    assert!(
+        play(defaults, "Synth(\\t);") == play("var freqs = \\freqs.kr([220, 440]);", "Synth(\\t);")
+    );
+    let other = play("|freqs = #[330, 660]|", "Synth(\\t);");
+    for after in [
+        "Synth(\\t, [\\freqs, [330, 660]]);",
+        "a = [\\freqs, [330, 660]]; Synth(\\t, a);",
+        "x = Synth(\\t); x.set(\\freqs, [330, 660]);",
+        "x = Synth(\\t); x.setn(\\freqs, [330, 660]);",
+        "s.sendMsg(\"/s_new\", \\t, -1, 0, 1, \\freqs, [330, 660]);",
+    ] {
+        assert!(play(defaults, after) == other, "{after}");
+    }
+    let freq = "|freq = #[220, 440]| var freqs = freq;";
+    assert!(play(freq, "Synth(\\t);") == play(defaults, "Synth(\\t);"));
+    assert!(play(freq, "Synth(\\t, [\\freq, [330, 660]]);") == other);
+}
+
+#[test]
+fn a_trigger_control_reads_zero_after_one_control_block() {
+    let ping = |control: &str| {
+        let score = format!(
+            "SynthDef(\\t, {{ {control} Out.ar(0, SinOsc.ar(440) * Decay2.kr(trig, 0.01, 0.2)) }}).add;
+            Synth(\\t);"
+        );
+        render(&score, 4096).0
+    };
+    let once = ping("var trig = Impulse.kr(0);");
+    for control in [
+        "|t_trig = 1| var trig = t_trig;",
+        "var trig = \\trig.tr(1);",
+        "var trig = NamedControl.tr(\\trig, 1);",
+    ] {
+        assert!(ping(control) == once, "{control}");
+    }
+
+    let def = "SynthDef(\\t, { |t_trig = 1| Out.ar(0, K2A.ar(t_trig)) }).add;";
+    let engine = |play: &str| {
+        let compiled = compile(&format!("{def} {play}")).unwrap();
+        ScVoiceEngine::new(&compiled.programs[0], 48_000.0)
+    };
+    let peak_and_end = |engine: &mut ScVoiceEngine| {
+        let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+        engine.process_block(&mut l, &mut r);
+        (l.iter().copied().fold(0.0, f32::max), l[255])
+    };
+    let mut mono = engine("Pmono(\\t, \\dur, 1).play;");
+    mono.trigger_note(69.0, 1.0, 48_000, true);
+    assert_eq!(peak_and_end(&mut mono), (1.0, 0.0));
+    assert_eq!(peak_and_end(&mut mono), (0.0, 0.0));
+    mono.queue_param(0, 0.5);
+    assert_eq!(peak_and_end(&mut mono), (0.5, 0.0), "a set fires again");
+
+    let mut synth = engine("Synth(\\t, [\\t_trig, 0.5]);");
+    assert_eq!(peak_and_end(&mut synth), (0.5, 0.0));
+    synth.reset();
+    assert_eq!(
+        peak_and_end(&mut synth),
+        (0.5, 0.0),
+        "a new start fires again"
+    );
+}
+
+#[test]
+fn a_proxy_sets_the_controls_of_its_filter_slots() {
+    let play = |filter: &str, after: &str| {
+        let score = format!(
+            "Ndef(\\a, {{ Saw.ar(220) * 0.2 }}).play;
+            Ndef(\\a)[1] = \\filter -> {{ {filter} }}; {after}"
+        );
+        let compiled = compile(&score).unwrap();
+        let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+        engine.trigger_note(69.0, 1.0, 48_000, true);
+        let (mut l, mut r) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        engine.process_block(&mut l, &mut r);
+        l
+    };
+    let dark = "|in, cutoff = 300| LPF.ar(in, cutoff)";
+    let bright = "|in, cutoff = 4000| LPF.ar(in, cutoff)";
+    let named = "|in| LPF.ar(in, \\cutoff.kr(300))";
+    let set = "Ndef(\\a).set(\\cutoff, 4000);";
+    assert!(play(dark, "") != play(bright, ""));
+    assert!(play(dark, set) == play(bright, ""));
+    assert!(play(named, set) == play(bright, ""));
+    assert!(play("|in, freq = 4000| LPF.ar(in, freq)", "") == play(bright, ""));
+
+    // A pattern in another slot plays the proxy as the voice of a program.
+    let pattern = "Ndef(\\a)[2] = \\set -> Pbind(\\dur, 1);";
+    assert!(play(dark, pattern) != play(bright, pattern));
+    assert!(play(dark, &format!("{set} {pattern}")) == play(bright, pattern));
+    assert!(play(dark, &format!("{pattern} {set}")) == play(bright, pattern));
+}
+
+#[test]
+fn a_set_slot_plays_the_controls_of_the_filter_slots() {
+    // Each event of the first program for 1024 frames.
+    let play = |slots: &str| {
+        let compiled =
+            compile(&format!("Ndef(\\a, {{ Saw.ar(220) * 0.2 }}).play; {slots}")).unwrap();
+        let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+        let mut haps = compiled
+            .pattern
+            .query_arc(Fraction::new(0, 1), Fraction::new(1, 1));
+        haps.sort_by_key(|hap| hap.part().begin);
+        let mut out = Vec::new();
+        for hap in haps {
+            let num = |key: &str| hap.value.get(key).and_then(Value::as_f64);
+            let params: Vec<(u32, f32)> = (0..4)
+                .filter_map(|id| Some((id, num(&format!("_sc_p_{id}"))? as f32)))
+                .collect();
+            let retrigger = num("_sc_retrig") != Some(0.0);
+            engine.trigger_note_with_params(num("note").unwrap(), 1.0, 1024, retrigger, &params);
+            let (mut l, mut r) = ([0.0f32; 1024], [0.0f32; 1024]);
+            engine.process_block(&mut l, &mut r);
+            out.extend(l);
+        }
+        out
+    };
+    let filter = |cutoff: &str| {
+        format!("Ndef(\\a)[1] = \\filter -> {{ |in, {cutoff}| LPF.ar(in, cutoff) }};")
+    };
+    let set = |keys: &str| format!("Ndef(\\a)[2] = \\set -> Pbind({keys} \\dur, 2);");
+    let bright = play(&format!("{} {}", filter("cutoff = 4000"), set("")));
+    assert!(bright.iter().any(|s| s.abs() > 0.01));
+    let stepped = play(&format!(
+        "{} {}",
+        filter("cutoff = 300"),
+        set("\\cutoff, Pseq([4000, 300]),")
+    ));
+    assert!(
+        stepped[..1024] == bright[..1024],
+        "the pattern sets the filter"
+    );
+    assert!(
+        stepped[1024..] != bright[1024..],
+        "each event sets it again"
+    );
+    assert!(
+        play(&format!("{} {}", set(""), filter("cutoff = 4000"))) == bright,
+        "a later filter slot plays too"
+    );
+}
+
+#[test]
+fn an_env_in_a_variable_shapes_a_synth_as_a_literal_one_does() {
+    let literal = render(
+        "{ SinOsc.ar(440) * EnvGen.kr(Env.perc(0.05, 0.02)) * 0.2 }.play;",
+        4800,
+    );
+    let global = render(
+        "e = Env.perc(0.05, 0.02); { SinOsc.ar(440) * EnvGen.kr(e) * 0.2 }.play;",
+        4800,
+    );
+    assert!(global == literal);
+}
+
+#[test]
+fn a_name_with_ar_or_kr_reads_the_proxy_the_bus_or_the_value_behind_it() {
+    let sources = "ProxySpace.push(s); \
+        ~bus = Bus.control(s, 2); { Out.kr(~bus, DC.kr([880, 0.5])) }.play; \
+        ~env = Env.perc(0.05, 0.02); \
+        ~num = 880; \
+        ~src = { SinOsc.ar([440, 660]) * 0.2 }; \
+        ~lfo = { DC.kr([880, 0.5]) };";
+    let play = |body: &str, filter: &str| {
+        render(
+            &format!(
+                "{sources} ~out = {{ {body} }}; Ndef(\\out)[1] = \\filter -> {{ |in| {filter} }}; ~out.play;"
+            ),
+            4800,
+        )
+    };
+    for (reader, value) in [
+        ("~src.ar(2)", "SinOsc.ar([440, 660]) * 0.2"),
+        ("~src.ar", "SinOsc.ar([440, 660]) * 0.2"),
+        ("~src.ar(1, 1)", "SinOsc.ar(660) * 0.2"),
+        ("Ndef.ar(\\src)", "SinOsc.ar([440, 660]) * 0.2"),
+        ("SinOsc.ar(~lfo.kr(1)) * 0.2", "SinOsc.ar(880) * 0.2"),
+        ("SinOsc.ar(~bus.kr(1)) * 0.2", "SinOsc.ar(880) * 0.2"),
+        ("SinOsc.ar(~num.kr) * 0.2", "SinOsc.ar(880) * 0.2"),
+        (
+            "SinOsc.ar(440) * ~env.kr(2) * 0.2",
+            "SinOsc.ar(440) * Env.perc(0.05, 0.02).kr(2) * 0.2",
+        ),
+    ] {
+        let expected = play(value, "in");
+        assert!(expected.0.iter().any(|s| s.abs() > 0.1), "{value}");
+        assert!(play(reader, "in") == expected, "{reader}");
+    }
+    let source = "SinOsc.ar(440) * 0.2";
+    assert!(
+        play(source, "in * ~lfo.kr(1, 1)") == play(source, "in * 0.5"),
+        "a filter reads one too"
+    );
+}
+
+#[test]
+fn a_demand_switch_keeps_the_place_in_each_of_its_streams() {
+    for (switch, values) in [
+        // `Dswitch1` takes one value of the stream that the index names.
+        (
+            "Dswitch1([Dseq([1, 2], inf), Dseq([3, 4], inf)], Dseq([0, 1], inf))",
+            "[1, 3, 2, 4]",
+        ),
+        (
+            "Dswitch1([1, 2, 3], Dseq([0, 1, 5, -2], inf))",
+            "[1, 2, 3, 2]",
+        ),
+        // `Dswitch` plays a stream to its end before it reads the index again.
+        (
+            "Dswitch([Dseq([1, 2], 1), Dseq([3, 4], 1)], Dseq([0, 1], inf))",
+            "[1, 2, 3, 4]",
+        ),
+        // A stream that follows itself has one demand without a value first.
+        (
+            "Dswitch([Dseq([1, 2], 1), Dseq([3], 1)], Dseq([0, 0, 1], inf))",
+            "[1, 2, 2, 1, 2, 3]",
+        ),
+        // Inside another stream both start again when that stream comes back to them.
+        (
+            "Dseq([Dswitch1([Dseq([1, 2], 2), Dseq([3, 4], 2)], Dseq([1, 0], 2)), 5], inf)",
+            "[3, 1, 4, 2, 5]",
+        ),
+        (
+            "Dswitch([Dswitch1([Dseq([1, 2], 1), 5], Dseq([0, 1], 2)), Dseq([7], 1)], Dseq([0, 1], inf))",
+            "[1, 5, 2, 5, 7]",
+        ),
+    ] {
+        let play = |stream: &str| {
+            render(
+                &format!("{{ Demand.ar(Impulse.ar(100), 0, {stream}) }}.play;"),
+                9600,
+            )
+        };
+        assert!(
+            play(switch) == play(&format!("Dseq({values}, inf)")),
+            "{switch}"
+        );
+    }
+    // A choice that has ended gives no value, but the others still have some.
+    let duty = |level: &str| render(&format!("{{ Duty.ar(0.01, 0, {level}) }}.play;"), 9600);
+    assert!(
+        duty("Dswitch1([Dseq([1], 1), Dseq([2, 3], inf)], Dseq([0, 1], inf))")
+            == duty("Dseq([1, Dseq([2, 2, 3, 3], inf)], 1)")
+    );
+}
+
+#[test]
+fn a_proxy_plays_on_both_speakers_when_another_node_reads_it() {
+    let sine = "Ndef(\\a, { SinOsc.ar(220) * 0.1 }); Ndef(\\a).play;";
+    let alone = render(sine, 512);
+    assert!(alone.0 == alone.1 && alone.0.iter().any(|s| s.abs() > 0.05));
+    for reader in [
+        "Ndef(\\b, { Ndef.ar(\\a) * 0 }); Ndef(\\b).play;",
+        "SynthDef(\\r, { Out.ar(0, Ndef(\\a).ar * 0) }).add; Synth(\\r);",
+    ] {
+        assert!(
+            render(&format!("{sine} {reader}"), 512) == alone,
+            "{reader}"
+        );
+    }
+}
+
+#[test]
+fn a_routed_proxy_feeds_each_channel_of_the_input_control() {
+    let routed = |source: &str, input: &str| {
+        let (l, r) = render(
+            &format!(
+                "Ndef(\\a, {{ {source} }}); Ndef(\\b, {{ {input} }});
+                 Ndef(\\a) <>> Ndef(\\b); Ndef(\\b).play;"
+            ),
+            128,
+        );
+        (l[127], r[127])
+    };
+    assert_eq!(routed("DC.ar([0.5, 0.25])", "\\in.ar([0, 0])"), (0.5, 0.25));
+    assert_eq!(routed("DC.ar(0.5)", "\\in.ar([0, 0])"), (0.5, 0.5));
+    assert_eq!(routed("DC.ar([0.5, 0.25])", "\\in.ar(0)"), (0.5, 0.5));
+}
+
+#[test]
+fn a_control_bus_holds_the_value_of_set_until_a_synth_writes_to_it() {
+    for (bus, read, level) in [
+        ("~b = Bus.control(s, 1); ~b.set(0.5);", "~b.kr", 0.5),
+        ("~b = Bus.control(s, 1).set(0.5);", "In.kr(~b)", 0.5),
+        ("b = Bus.control(s, 2); b.value = 0.5;", "b.kr(1, 1)", 0.5),
+        (
+            "b = Bus.control(s, 2); b.setn([0.5, 0.25]);",
+            "b.kr(1, 1)",
+            0.25,
+        ),
+        (
+            "~b = Bus.control(s, 1); ~b.set(0.5); { Out.kr(~b, DC.kr(0.1)) }.play;",
+            "~b.kr",
+            0.1,
+        ),
+    ] {
+        let score = format!("{bus} x = {{ DC.ar(1) * {read} }}.play(addAction: \\addToTail);");
+        let compiled = compile(&score).unwrap();
+        let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+        let mut play = || {
+            let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+            engine.process_block(&mut l, &mut r);
+            engine.reset();
+            l[127]
+        };
+        assert_eq!([play(), play()], [level; 2], "{score}");
+    }
 }

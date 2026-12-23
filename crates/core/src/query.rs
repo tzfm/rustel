@@ -1,6 +1,7 @@
 //! Pattern query execution, wave chains, and value-side reading.
 
 use super::*;
+use crate::arp::Arp;
 
 /// How the value side of an `appLeft` is read with no query of its graph for
 /// each function hap, found once by the first query that meets the side.
@@ -7694,8 +7695,7 @@ impl Pattern {
             Node::Cpm(boxed) => {
                 let (pat, rate) = (&boxed.0, &boxed.1);
                 let scheduler_cps = state
-                    .controls
-                    .get("_cps")
+                    .cps()
                     .and_then(Value::as_f64)
                     .filter(|cps| cps.is_finite() && *cps > 0.0)
                     .unwrap_or(0.5);
@@ -8387,11 +8387,7 @@ impl Pattern {
                 if factor.numer() == 0 {
                     return;
                 }
-                let cps = state
-                    .controls
-                    .get("_cps")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5);
+                let cps = state.cps().and_then(Value::as_f64).unwrap_or(0.5);
                 if factor > Fraction::ZERO && compose::default_alignment() == compose::Alignment::In
                 {
                     let Some(rate) = Fraction::ONE.checked_div(factor) else {
@@ -8887,31 +8883,55 @@ impl Pattern {
                     // `innerJoin` contributes only the index hap's context.
                     let carrier = &group[0];
                     for index_hap in indices.query(&state.set_span(carrier.part())) {
-                        // Negative integers wrap; a fractional index misses
-                        // and the following dereference throws.
-                        let Some(picked) = js_index(&index_hap.value, group.len()) else {
-                            signal_query_error(|| {
-                                "Cannot read properties of undefined (reading 'value')".into()
-                            });
-                            return Vec::new();
+                        let arp = match Arp::of(&index_hap.value, group.len()) {
+                            Ok(arp) => arp,
+                            Err(message) => {
+                                signal_query_error(move || message);
+                                return Vec::new();
+                            }
                         };
-                        let picked = &group[picked];
-                        // `withHap`: the joined hap's context first, then the
-                        // selected hap's - `h.combineContext(h.value)`.
-                        let mut context = index_hap.context.clone();
-                        context.append(&picked.context);
-                        if !push_budgeted(
-                            &mut out,
-                            Hap::from_parts(
-                                // `innerJoin`: the INNER (index) hap's whole.
-                                index_hap.whole(),
-                                index_hap.part(),
-                                picked.value.clone(),
-                                context,
-                                ContextKeys::merge(&picked.keys, &index_hap.keys),
-                            ),
-                        ) {
-                            return Vec::new();
+                        let mut play = |whole, part, voice: usize| {
+                            let picked = &group[voice];
+                            // `withHap`: the joined hap's context first, then the
+                            // selected hap's - `h.combineContext(h.value)`.
+                            let mut context = index_hap.context.clone();
+                            context.append(&picked.context);
+                            push_budgeted(
+                                &mut out,
+                                Hap::from_parts(
+                                    whole,
+                                    part,
+                                    picked.value.clone(),
+                                    context,
+                                    ContextKeys::merge(&picked.keys, &index_hap.keys),
+                                ),
+                            )
+                        };
+                        match arp {
+                            // `innerJoin`: the INNER (index) hap's whole.
+                            Arp::Voice(voice) => {
+                                if !play(index_hap.whole(), index_hap.part(), voice) {
+                                    return Vec::new();
+                                }
+                            }
+                            Arp::Run(voices) => {
+                                // A chord without a whole has no length to share out.
+                                let Some(chord) = carrier.whole() else {
+                                    continue;
+                                };
+                                let step =
+                                    chord.duration().div(Fraction::int(voices.len() as i128));
+                                for (place, voice) in voices.into_iter().enumerate() {
+                                    let begin =
+                                        chord.begin.add(step.mul(Fraction::int(place as i128)));
+                                    let whole = TimeSpan::new(begin, begin.add(step));
+                                    if let Some(part) = whole.intersection(&index_hap.part())
+                                        && !play(Some(whole), part, voice)
+                                    {
+                                        return Vec::new();
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -9539,6 +9559,27 @@ impl Pattern {
                 }))
                 .unwrap_or_default(),
             ),
+            // A concatenation takes each cycle from one item. A join over one
+            // of plain values stays on the plain query, which is faster.
+            Node::SlowCat(items) if self.holds_patterns(1) => {
+                resolve_slowcat(state, items.len(), |index| items[index].clone())
+            }
+            Node::SlowCatPure(cells) if self.holds_patterns(1) => {
+                resolve_slowcat(state, cells.len(), |index| plain_pattern(&cells[index], 0))
+            }
+            Node::SlowCatPrime(items) if self.holds_patterns(1) => {
+                resolve_slowcat_prime(state, items.len(), |index| items[index].clone())
+            }
+            Node::SlowCatPrimePure(cells) if self.holds_patterns(1) => {
+                resolve_slowcat_prime(state, cells.len(), |index| plain_pattern(&cells[index], 0))
+            }
+            // `pure(pure(p)).join()` is a pattern of patterns again.
+            Node::Join(cell, flags, mode) if self.holds_patterns(1) => {
+                resolve_nested_join(&plain_pattern(cell, *flags), *mode, state)
+            }
+            Node::JoinBoxed(boxed) if self.holds_patterns(1) => {
+                resolve_nested_join(&boxed.0, boxed.1, state)
+            }
             // `fastGap` on a pattern-of-patterns: the join must consume the
             // same compressed outer windows the query path produces, or
             // `pure(p).compress(b, e).innerJoin()` - the shape `seqPLoop`
@@ -9612,6 +9653,42 @@ impl Pattern {
                 Some(resolved_haps)
             }
             _ => None,
+        }
+    }
+
+    /// Whether `joins` joins in a row each find patterns as values, as far as
+    /// the graph shows it with no callback run.
+    fn holds_patterns(&self, joins: usize) -> bool {
+        if joins == 0 {
+            return true;
+        }
+        let of = |inner: &Pattern| inner.holds_patterns(joins);
+        match self.node_kind() {
+            Node::PurePattern(inner) => inner.holds_patterns(joins - 1),
+            Node::PatternOfPure(_)
+            | Node::PatternOfPureOperand(..)
+            | Node::PatternOfDynamic(_)
+            | Node::PatternOfHap(_)
+            | Node::PatternOfJs(_) => joins == 1,
+            Node::Join(cell, flags, _) => plain_pattern(cell, *flags).holds_patterns(joins + 1),
+            Node::JoinBoxed(boxed) => boxed.0.holds_patterns(joins + 1),
+            Node::SplitQueries(cell, flags)
+            | Node::FastSmall(cell, flags, ..)
+            | Node::ShiftSmall(cell, flags, ..) => of(&plain_pattern(cell, *flags)),
+            Node::SplitQueriesBoxed(inner) | Node::Rev(inner) => of(inner),
+            Node::Fast(node) => of(&node.0),
+            Node::Shift(node) => of(&node.0),
+            Node::Iter(node) => of(&node.inner),
+            Node::FastGap(boxed) => of(&boxed.0),
+            Node::AddContext(boxed) => of(&boxed.0),
+            Node::WithQueryTime(boxed) | Node::WithHapTime(boxed) => of(&boxed.0),
+            Node::Stack(items) | Node::SlowCat(items) | Node::SlowCatPrime(items) => {
+                items.iter().any(of)
+            }
+            Node::StackPure(cells) | Node::SlowCatPure(cells) | Node::SlowCatPrimePure(cells) => {
+                cells.iter().any(|cell| of(&plain_pattern(cell, 0)))
+            }
+            _ => false,
         }
     }
 
@@ -10608,6 +10685,84 @@ pub(crate) fn query_moved_sequence_sorted_onto(
         });
     }
     true
+}
+
+/// [`slowcat_cycle_onto`] for items that hold patterns.
+fn resolve_slowcat(
+    state: &State,
+    count: usize,
+    item: impl Fn(usize) -> Pattern,
+) -> Option<Vec<ResolvedHap>> {
+    let count = count as i128;
+    extend_budgeted(state.span.span_cycles().into_iter().map(|span| {
+        let cycle = span.begin.sam().numer();
+        let state = state.set_span(span);
+        let mut haps = Vec::new();
+        let mut inner = Vec::new();
+        slowcat_cycle_with_onto(count, cycle, &state, &mut haps, |span, haps| {
+            let item = item(cycle.rem_euclid(count) as usize);
+            for resolved in item.resolve_for_join(&state.set_span(span)) {
+                haps.push(resolved.hap);
+                inner.push(resolved.inner);
+            }
+        });
+        haps.into_iter()
+            .zip(inner)
+            .map(|(hap, inner)| ResolvedHap { hap, inner })
+            .collect()
+    }))
+    .or_else(|| Some(Vec::new()))
+}
+
+/// [`resolve_slowcat`] for items that keep their own time, as in `every`.
+fn resolve_slowcat_prime(
+    state: &State,
+    count: usize,
+    item: impl Fn(usize) -> Pattern,
+) -> Option<Vec<ResolvedHap>> {
+    extend_budgeted(state.span.span_cycles().into_iter().map(|span| {
+        let cycle = span.begin.sam().numer();
+        item(cycle.rem_euclid(count as i128) as usize).resolve_for_join(&state.set_span(span))
+    }))
+    .or_else(|| Some(Vec::new()))
+}
+
+/// The haps of a join whose values are patterns too, each with its pattern.
+fn resolve_nested_join(outer: &Pattern, mode: JoinMode, state: &State) -> Option<Vec<ResolvedHap>> {
+    let mut resolved = Vec::new();
+    for ResolvedHap { hap: outer, inner } in outer.resolve_for_join(state) {
+        let Some(inner) = inner else {
+            signal_query_error(|| "x.value.query is not a function".into());
+            return Some(Vec::new());
+        };
+        let moved = match (mode, outer.whole()) {
+            (JoinMode::Inner | JoinMode::Outer | JoinMode::Mix, _) => inner,
+            (_, None) => continue,
+            (JoinMode::Squeeze, Some(whole)) => inner.focus_span(whole),
+            (JoinMode::Reset, Some(whole)) => inner.late(whole.begin.cycle_pos()),
+            (JoinMode::Restart, Some(whole)) => inner.late(whole.begin),
+        };
+        for mut entry in moved.resolve_for_join(&state.set_span(outer.part())) {
+            let whole = match mode {
+                JoinMode::Inner => entry.hap.whole(),
+                JoinMode::Outer => outer.whole(),
+                _ => match (outer.whole(), entry.hap.whole()) {
+                    (Some(outer), Some(inner)) => match inner.intersection(&outer) {
+                        Some(whole) => Some(whole),
+                        None => continue,
+                    },
+                    _ => None,
+                },
+            };
+            hap::join_hap_in_place(&outer, &mut entry.hap, whole);
+            resolved.push(entry);
+        }
+        if !charge_haps(resolved.len()) {
+            return Some(Vec::new());
+        }
+        note_accumulated(resolved.len());
+    }
+    Some(resolved)
 }
 
 #[inline(never)]

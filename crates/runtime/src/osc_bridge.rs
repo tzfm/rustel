@@ -115,6 +115,15 @@ fn finite_f32(value: f64) -> Option<f32> {
     narrowed.is_finite().then_some(narrowed)
 }
 
+/// The host that a score names, or the default one when it names none. A value
+/// that is no text gives a host that no grant holds, so it is refused.
+fn osc_host(map: &serde_json::Map<String, serde_json::Value>) -> &str {
+    match map.get("oschost") {
+        None | Some(serde_json::Value::Null) => rustel_osc::DEFAULT_OSC_HOST,
+        Some(host) => host.as_str().unwrap_or("a value that is no text"),
+    }
+}
+
 /// Routing is parsed separately so the Session can approve a destination
 /// before cloning or serializing any score-controlled OSC values.
 pub fn osc_route(onset: &OnsetEventJson) -> Option<(&str, u16)> {
@@ -128,11 +137,7 @@ pub fn osc_route(onset: &OnsetEventJson) -> Option<(&str, u16)> {
     if !port.is_finite() || port.fract() != 0.0 || port <= 0.0 || port >= 65536.0 {
         return None;
     }
-    let host = map
-        .get("oschost")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(rustel_osc::DEFAULT_OSC_HOST);
-    Some((host, port as u16))
+    Some((osc_host(map), port as u16))
 }
 
 /// Control bus destination `(oschost, busport)` for `.superdirt()` events
@@ -152,11 +157,7 @@ pub fn osc_bus_route(onset: &OnsetEventJson) -> Option<(&str, u16)> {
         Some(_) => return None,
         None => rustel_osc::DEFAULT_BUS_PORT,
     };
-    let host = map
-        .get("oschost")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(rustel_osc::DEFAULT_OSC_HOST);
-    Some((host, port))
+    Some((osc_host(map), port))
 }
 
 fn parse_bus_id(value: &serde_json::Value) -> Option<i32> {
@@ -385,8 +386,11 @@ pub fn osc_onset(onset: &OnsetEventJson, cps: f64) -> Option<OscOnset> {
     // The note may be a name. `rustel-voice` resolves names where the audio
     // path needs a frequency, so the scheduler leaves the value as the score
     // wrote it and `pitch` resolves it here. Mirrors strudel.cc's
-    // isNote/noteToMidi branch.
-    if let Some(note) = pitch(map, "note").and_then(finite_f32) {
+    // isNote/noteToMidi branch. A note on a control bus holds the name of
+    // that bus, such as `c0`, and no pitch.
+    if !map.contains_key("^note")
+        && let Some(note) = pitch(map, "note").and_then(finite_f32)
+    {
         args.push(OscValue::Str("midinote".into()));
         args.push(OscValue::Float(note));
     }
@@ -677,6 +681,31 @@ mod tests {
         let keys: Vec<String> = pairs(&got.args).into_iter().map(|(key, _)| key).collect();
         assert!(!keys.contains(&"oscport".to_string()));
         assert!(!keys.contains(&"oschost".to_string()));
+    }
+
+    /// A score that names a host in another form than text means some machine.
+    /// The default one is not it.
+    #[test]
+    fn a_host_that_is_no_text_is_refused() {
+        let access = ScoreOscAccess::loopback_only();
+        let approved = |host: serde_json::Value| {
+            let onset = onset(serde_json::json!({
+                "oscport": 57120, "oschost": host, "superdirt": true, "^lpf": [0, 400],
+            }));
+            [osc_route(&onset), osc_bus_route(&onset)].map(|route| {
+                let (host, port) = route.expect("a route");
+                access.approve(host, port).is_ok()
+            })
+        };
+        for host in [
+            serde_json::json!(12345),
+            serde_json::json!(true),
+            serde_json::json!(["10.0.0.5"]),
+            serde_json::json!({ "ip": "10.0.0.5" }),
+        ] {
+            assert_eq!(approved(host.clone()), [false; 2], "{host}");
+        }
+        assert_eq!(approved(serde_json::Value::Null), [true; 2]);
     }
 
     /// A fractional port never reaches the wire: `as u16` would truncate 0.5

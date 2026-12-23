@@ -9,7 +9,9 @@ mod tempo;
 mod timeline;
 mod visuals;
 
+pub(super) use lanes::collected_lanes;
 pub(crate) use lanes::lane_tagged;
+pub(super) use query::run_query;
 pub(super) use visuals::install_clear_scope;
 pub(crate) use visuals::visual_slot;
 

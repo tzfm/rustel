@@ -49,11 +49,16 @@ See [compatibility limits](compatibility.md) for missing or inactive features.
 - **Empty calls:** Methods with required arguments, such as `.fast()`, report
   an error. An empty control on an existing control pattern leaves it unchanged;
   `"0.5 1".gain()` still names numeric values as gain.
+- **Hush with a pattern:** `hush(pattern)`, as in `every(2, hush)`, silences
+  that pattern only. A bare `hush()` still drops every lane before it.
+- **Chained graphs:** In `.K(a).K(b)` the graph `b` plays, and its first input
+  is `pat[0]`.
 - **MIDI selectors:** Empty or blank port names are refused. An omitted selector
   or an index can still select a port.
 - **Soundfont names:** The GM map keeps corrected bass filenames and drops
   one empty filename from the `gm_gunshot` list.
-- **Registration:** Scores can replace extension names. Core names are reserved.
+- **Registration:** `register` can replace a built-in name. The log names it.
+  Remove the call to get the built-in name back.
 - **Resource limits:** Source complexity, copied values, and pattern arithmetic
   have bounds. Diagnostics identify refused operations.
 

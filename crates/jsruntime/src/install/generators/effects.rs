@@ -36,7 +36,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Requests sample fetching and decoding before the sounds are played. Accepts space-separated names such as 'bd sd hh:4', an array, or a pattern. Place it with the score's setup calls. Studio's Settings ▸ Samples can preload whole sample sets.",
         params: &[ReferenceParam {
             name: "names",
-            r#type: "string | Array | Pattern",
+            r#type: "string | string[] | Pattern",
             description: "sample names, optionally with an index such as hh:4.",
         }],
         examples: &["preload(\"bd hh:4\")"],
@@ -397,8 +397,12 @@ impl PreloadCollector {
             return Ok(());
         }
         let number: rquickjs::Value = object.get("n")?;
-        let sound: rquickjs::Value = object.get("s")?;
+        let bank: rquickjs::Value = object.get("bank")?;
         let mut value = string_value(ctx, sound)?;
+        // A bank holds its sounds as `bank_sound`.
+        if !bank.is_null() && !bank.is_undefined() {
+            value = format!("{}_{value}", string_value(ctx, bank)?);
+        }
         if !number.is_null() && !number.is_undefined() {
             let number: rquickjs::Value = object.get("n")?;
             value.push(':');

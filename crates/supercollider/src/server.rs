@@ -1,13 +1,13 @@
 //! SuperCollider server node tree (`Group`, `Synth`), audio/control
 //! `Bus` allocation, `Buffer` descriptors, and `sclang` collection helpers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
 
 use crate::dsp::{MAX_AUDIO_BUSES, MAX_CONTROL_BUSES, PersistentNodeSpec, ScBuffer};
 use crate::pattern::{MaterializedEvent, PatRng};
 pub use crate::tuning::{ScScale, ScTuning};
-use crate::ugen::SynthGraph;
+use crate::ugen::{SynthDef, SynthGraph};
 
 /// Node insertion action matching SuperCollider's `addAction` symbols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,11 +55,22 @@ pub enum NodeState {
     Freed,
 }
 
+/// What a synth node plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SynthSource {
+    /// `Synth(\name)`, a `SynthDef`.
+    Def,
+    /// `{ ... }.play`. A function without an `Out` ends on a release, because SuperCollider
+    /// puts an envelope with a gate around it.
+    Function { has_out: bool },
+}
+
 /// Live server synth node (`Synth(\name, [...], target, \addToTail)`).
 #[derive(Clone, Debug)]
 pub struct SynthNodeHandle {
     pub id: usize,
     pub synth_name: String,
+    pub source: SynthSource,
     pub graph: SynthGraph,
     pub params: Vec<(String, f64)>,
     pub order: i32,
@@ -90,10 +101,13 @@ pub enum BufferRequest {
         samples: Vec<f32>,
     },
     /// Synthesize a classic sine/harmonic wavetable (`Buffer.sine1` / `sine2` / `sine3`).
+    /// The three lists have one entry for each partial. A phase is in radians.
     SineTable {
         bufnum: usize,
         frames: usize,
+        freqs: Vec<f64>,
         amps: Vec<f64>,
+        phases: Vec<f64>,
     },
     /// Synthesize a Chebyshev polynomial waveshaper transfer table (`Buffer.cheby`).
     ChebyTable {
@@ -133,17 +147,26 @@ impl BufferRequest {
             Self::Collection {
                 channels, samples, ..
             } => ScBuffer::from_interleaved(sr, (*channels).clamp(1, 2), samples.clone()),
-            Self::SineTable { frames, amps, .. } => {
+            Self::SineTable {
+                frames,
+                freqs,
+                amps,
+                phases,
+                ..
+            } => {
                 let len = (*frames).clamp(64, 16_384);
                 let mut data = vec![0.0f32; len];
                 let mut peak = 0.0f64;
                 for (i, out) in data.iter_mut().enumerate() {
                     let phase = TAU * (i as f64) / (len as f64);
                     let mut v = 0.0;
-                    for (h, &a) in amps.iter().take(MAX_WAVETABLE_HARMONICS).enumerate() {
-                        if a.is_finite() {
-                            v += a * libm::sin(phase * (h + 1) as f64);
-                        }
+                    for ((&f, &a), &p) in freqs
+                        .iter()
+                        .zip(amps)
+                        .zip(phases)
+                        .take(MAX_WAVETABLE_HARMONICS)
+                    {
+                        v += a * libm::sin(phase * f + p);
                     }
                     if !v.is_finite() {
                         v = 0.0;
@@ -220,7 +243,7 @@ pub const MAX_WAVETABLE_HARMONICS: usize = 256;
 /// Hard cap on cumulative local buffer samples allocated per `.scd` program.
 const MAX_TOTAL_BUFFER_SAMPLES: usize = 2_000_000;
 /// Hard cap on persistent server nodes per `.scd` program.
-pub const MAX_PERSISTENT_NODES: usize = 64;
+pub const MAX_PERSISTENT_NODES: usize = 128;
 /// Hard cap on server groups tracked per `.scd` program.
 const MAX_GROUPS: usize = 128;
 /// Hard cap on stored parameters per persistent synth node.
@@ -234,6 +257,15 @@ struct GroupChildren {
     children: Vec<usize>,
 }
 
+/// The server side of an `Ndef` that has a source.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Proxy {
+    /// Its node in the tree.
+    pub(crate) node: usize,
+    /// Number of channels of its source.
+    pub(crate) channels: usize,
+}
+
 /// Server execution state tracked during compilation of a `.scd` document.
 #[derive(Clone, Debug)]
 pub struct ServerState {
@@ -245,6 +277,10 @@ pub struct ServerState {
     group_children: HashMap<usize, GroupChildren>,
     parent_of: HashMap<usize, usize>,
     pub synths: HashMap<usize, SynthNodeHandle>,
+    /// Each proxy that has a source, by name.
+    pub(crate) proxies: HashMap<String, Proxy>,
+    /// What `aBus.set(...)` gave the control buses, by index.
+    pub(crate) control_values: BTreeMap<usize, f64>,
     pub buffer_requests: Vec<BufferRequest>,
     pub scheduled_events: Vec<MaterializedEvent>,
     pub tempo_bps: Option<f64>,
@@ -272,6 +308,8 @@ impl Default for ServerState {
             group_children,
             parent_of: HashMap::new(),
             synths: HashMap::new(),
+            proxies: HashMap::new(),
+            control_values: BTreeMap::new(),
             buffer_requests: Vec::new(),
             scheduled_events: Vec::new(),
             tempo_bps: None,
@@ -302,6 +340,15 @@ impl ServerState {
         }
     }
 
+    /// `aBus.set(...)`. A control bus holds the value until a synth writes to it.
+    pub(crate) fn set_bus(&mut self, bus: BusHandle, values: impl IntoIterator<Item = f64>) {
+        if bus.is_control {
+            let channels = bus.index..bus.index + bus.channels;
+            let values = channels.zip(values).filter(|(_, value)| value.is_finite());
+            self.control_values.extend(values);
+        }
+    }
+
     fn buffer_request_samples(req: &BufferRequest) -> usize {
         match req {
             BufferRequest::Alloc {
@@ -315,6 +362,15 @@ impl ServerState {
         }
     }
 
+    fn clamp_partials(list: &mut Vec<f64>) {
+        list.truncate(MAX_WAVETABLE_HARMONICS);
+        for v in list {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
+    }
+
     fn clamp_buffer_request(req: &mut BufferRequest, budget: usize) {
         match req {
             BufferRequest::Alloc {
@@ -325,15 +381,21 @@ impl ServerState {
                 let max_frames = (budget / ch).max(16);
                 *frames = (*frames).min(max_frames);
             }
-            BufferRequest::SineTable { frames, amps, .. }
-            | BufferRequest::ChebyTable { frames, amps, .. } => {
+            BufferRequest::SineTable {
+                frames,
+                freqs,
+                amps,
+                phases,
+                ..
+            } => {
                 *frames = (*frames).min(budget.max(64));
-                amps.truncate(MAX_WAVETABLE_HARMONICS);
-                for a in amps.iter_mut() {
-                    if !a.is_finite() {
-                        *a = 0.0;
-                    }
+                for list in [freqs, amps, phases] {
+                    Self::clamp_partials(list);
                 }
+            }
+            BufferRequest::ChebyTable { frames, amps, .. } => {
+                *frames = (*frames).min(budget.max(64));
+                Self::clamp_partials(amps);
             }
             BufferRequest::Collection { samples, .. } => {
                 if samples.len() > budget.max(64) {
@@ -434,6 +496,8 @@ impl ServerState {
                             AddAction::Replace => grp.children[pos] = node_id,
                             _ => {}
                         }
+                    } else if action == AddAction::AddBefore {
+                        grp.children.insert(0, node_id);
                     } else {
                         grp.children.push(node_id);
                     }
@@ -444,11 +508,62 @@ impl ServerState {
         self.recompute_tree_orders();
     }
 
-    fn recompute_tree_orders(&mut self) {
+    /// Notes the source of the proxy `name`. With its first source a proxy starts to play, at
+    /// the tail of the default group.
+    pub(crate) fn place_proxy(&mut self, name: &str, channels: usize) {
+        if let Some(proxy) = self.proxies.get_mut(name) {
+            proxy.channels = channels;
+            return;
+        }
+        let node = self.next_node_id;
+        self.next_node_id += 1;
+        self.insert_into_tree(node, None, AddAction::AddToTail);
+        self.proxies
+            .insert(name.to_owned(), Proxy { node, channels });
+    }
+
+    /// The child of the default group that is `node` or holds it.
+    pub(crate) fn default_group_branch(&self, node: usize) -> usize {
+        std::iter::successors(Some(node), |id| {
+            self.parent_of
+                .get(id)
+                .copied()
+                .filter(|&parent| parent != 1)
+        })
+        .last()
+        .unwrap_or(node)
+    }
+
+    /// Moves each child of the default group that runs before one of its `sources` behind
+    /// them. The nodes of a loop keep the order of the tree.
+    pub(crate) fn run_behind_sources(&mut self, sources: &HashMap<usize, HashSet<usize>>) {
+        let Some(root) = self.group_children.get_mut(&1) else {
+            return;
+        };
+        let mut waiting = std::mem::take(&mut root.children);
+        let mut not_placed: HashSet<usize> = waiting.iter().copied().collect();
+        while !waiting.is_empty() {
+            let ready = waiting.iter().position(|node| {
+                sources
+                    .get(node)
+                    .is_none_or(|from| from.iter().all(|s| s == node || !not_placed.contains(s)))
+            });
+            let node = waiting.remove(ready.unwrap_or(0));
+            not_placed.remove(&node);
+            root.children.push(node);
+        }
+    }
+
+    /// The place of each node in the order in which nodes run: depth first through the tree.
+    /// No other rule decides the order of two nodes.
+    pub(crate) fn node_orders(&self) -> HashMap<usize, i32> {
         let mut flat = Vec::new();
         self.flatten_group(1, &mut flat, 0);
-        for (rank, id) in flat.into_iter().enumerate() {
-            let order = (rank as i32) * 10;
+        flat.into_iter().zip(0..).collect()
+    }
+
+    fn recompute_tree_orders(&mut self) {
+        for (id, order) in self.node_orders() {
             if let Some(g) = self.groups.get_mut(&id) {
                 g.order = order;
             }
@@ -475,16 +590,13 @@ impl ServerState {
     }
 
     pub fn create_group(&mut self, target_id: Option<usize>, action: AddAction) -> GroupHandle {
-        if self.groups.len() >= MAX_GROUPS {
-            return self
-                .groups
-                .get(&1)
-                .cloned()
-                .unwrap_or(GroupHandle { id: 1, order: 0 });
-        }
         let id = self.next_node_id;
         self.next_node_id += 1;
         let handle = GroupHandle { id, order: 0 };
+        // Over the limit the group stays out of the tree, so its synths go to the root group.
+        if self.groups.len() >= MAX_GROUPS {
+            return handle;
+        }
         self.groups.insert(id, handle);
         self.group_children.insert(
             id,
@@ -502,6 +614,56 @@ impl ServerState {
     pub fn create_synth(
         &mut self,
         synth_name: String,
+        graph: SynthGraph,
+        params: Vec<(String, f64)>,
+        target_id: Option<usize>,
+        action: AddAction,
+    ) -> usize {
+        self.insert_synth(
+            synth_name,
+            SynthSource::Def,
+            graph,
+            params,
+            target_id,
+            action,
+        )
+    }
+
+    /// Name of the definition that the next `{ ... }.play` makes.
+    pub(crate) fn next_function_name(&self) -> String {
+        let functions = self
+            .synths
+            .values()
+            .filter(|s| s.source != SynthSource::Def);
+        format!("temp__{}", functions.count())
+    }
+
+    /// `{ ... }.play`.
+    pub(crate) fn create_function_synth(
+        &mut self,
+        def: SynthDef,
+        has_out: bool,
+        params: Vec<(String, f64)>,
+        target_id: Option<usize>,
+        action: AddAction,
+    ) -> usize {
+        let source = SynthSource::Function { has_out };
+        self.insert_synth(def.name, source, def.graph, params, target_id, action)
+    }
+
+    /// The synth of a `SynthDef` that started last.
+    pub(crate) fn newest_def_synth(&self) -> Option<usize> {
+        self.synths
+            .values()
+            .filter(|s| s.source == SynthSource::Def)
+            .map(|s| s.id)
+            .max()
+    }
+
+    fn insert_synth(
+        &mut self,
+        synth_name: String,
+        source: SynthSource,
         graph: SynthGraph,
         mut params: Vec<(String, f64)>,
         target_id: Option<usize>,
@@ -531,6 +693,7 @@ impl ServerState {
         let handle = SynthNodeHandle {
             id,
             synth_name,
+            source,
             graph,
             params,
             order: 0,
@@ -541,8 +704,16 @@ impl ServerState {
         id
     }
 
+    /// The synth `id`, or every synth below the group `id`.
+    fn synths_at(&mut self, id: usize) -> impl Iterator<Item = &mut SynthNodeHandle> {
+        let parent_of = &self.parent_of;
+        self.synths.values_mut().filter(move |node| {
+            std::iter::successors(Some(node.id), |id| parent_of.get(id).copied()).any(|n| n == id)
+        })
+    }
+
     pub fn set_synth_params(&mut self, id: usize, updates: &[(String, f64)]) {
-        if let Some(node) = self.synths.get_mut(&id) {
+        for node in self.synths_at(id) {
             for (k, v) in updates {
                 if let Some(existing) = node.params.iter_mut().find(|(name, _)| name == k) {
                     existing.1 = *v;
@@ -554,7 +725,11 @@ impl ServerState {
     }
 
     pub fn release_synth(&mut self, id: usize) {
-        if let Some(node) = self.synths.get_mut(&id) {
+        for node in self.synths_at(id) {
+            if node.source == (SynthSource::Function { has_out: false }) {
+                node.state = NodeState::Freed;
+                continue;
+            }
             if node.state == NodeState::Running {
                 node.state = NodeState::Released;
             }
@@ -567,7 +742,7 @@ impl ServerState {
     }
 
     pub fn free_synth(&mut self, id: usize) {
-        if let Some(node) = self.synths.get_mut(&id) {
+        for node in self.synths_at(id) {
             node.state = NodeState::Freed;
         }
     }
@@ -575,10 +750,10 @@ impl ServerState {
     /// Convert all live (non-freed) imperative server synths into tree-ordered
     /// `PersistentNodeSpec`s for `ScVoiceEngine`.
     pub fn active_persistent_nodes(&self) -> Vec<PersistentNodeSpec> {
-        let mut flat = Vec::new();
-        self.flatten_group(1, &mut flat, 0);
+        let mut nodes: Vec<(usize, i32)> = self.node_orders().into_iter().collect();
+        nodes.sort_unstable_by_key(|&(_, order)| order);
         let mut out = Vec::new();
-        for (rank, id) in flat.into_iter().enumerate() {
+        for (id, order) in nodes {
             if let Some(s) = self.synths.get(&id)
                 && s.state != NodeState::Freed
             {
@@ -590,7 +765,7 @@ impl ServerState {
                     params: s.params.clone(),
                     gain: 1.0,
                     fade_time_secs: 0.0,
-                    order: (rank as i32) * 10,
+                    order,
                 });
                 if out.len() >= MAX_PERSISTENT_NODES {
                     break;

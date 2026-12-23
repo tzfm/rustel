@@ -319,11 +319,13 @@ pub(crate) const TOAST_DURATION: Duration = Duration::from_millis(1400);
 #[cfg(feature = "hydra")]
 const SNIPPET_WARM_DWELL: Duration = Duration::from_millis(300);
 
-/// Identifies a tab's text without reading it: its edit and saved revisions.
+/// Identifies a tab's text without reading it: its edit and saved revisions,
+/// and the language it is read in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct LiveTextMark {
     edits: Revision,
     saved: u64,
+    language: Language,
 }
 
 /// FNV-1a over the saved revision text. The mark holds this hash instead of
@@ -342,6 +344,7 @@ impl LiveTextMark {
         Self {
             edits: scene.editor.revision(),
             saved: stable_hash(&scene.saved_source_revision),
+            language: scene.language(),
         }
     }
 }
@@ -883,7 +886,7 @@ pub mod harness;
 pub(super) use super::settings::MAPPING_SLOTS;
 
 fn load_variants_ahead(
-    sources: &[Arc<str>],
+    sources: &[String],
     every_variant: bool,
     library: &rustel_runtime::samples::SampleLibrary,
 ) {
@@ -1359,6 +1362,8 @@ struct App {
     evaluated_source: Option<Arc<str>>,
     /// Permissions delivered with the layout for this source.
     evaluated_origin: rustel_runtime::ScoreOrigin,
+    /// The language of the text behind `installed_revision`.
+    installed_language: rustel_runtime::Language,
     visual_replay_block: Option<ReplayBlock>,
     /// The scene the engine's layout came from. Decorations belong to it.
     audible_scene: Option<SceneId>,
@@ -2044,6 +2049,7 @@ impl App {
             visual_replay_block: None,
             evaluated_source,
             evaluated_origin: rustel_runtime::ScoreOrigin::Shared,
+            installed_language: rustel_runtime::Language::Strudel,
             audible_scene,
             evaluation_revisions,
             installed_revision: None,
@@ -2621,8 +2627,9 @@ impl App {
         let Some(library) = self.worker.library() else {
             return;
         };
-        let text = |id: SceneId| -> Option<Arc<str>> {
-            Some(Arc::from(self.scenes.get(id)?.editor.source()))
+        let text = |id: SceneId| -> Option<(Arc<str>, Language)> {
+            let scene = self.scenes.get(id)?;
+            Some((Arc::from(scene.editor.source()), scene.language()))
         };
         let setups_select_variants = self.setups_select_variants();
         let material = LiveMaterial {
@@ -2651,7 +2658,7 @@ impl App {
         let before = self.live_material_sent.take().unwrap_or_default();
         let widened = setups_select_variants && !self.setups_select_variants_sent;
         let mut ahead = Vec::new();
-        for ((id, mark, _), source) in key
+        for ((id, mark, _), (source, language)) in key
             .iter()
             .filter(|(_, _, pinned)| *pinned)
             .zip(material.pinned.iter())
@@ -2660,7 +2667,7 @@ impl App {
                 // A tab never opened this evening has had its imports
                 // looked up by nobody; without them its names are unknown.
                 self.look_up_imports(*id);
-                ahead.push(Arc::clone(source));
+                ahead.push(language.as_strudel(source));
             }
         }
         load_variants_ahead(&ahead, setups_select_variants, &library);
@@ -2989,6 +2996,7 @@ mod tests {
                     crate::engine::LayoutOwner {
                         origin: rustel_runtime::ScoreOrigin::Own,
                         text: crate::engine::LayoutText::Score,
+                        language: rustel_runtime::Language::Strudel,
                     },
                 )
             }

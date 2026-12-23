@@ -669,3 +669,287 @@ fn tidal_list_functions_spread_their_list_as_the_library_call_does() {
         );
     }
 }
+
+/// The events of the first two cycles of a score, as texts.
+fn events(source: &str, language: Language) -> Vec<String> {
+    let mut config = SessionConfig::default();
+    config.score_import_access.permit_csound();
+    let mut session = Session::with_config(config).expect("session");
+    session.evaluate_as(source, language).expect(source);
+    let haps = session
+        .query(Fraction::ZERO, Fraction::int(2))
+        .expect(source);
+    let mut events: Vec<String> = haps.iter().map(|hap| hap.show()).collect();
+    assert!(!events.is_empty(), "{source}");
+    events.sort_unstable();
+    events
+}
+
+/// Each Tidal score plays what the score beside it plays.
+fn assert_plays_as(rows: &[(&str, &str)]) {
+    for (tidal, strudel) in rows {
+        assert_eq!(
+            events(tidal, Language::Tidal),
+            events(strudel, Language::Strudel),
+            "{tidal}"
+        );
+    }
+}
+
+/// The pairs of a list are arguments of their own, as `[3, "bd"]` is.
+#[test]
+fn tidal_list_functions_take_pairs() {
+    assert_plays_as(&[
+        (
+            r#"d1 $ s $ timeCat [(3, "bd*2"), (1, "sd")]"#,
+            r#"$: s(timeCat([3, "bd*2"], [1, "sd"]))"#,
+        ),
+        (
+            r#"d1 $ s $ s_cat [(3, "bd*2"), (1, "sd")]"#,
+            r#"$: s(s_cat([3, "bd*2"], [1, "sd"]))"#,
+        ),
+        (
+            r#"d1 $ seg 4 $ wchoose [(s "bd", 3), (s "sd", 1)]"#,
+            r#"$: wchoose([s("bd"), 3], [s("sd"), 1]).seg(4)"#,
+        ),
+        (
+            r#"d1 $ wrandcat [(s "bd*3", 3), (s "sd", 1)]"#,
+            r#"$: wrandcat([s("bd*3"), 3], [s("sd"), 1])"#,
+        ),
+        (
+            r#"d1 $ arrange [(1, s "bd*2"), (1, s "sd")]"#,
+            r#"$: arrange([1, s("bd*2")], [1, s("sd")])"#,
+        ),
+        (
+            r#"d1 $ seqPLoop [(0, 1, s "bd*2"), (1, 2, s "sd")]"#,
+            r#"$: seqPLoop([0, 1, s("bd*2")], [1, 2, s("sd")])"#,
+        ),
+        (
+            r#"d1 $ slowcatPrime [s "bd*2", s "sd"]"#,
+            r#"$: slowcatPrime(s("bd*2"), s("sd"))"#,
+        ),
+        (
+            r#"d1 $ note "c3 e3" # diode 2 0.5"#,
+            r#"$: note("c3 e3").diode(2, 0.5)"#,
+        ),
+        (
+            r#"d1 $ note "c3 e3" # diode "2:0.5""#,
+            r#"$: note("c3 e3").diode("2:0.5")"#,
+        ),
+        // A list of functions stays one argument, and the pattern follows it.
+        (
+            r#"d1 $ superimpose [fast 2, fast 3] $ s "bd""#,
+            r#"$: s("bd").superimpose(x => x.fast(2), x => x.fast(3))"#,
+        ),
+    ]);
+}
+
+/// `pick` and `squeeze` wait for their second argument, in both languages.
+#[test]
+fn a_pick_can_get_its_arguments_one_at_a_time() {
+    assert_plays_as(&[
+        (
+            r#"d1 $ pick [note "c3 e3", note "g3 b3"] "0 1""#,
+            r#""0 1".pick([note("c3 e3"), note("g3 b3")])"#,
+        ),
+        (
+            r#"d1 $ pick "0 1" $ [note "c3 e3", note "g3 b3"]"#,
+            r#"pick([note("c3 e3"), note("g3 b3")])("0 1")"#,
+        ),
+        (
+            r#"d1 $ squeeze "0 1" $ [note "c3 e3", note "g3 b3"]"#,
+            r#"squeeze("0 1")([note("c3 e3"), note("g3 b3")])"#,
+        ),
+    ]);
+}
+
+/// The reference entry of a call says which arguments are texts and values.
+/// Any other string is mini-notation.
+#[test]
+fn a_call_takes_texts_and_values_where_its_entry_declares_them() {
+    assert_plays_as(&[
+        (
+            r#"d1 $ note "c3" # s "bytebeat" # bbexpr "t*(t>>5|t>>8)""#,
+            "note('c3').s('bytebeat').bbexpr('t*(t>>5|t>>8)')",
+        ),
+        (
+            r#"d1 $ note "c3" # worklet "sine(sFreq).mul(0.2).out()""#,
+            "note('c3').worklet('sine(sFreq).mul(0.2).out()')",
+        ),
+        (
+            r#"d1 $ edoScale ["C4", "LLsLLLs", 2, 1] $ n "0 1 2 3""#,
+            r#"n("0 1 2 3").edoScale(['C4', 'LLsLLLs', 2, 1])"#,
+        ),
+        (
+            r#"d1 $ as ["note", "clip"] $ "c:.5 a:1""#,
+            r#""c:.5 a:1".as(['note', 'clip'])"#,
+        ),
+        (
+            "setDefaultJoin \"squeeze\"\nd1 $ note \"c4 e4\" # gain \"0.2 0.3 0.4\"",
+            "setDefaultJoin('squeeze')\nnote(\"c4 e4\").gain(\"0.2 0.3 0.4\")",
+        ),
+        (
+            "setDefaultVoicings \"lefthand\"\nd1 $ voicing $ chord \"Cm7\"",
+            "setDefaultVoicings('lefthand')\nchord('Cm7').voicing()",
+        ),
+        (
+            "useRNG \"precise\"\nd1 $ note \"c4\" # gain rand",
+            "useRNG('precise')\nnote('c4').gain(rand)",
+        ),
+        (
+            r#"d1 $ struct (binaryN 5 4) $ s "bd""#,
+            "s('bd').struct(binaryN(5, 4))",
+        ),
+        ("d1 $ n (base 5 2 4)", "n(base(5, 2, 4))"),
+        ("d1 $ n (base 5 2)", "n(base(5, 2))"),
+        ("d1 $ (binaryNL 5) 4", "binaryNL(5, 4)"),
+        // A tuple gives the numbers of a span.
+        (
+            r#"d1 $ zoom (0.25, 0.75) $ note "c3 d3 e3 f3""#,
+            r#"note("c3 d3 e3 f3").zoom(0.25, 0.75)"#,
+        ),
+        (
+            r#"d1 $ compress (0.25, 0.75) $ note "c3 d3 e3 f3""#,
+            r#"note("c3 d3 e3 f3").compress(0.25, 0.75)"#,
+        ),
+        (
+            "let span = (0.25, 0.75)\nd1 $ focus span $ note \"c3 d3 e3 f3\"",
+            r#"note("c3 d3 e3 f3").focus(0.25, 0.75)"#,
+        ),
+    ]);
+}
+
+/// A condition compares numbers and texts. Between two patterns `<` and `>`
+/// take the values of one side.
+#[test]
+fn a_condition_compares_the_values_of_both_sides() {
+    for (condition, holds) in [
+        (r#""a" == "a""#, true),
+        (r#""a" /= "a""#, false),
+        (r#""a" == "b""#, false),
+        (r#""a" < "b""#, true),
+        (r#""b" > "a" && not (2 < 1)"#, true),
+        (r#""2" < "10""#, true),
+        (r#""2" <= 1 || "a" >= "b""#, false),
+        (r#""0""#, false),
+        (r#""~""#, false),
+        (r#""1 2""#, true),
+    ] {
+        let source = format!("d1 $ n (if {condition} then 1 else 0)");
+        let expected = if holds { "n(1)" } else { "n(0)" };
+        assert_eq!(
+            events(&source, Language::Tidal),
+            events(expected, Language::Strudel),
+            "{source}"
+        );
+    }
+    assert_plays_as(&[(
+        r#"d1 $ s "sine" # note "c3 e3" < gain "0.2 0.8""#,
+        r#"s("sine").note("c3 e3").keep(gain("0.2 0.8"))"#,
+    )]);
+}
+
+#[test]
+fn a_mapped_function_gives_a_value_or_a_pattern() {
+    assert_plays_as(&[
+        (r#"d1 $ note ((+ 12) <$> "48 52")"#, "note(\"60 64\")"),
+        (
+            r#"d1 $ note (fmap (\x -> x * 2) "24 26")"#,
+            "note(\"48 52\")",
+        ),
+        (
+            r#"d1 $ (# gain 0.5) <$> s "bd sn""#,
+            "s(\"bd sn\").gain(0.5)",
+        ),
+    ]);
+}
+
+/// The host calls the function of a `ref` with no argument.
+#[test]
+fn a_ref_runs_its_function() {
+    assert_plays_as(&[(
+        r#"d1 $ note "c4 e4" # gain (ref (\x -> 0.5))"#,
+        r#"note("c4 e4").gain(0.5)"#,
+    )]);
+}
+
+/// An output, an effect of the library and a method each wait for a pattern.
+#[test]
+fn a_function_on_the_right_of_hash_gets_the_pattern() {
+    for (call, method) in [
+        (r#"csound "triangle""#, "csound('triangle')"),
+        ("csoundm 1.5", "csoundm(1.5)"),
+        (r#"scsynth "default""#, "scsynth('default')"),
+        ("osc 57125", "osc(57125)"),
+        ("osc", "osc()"),
+        ("superdirt 57120 57110", "superdirt(57120, 57110)"),
+        (r#"sdbus 0 "lpf" 500"#, "sdbus(0, 'lpf', 500)"),
+        (r#"midi "IAC Bus 1""#, "midi('IAC Bus 1')"),
+        ("midi", "midi()"),
+        ("serial 9600", "serial(9600)"),
+        (r#"over (n "0 3")"#, r#"over(n("0 3"))"#),
+        ("noisehat", "noisehat()"),
+        ("dough", "dough()"),
+        ("fast 2", "fast(2)"),
+    ] {
+        let strudel = events(&format!(r#"note("c3 e3").{method}"#), Language::Strudel);
+        for tidal in [
+            format!(r#"d1 $ note "c3 e3" # {call}"#),
+            format!(r#"d1 $ note "c3 e3" |> {call}"#),
+            format!(r#"d1 $ (# {call}) $ note "c3 e3""#),
+            format!(r#"d1 $ {call} $ note "c3 e3""#),
+        ] {
+            assert_eq!(events(&tidal, Language::Tidal), strudel, "{tidal}");
+        }
+    }
+}
+
+#[test]
+fn a_right_side_that_changes_nothing_is_an_error() {
+    let mut session = Session::new().expect("session");
+    for (source, message) in [
+        (
+            r#"d1 $ note "c3 e3" # 5"#,
+            "# expects controls on its right",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # "x y""#,
+            "# expects controls on its right",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # gain"#,
+            "gain on the right of # needs a value",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # run"#,
+            "run on the right of # needs a value",
+        ),
+        (r#"d1 $ note "c3 e3" # sdbus 0"#, "still needs an argument"),
+        (
+            r#"d1 $ fast 2 # note "c3""#,
+            "# expects a pattern on its left",
+        ),
+        (
+            r#"d1 $ n ("0 1" + fast 2)"#,
+            "+ expects a pattern on its right",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # p "lead""#,
+            "a lane goes before its pattern",
+        ),
+        ("d1 $ fast 2", "d1 expects a pattern, not a function"),
+        ("d1 $ [1, 2]", "d1 expects a pattern"),
+        (r#"d1 $ 12 <$> "48 52""#, "<$> expects a function"),
+        (
+            r#"d1 $ if "1 2" < "3" then n 1 else n 2"#,
+            "< compares two values",
+        ),
+    ] {
+        let error = session
+            .evaluate_as(source, Language::Tidal)
+            .expect_err(source);
+        assert!(error.to_string().contains(message), "{source}: {error}");
+    }
+    // Two patterns of numbers are no controls, so `#` takes the right ones.
+    assert_plays_as(&[(r#"d1 $ n ("0 1" # "5")"#, "n(\"5 5\")")]);
+}

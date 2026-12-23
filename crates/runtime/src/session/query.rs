@@ -201,9 +201,17 @@ impl Session {
         begin: Fraction,
         end: Fraction,
     ) -> Result<QueryReport, RuntimeError> {
-        let haps =
-            self.query_with_controls(begin, end, &[("_cps", self.cps())], QUERY_JS_CPU_BUDGET)?;
+        let haps = self.played_query(begin, end)?;
         Ok(self.report(begin, end, haps))
+    }
+
+    /// The haps of [`Self::played_query_report`].
+    pub(super) fn played_query(
+        &self,
+        begin: Fraction,
+        end: Fraction,
+    ) -> Result<Vec<Hap>, RuntimeError> {
+        self.query_with_controls(begin, end, &[("_cps", self.cps())], QUERY_JS_CPU_BUDGET)
     }
 
     fn report(&self, begin: Fraction, end: Fraction, haps: Vec<Hap>) -> QueryReport {

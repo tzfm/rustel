@@ -5,7 +5,7 @@ use rquickjs::{
 };
 use rustel_core::{
     ops::PatOps,
-    register::{CombinatorFn, DeclaredIn, FunctionArgument, JoinKind, Registration},
+    register::{CombinatorFn, DeclaredIn, FunctionArgument, JoinKind, Registration, time, timed},
     value::FunctionRef,
 };
 use std::{cell::Cell, sync::Arc};
@@ -14,12 +14,6 @@ fn number(args: &[Value], index: usize) -> f64 {
     args.get(index)
         .and_then(|value| rustel_core::util::parse_numeral(value).ok())
         .unwrap_or(f64::NAN)
-}
-
-fn fraction(args: &[Value], index: usize) -> Fraction {
-    args.get(index)
-        .and_then(rustel_core::register::value_to_fraction)
-        .unwrap_or(Fraction::ZERO)
 }
 
 fn function(args: &[Value], index: usize) -> Option<&FunctionRef> {
@@ -61,7 +55,7 @@ const PLY_WITH: rustel_core::reference::ReferenceEntry = rustel_core::reference:
     params: &[
         rustel_core::reference::ReferenceParam {
             name: "factor",
-            r#type: "number",
+            r#type: "number | Pattern",
             description: "how many times to repeat",
         },
         rustel_core::reference::ReferenceParam {
@@ -86,7 +80,7 @@ const PLY_FOR_EACH: rustel_core::reference::ReferenceEntry =
         params: &[
             rustel_core::reference::ReferenceParam {
                 name: "factor",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "how many times to repeat",
             },
             rustel_core::reference::ReferenceParam {
@@ -1324,11 +1318,9 @@ pub(super) fn install<'js>(
         PLY_WITH,
         3,
         FunctionArgument::Transformer,
-        rustel_core::native_combinator!(|args, pat| rustel_core::combinators::ply_with(
-            &pat,
-            fraction(args, 0),
-            function(args, 1)
-        )),
+        rustel_core::native_combinator!(|args, pat| timed("plyWith", || Ok(
+            rustel_core::combinators::ply_with(&pat, time(args.first())?, function(args, 1))
+        ))),
     );
     for name in ["plyWith", "plywith"] {
         install_registration(ctx, proto, globals, name, ply_with.clone(), false)?;
@@ -1338,11 +1330,9 @@ pub(super) fn install<'js>(
         PLY_FOR_EACH,
         3,
         FunctionArgument::Transformer,
-        rustel_core::native_combinator!(|args, pat| rustel_core::combinators::ply_for_each(
-            &pat,
-            fraction(args, 0),
-            function(args, 1)
-        )),
+        rustel_core::native_combinator!(|args, pat| timed("plyForEach", || Ok(
+            rustel_core::combinators::ply_for_each(&pat, time(args.first())?, function(args, 1))
+        ))),
     );
     for name in ["plyForEach", "plyforeach"] {
         install_registration(ctx, proto, globals, name, ply_for_each.clone(), true)?;
@@ -1374,7 +1364,9 @@ pub(super) fn install<'js>(
         LOOP_AT,
         2,
         FunctionArgument::None,
-        rustel_core::native_combinator!(|args, pat| pat.loop_at(fraction(args, 0))),
+        rustel_core::native_combinator!(|args, pat| timed("loopAt", || Ok(
+            pat.loop_at(time(args.first())?)
+        ))),
     );
     for name in ["loopAt", "loopat"] {
         install_registration(ctx, proto, globals, name, loop_at.clone(), false)?;

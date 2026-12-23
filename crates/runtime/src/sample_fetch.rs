@@ -151,20 +151,20 @@ impl FetchBudget {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "sample fetch cancelled",
+                "fetch cancelled",
             ));
         }
         if self.exhausted.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "sample manifest deadline exceeded",
+                "fetch deadline exceeded",
             ));
         }
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "sample manifest deadline exceeded",
+                "fetch deadline exceeded",
             ));
         }
         Ok(remaining)
@@ -732,10 +732,10 @@ fn single_hop_get_with_resolver(
             if let Some(stall) = budget.stall {
                 return format!("GET {url}: nothing arrived for {} s", stall.as_secs()).into();
             }
-            return format!("GET {url}: sample manifest deadline exceeded: {error}").into();
+            return format!("GET {url}: fetch deadline exceeded: {error}").into();
         }
         if budget.remaining().is_err() {
-            return format!("GET {url}: sample manifest deadline exceeded: {error}").into();
+            return format!("GET {url}: fetch deadline exceeded: {error}").into();
         }
         if let ureq::Error::Status(code, _) = error {
             return HopError::Status {

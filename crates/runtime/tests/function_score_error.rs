@@ -5,7 +5,13 @@ use std::sync::atomic::AtomicBool;
 
 #[test]
 fn function_valued_scores_explain_how_to_produce_a_pattern() {
-    for source in ["s('bd').noise", "globalThis.helper = () => 42", "() => 42"] {
+    for source in [
+        "s('bd').noise",
+        "globalThis.helper = () => 42",
+        "() => 42",
+        "globalThis.helper = function () { return 42 }",
+        "constructor",
+    ] {
         let mut session = Session::new().unwrap();
         let message = session.evaluate(source).unwrap_err().to_string();
         assert!(

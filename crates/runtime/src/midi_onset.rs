@@ -16,6 +16,7 @@ later version.
 use std::borrow::Cow;
 
 use rustel_midi::{MidiControls, Nrpn};
+use rustel_voice::numeric;
 
 use crate::hap_json::{OnsetEventJson, ValueJson};
 
@@ -39,7 +40,7 @@ fn object(value: &ValueJson) -> Option<&serde_json::Map<String, serde_json::Valu
 }
 
 fn number(map: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<f64> {
-    map.get(key)?.as_f64()
+    numeric(map.get(key)?)
 }
 
 /// The controller number of an event: `ccn`, or SuperDirt's `ctlNum`.
@@ -62,7 +63,7 @@ fn nrpn(map: &serde_json::Map<String, serde_json::Value>) -> Result<Option<Nrpn>
         return Ok(None);
     };
     let in_range =
-        |value: &serde_json::Value| value.as_f64().filter(|value| (0.0..=127.0).contains(value));
+        |value: &serde_json::Value| numeric(value).filter(|value| (0.0..=127.0).contains(value));
     let number_byte = |value| {
         in_range(value)
             .filter(|value| value.fract() == 0.0)
@@ -241,13 +242,8 @@ pub fn midi_onset_with_port(onset: &OnsetEventJson, port: String) -> Option<Midi
             midicmd: midi_command(map),
             is_controller: options
                 .and_then(|options| options.get("isController"))
-                .is_some_and(|value| match value {
-                    serde_json::Value::Bool(flag) => *flag,
-                    serde_json::Value::Number(number) => {
-                        number.as_f64().is_some_and(|value| value != 0.0)
-                    }
-                    _ => false,
-                }),
+                .and_then(numeric)
+                .is_some_and(|value| value != 0.0),
             note_offset_ms: option_number("noteOffsetMs"),
             // A midimap turns named controls into CC messages: for every entry
             // of the selected map whose control the hap carries, one CC with
@@ -286,8 +282,7 @@ pub fn midi_onset_with_port(onset: &OnsetEventJson, port: String) -> Option<Midi
                             let Some(entry) = entries.get(canonical) else {
                                 continue;
                             };
-                            let Some(value) = map.get(alias).and_then(serde_json::Value::as_f64)
-                            else {
+                            let Some(value) = map.get(alias).and_then(numeric) else {
                                 continue;
                             };
                             if value.is_finite() {
@@ -306,7 +301,7 @@ pub fn midi_onset_with_port(onset: &OnsetEventJson, port: String) -> Option<Midi
                         for (control, entry) in custom_entries {
                             let Some(value) = map
                                 .get(control)
-                                .and_then(serde_json::Value::as_f64)
+                                .and_then(numeric)
                                 .filter(|value| value.is_finite())
                             else {
                                 continue;
@@ -376,6 +371,38 @@ mod tests {
         })))
         .expect("midi hap");
         assert!(got.controls.mapped_ccs.is_empty());
+    }
+
+    /// `brand` and `brandBy` play booleans.
+    #[test]
+    fn a_boolean_control_is_zero_or_one() {
+        let settings = rustel_core::settings::RuntimeSettings::default();
+        let _bind = settings.bind();
+        rustel_core::midimap::register_midi_map_json("default", r#"{"lpf": 71, "own": 72}"#)
+            .expect("registers");
+        let controls = |flag: bool| {
+            midi_onset(&onset(serde_json::json!({
+                "midiport": "x", "velocity": flag, "ccn": 74, "ccv": flag, "progNum": flag,
+                "midibend": flag, "miditouch": flag, "nrpnn": [1, 8], "nrpv": flag,
+                "lpf": flag, "own": flag,
+            })))
+            .expect("midi hap")
+            .controls
+        };
+        for (flag, value) in [(false, 0.0), (true, 1.0)] {
+            let got = controls(flag);
+            for number in [
+                got.velocity,
+                got.ccv,
+                got.prog_num,
+                got.midibend,
+                got.miditouch,
+            ] {
+                assert_eq!(number, Some(value));
+            }
+            assert_eq!(got.nrpn.map(|nrpn| nrpn.data), Some(u8::from(flag)));
+            assert_eq!(got.mapped_ccs, vec![(71, value), (72, value)]);
+        }
     }
 
     #[test]

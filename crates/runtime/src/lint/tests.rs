@@ -147,6 +147,23 @@ fn single_quoted_pattern_constructor_names_are_checked() {
     );
 }
 
+/// A text in single quotes is one name, so it need not be mini-notation.
+#[test]
+fn a_single_quoted_name_that_does_not_parse_is_judged_whole() {
+    let messages = |source: &str| {
+        lint(source, Language::Strudel, None)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect::<Vec<_>>()
+    };
+    assert!(messages("chord('C+').voicing()").is_empty());
+    let refused = messages("chord('C+ F7').voicing()");
+    assert!(
+        refused[0].contains("unknown chord \"C+ F7\""),
+        "{refused:?}"
+    );
+}
+
 /// A score may call what the setup that ran before it defined.
 #[test]
 fn a_score_may_call_what_the_setup_defined() {
@@ -678,6 +695,22 @@ fn a_slider_with_impossible_numbers_is_refused_with_its_fault_named() {
             .iter()
             .any(|d| d.message.contains("step 0 is not above zero")),
         "{bad_step:?}"
+    );
+    let endless = check("$: s(\"bd\").gain(slider(0.5, 0, 1e309))");
+    assert!(
+        endless
+            .iter()
+            .any(|d| d.message.contains("max is not a finite number")),
+        "{endless:?}"
+    );
+
+    // One lifted out of a graph is a slider like any other.
+    let lifted = check("$: K(saw(sFreq).lpf(S(slider(0.5, 1, 0))).out())");
+    assert!(
+        lifted
+            .iter()
+            .any(|d| d.message.contains("min 1 is not below max 0")),
+        "{lifted:?}"
     );
 }
 
@@ -1355,6 +1388,9 @@ fn an_unknown_scale_name_is_reported_with_the_engines_own_message() {
         "{}",
         diagnostics[0].message
     );
+    // A space cuts a name in two.
+    let cut = check("n(\"0 2\").scale(\"C:vietnamese 1\")");
+    assert!(cut[0].message.contains("\"C:vietnamese:1\""), "{cut:?}");
     assert!(check("n(\"0 2\").scale(\"C:major E:minor pentatonic\")").is_empty());
     assert!(check("n(\"0 2\").scale(\"C4:dorian ~ G:lydian*2\")").is_empty());
     // The same words in an unrelated call are not scales.
@@ -1474,6 +1510,33 @@ fn unknown_chords_are_reported_from_the_voicing_dictionaries() {
     );
 }
 
+/// Each form that gives a chord another dictionary, or looks up none,
+/// leaves the chord alone.
+#[test]
+fn a_chord_that_no_known_dictionary_voices_is_not_judged() {
+    for score in [
+        r#"dict("lefthand", chord("CmM7")).voicing()"#,
+        r#"chord("CmM7").set({ dictionary: 'lefthand' }).voicing()"#,
+        r#"chord("Cfoo").dict({ foo: ['0 4 7'] }).voicing()"#,
+        "const mine = { foo: ['0 4 7'] }\nchord(\"Cfoo\").dict(mine).voicing()",
+        "registerVoicings('mine', { foo: ['0 4 7'] })\nchord(\"Cfoo\").dict('mine').voicing()",
+        "setDefaultVoicings({ foo: ['0 4 7'] })\nchord(\"Cfoo\").voicing()",
+        "await import('https://scripts.test/mine.js')\nchord(\"Cfoo\").voicing()",
+        r#"chord("Cmaj7").rootNotes(2)"#,
+        "$: note(\"c2\").chord(\"Cmaj7\")\n$: chord(\"C^7\").voicing()",
+        "let bass = chord(\"Cmaj7\")\n$: bass.rootNotes(2)\n$: chord(\"C^7\").voicing()",
+    ] {
+        assert!(check(score).is_empty(), "{score}: {:?}", check(score));
+    }
+    // A chord in a variable is judged by the calls on the variable.
+    for score in [
+        "let chords = chord(\"Cmaj7\")\n$: n(\"0 1\").set(chords).voicing()",
+        "let chords = n(\"0\").chord(\"Cmaj7\").slow(2)\n$: chords.offset(-1).voicing()",
+    ] {
+        assert_eq!(check(score).len(), 1, "{score}: {:?}", check(score));
+    }
+}
+
 /// A chord written with mini-notation's colon is a pair of words to the
 /// engine, not a chord symbol: it voices nothing here and nothing on
 /// strudel.cc, so it is no reason to refuse a score that plays. The
@@ -1560,6 +1623,15 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     assert!(checked("const someVar = 'Metal'; s(\"cymbal\").bank(someVar)").is_empty());
     // A score that registers samples of its own is not second-guessed.
     assert!(checked("samples('github:me/mine')\ns(\"abcde\")").is_empty());
+    // Nor is one whose imported script can, before that script ran.
+    let imported = "await import('https://scripts.test/kit.js')\ns(\"abcde\")";
+    assert!(checked(imported).is_empty());
+    let ran = LintContext {
+        imports_ran: true,
+        ..LintContext::default()
+    };
+    let diagnostics = lint_with(imported, Language::Strudel, Some(&library), &ran);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     // A statement routed through `.osc()` names SuperDirt's sounds, past a
     // blank or comment line inside it too; a commented-out route exempts
     // nothing.
@@ -2468,6 +2540,7 @@ fn live_sound_names_read_only_what_plays() {
             at..at + word.len()
         }),
         keys: Vec::new(),
+        cc_keys: Vec::new(),
     };
     let mut found = live_plugins(score);
     let keys = std::mem::take(&mut found[0].keys);
@@ -2509,6 +2582,27 @@ fn live_sound_names_read_only_what_plays() {
         ["in gain", "mix", "100"]
     );
     assert!(words("s(\"bd\").vst('a').fm({ depth: 1 })").is_empty());
+    // The keys of a `cc` map are of their own. A name can hold a map.
+    for (object, keys, cc_keys) in [
+        (
+            "{ cc: { 1: 0.5, 'mod': 1 }, mix: 1 }",
+            &["mix"][..],
+            &["1", "mod"][..],
+        ),
+        ("{ 'cc': { 64: f({ x: 1 }) } }", &[], &["64"]),
+        ("{ cc: map }", &[], &[]),
+        ("{ cc: 0.7 }", &["cc"], &[]),
+        ("{ cc: \"0 1\" }", &["cc"], &[]),
+    ] {
+        let score = format!("note(\"c\").vsti('a', {object})");
+        let call = live_plugins(&score).remove(0);
+        let text = |keys: &[std::ops::Range<usize>]| {
+            let words = keys.iter().map(|key| score[key.clone()].to_owned());
+            words.collect::<Vec<_>>()
+        };
+        assert_eq!(text(&call.keys), keys, "{object}");
+        assert_eq!(text(&call.cc_keys), cc_keys, "{object}");
+    }
     // The first line of a call in a comment leaves a text with no call.
     assert!(live_plugins("// $: s(\"bd\").vst(\n  \"ott\", { depth: 1 })").is_empty());
     // A name or a preset the code builds is no name of the text.

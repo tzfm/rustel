@@ -109,6 +109,10 @@ The second form selects a subfolder. Absolute paths, `..`, paths outside the
 grant, and symlink entries are refused or skipped. There is no fallback to
 the working directory.
 
+Studio can refuse an update for a sound that you added after it read the
+folder. It then reads the folder again. Press **Ctrl+S** again to play the
+sound.
+
 ## A sample map in the folder
 
 ```javascript
@@ -118,11 +122,15 @@ samples('local:kits/808/q.json')
 
 A path to a file reads that file as a sample map, as a URL does. Entries are
 relative to the map's folder. An entry that starts with `/` is relative to the
-granted folder. Entries can also be `http(s)` URLs, under the usual source
-grants. Names are file names as written, so `C#3.wav` is one file. A map
-with an entry outside the grant is refused as a whole: none of its banks
-load, and the refusal names the entry. The map must be 4 MiB or less. A map
-from the network cannot read local files.
+granted folder. A `_base` path goes in front of each entry: with the `_base`
+`kits/808/`, the entry `k0.wav` is `kits/808/k0.wav`. Entries and `_base` can
+also be `http(s)` URLs, under the usual source grants. Names are file names as
+written, so `C#3.wav` is one file. A map with an entry outside the grant is
+refused as a whole: none of its banks load, and the refusal names the entry.
+The map must be 4 MiB or less. A map from the network cannot read local files.
+
+A map can name a file that does not exist. The other files of the map play,
+and `rustel check` names the missing file when a note asks for it.
 
 ## How a folder becomes banks
 

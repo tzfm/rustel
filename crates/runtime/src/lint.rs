@@ -112,8 +112,13 @@ pub struct LintContext {
     /// local-only samples (`local:`, Settings packs, set folder, other scenes'
     /// imports) and personal setup helpers that peers do not have.
     pub room: bool,
+    /// The scripts the text imports ran, so the library has their sounds.
+    pub imports_ran: bool,
     /// The bank aliases and voicings the setup registered.
     pub setup_registrations: rustel_transpiler::SoundRegistrations,
+    /// The SuperCollider SynthDefs the session holds: a setup's, those of an
+    /// imported script and the score's own. Each is a sound.
+    pub synths: std::sync::Arc<[String]>,
 }
 
 impl LintContext {
@@ -342,46 +347,15 @@ fn lint_with_scan(
         }
     }
 
-    // A slider whose numbers cannot be a control is refused here, where the
-    // score is checked, rather than silently dropped when the layout is
-    // built. Only an all-literal slider is judged: one with an expression in
-    // it keeps its runtime semantics and is simply never a native control.
     for widget in &output.widgets {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
             return diagnostics;
         }
-        if widget.widget_type != "slider" {
-            continue;
-        }
-        let Some(value) = widget
-            .value
-            .as_deref()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite())
-        else {
-            continue;
-        };
-        let (Some(min), Some(max)) = (widget.min, widget.max) else {
-            continue;
-        };
-        let fault = if min >= max {
-            Some(format!("min {min} is not below max {max}"))
-        } else if value < min || value > max {
-            Some(format!("value {value} is outside {min} to {max}"))
-        } else {
-            widget
-                .step
-                .filter(|step| *step <= 0.0)
-                .map(|step| format!("step {step} is not above zero"))
-        };
-        if let Some(fault) = fault {
+        if let Some(message) = widget.slider_fault() {
             let from = clamp_boundary(source, widget.from);
             diagnostics.push(Diagnostic {
                 level: Level::Value,
-                message: format!(
-                    "this slider cannot be a control: {fault} - the order is \
-                     slider(value, min?, max?, step?)"
-                ),
+                message,
                 from,
                 to: widget.to.max(next_boundary(source, from)),
             });
@@ -401,6 +375,7 @@ fn lint_with_scan(
         .iter()
         .filter_map(|import| import.keys.as_deref())
         .flatten()
+        .chain(context.synths.iter().filter(|_| !context.room))
         .cloned()
         .collect::<Vec<_>>();
     let code = code_only(source);
@@ -524,13 +499,16 @@ fn lint_with_scan(
             }
         }
     }
-    let registers_samples = imports.iter().any(|import| match &import.spec {
-        Some(spec) => {
-            !(context.room && crate::samples::is_local_folder_spec(spec))
-                && !library.is_some_and(|library| library.knows_samples_source(spec))
-        }
-        None => import.keys.is_none(),
-    });
+    // An imported script can register each of them, and its text is not here.
+    let definitions = rustel_transpiler::setup_definitions(source);
+    let registers_samples = (definitions.first_import_offset.is_some() && !context.imports_ran)
+        || imports.iter().any(|import| match &import.spec {
+            Some(spec) => {
+                !(context.room && crate::samples::is_local_folder_spec(spec))
+                    && !library.is_some_and(|library| library.knows_samples_source(spec))
+            }
+            None => import.keys.is_none(),
+        });
     if context.room {
         let cap = MAX_DIAGNOSTICS.saturating_sub(diagnostics.len());
         diagnostics.extend(room::local_samples_imports(&imports).take(cap));
@@ -546,9 +524,11 @@ fn lint_with_scan(
     plugin_key_problems(source, &mut diagnostics);
     #[cfg(feature = "vst")]
     plugin_preset_problems(source, &mut diagnostics);
-    let registrations =
-        rustel_transpiler::SoundRegistrations::of(source).and(context.setup_registrations);
-    let registers_voicings = registrations.voicings;
+    // A text that does not parse has no definitions, and still names its calls.
+    let registrations = rustel_transpiler::SoundRegistrations::of(source)
+        .and(definitions.registrations)
+        .and(context.setup_registrations);
+    let registers_voicings = registrations.voicings || !names_its_dictionaries(source, &code);
     // The bank names an `aliasBank` call gives, when the score's calls say
     // them. A setup's calls, or a call in another form, leave them unknown.
     let bank_aliases = if !registrations.bank_aliases {
@@ -558,7 +538,7 @@ fn lint_with_scan(
     } else {
         literal_bank_aliases(source)
     };
-    let picks_dictionary = source.contains(".dict(") || registrations.dictionary;
+    let picks_dictionary = registrations.dictionary || source.contains("dict");
     // Sound names are judged only by a library that has its banks; an empty
     // one, or one still fetching manifests, knows too little to say no.
     let sounds = library.filter(|library| library.manifests_pending() == 0 && library.has_banks());
@@ -665,7 +645,7 @@ fn lint_with_scan(
             continue;
         }
         let content = &source[literal.content.clone()];
-        if let Err(error) = rustel_mini::mini(content) {
+        if is_pattern && let Err(error) = rustel_mini::mini(content) {
             // Underline from the point the parser gave up to the end of the
             // string. An unclosed bracket fails at the very end, where a
             // one-character mark would sit on the closing quote.
@@ -699,9 +679,10 @@ fn lint_with_scan(
         // The words as the engine builds them from the mini-notation: an
         // atom with every `:tail` hung on it, whether written on the atom
         // (`D:major`) or on a group it sits in (`<A1 D2>/4:minor`).
-        let Some(words) = mini_words_of(content) else {
-            continue;
-        };
+        // The text of `chord('C+')` is one name, so it need not parse.
+        let words = mini_words_of(content);
+        let one_name = words.is_none();
+        let words = words.unwrap_or_else(|| vec![MiniWord::whole(content)]);
         if matches!(callee, "s" | "sound") {
             input_channels::check_literal(
                 source,
@@ -724,6 +705,13 @@ fn lint_with_scan(
         } else {
             (Vec::new(), false, false)
         };
+        let voiced = matches!(callee, "chord" | "voicing")
+            && !registers_voicings
+            && chord_is_voiced(
+                &code,
+                &parens,
+                &literal_applied_links(&code, &parens, literal),
+            );
         let judge = |word: &str| -> Option<(Level, String)> {
             let head = word.split(':').next().unwrap_or(word);
             let numeric = head.parse::<f64>().is_ok();
@@ -931,7 +919,7 @@ fn lint_with_scan(
                         )
                     })
                 }
-                "chord" | "voicing" if registers_voicings => None,
+                "chord" | "voicing" if registers_voicings || !voiced => None,
                 // `chord("G:7b9")` is not one word to anybody: the colon is
                 // mini-notation's, and the pair it makes - `["G", "7b9"]` -
                 // voices nothing, on strudel.cc (`tokenizeChord` is handed
@@ -953,7 +941,7 @@ fn lint_with_scan(
         let verdicts = words
             .iter()
             .map(|word| {
-                is_plain_atom(&word.text)
+                (one_name || is_plain_atom(&word.text))
                     .then(|| judge(&word.text))
                     .flatten()
             })
@@ -1062,7 +1050,6 @@ fn lint_with_scan(
         // create names for later scores and do not turn off unknown-name checks
         // in the setup itself. Only an external `import(…)` suppresses checks
         // for calls that follow it.
-        let definitions = rustel_transpiler::setup_definitions(source);
         registered.extend(definitions.names);
         let legacy_dynamic = !context.room
             && context.setup_has_dynamic_names
@@ -1922,19 +1909,12 @@ fn inline_sc_arguments(code: &str) -> HashSet<&str> {
 #[cfg(feature = "supercollider")]
 fn initializes_one_of(code: &str, literal: &Literal, names: &HashSet<&str>) -> bool {
     let quote = literal.content.start.saturating_sub(1);
-    let Some(before) = code[..quote].trim_end().strip_suffix('=') else {
-        return false;
-    };
-    if before.ends_with(['=', '!', '<', '>']) {
-        return false;
-    }
-    let before = before.trim_end();
     let after = code
         .get(literal.content.end + 1..)
         .unwrap_or_default()
         .trim_start_matches([' ', '\t']);
     (after.is_empty() || after.starts_with([';', '\n', '\r']))
-        && names.contains(&before[scan::name_ending_at(before, before.len())])
+        && assigned_name(code, quote).is_some_and(|name| names.contains(name))
 }
 
 /// Unescape a single-pass JavaScript string literal body without double-unescaping
@@ -2028,8 +2008,8 @@ mod tests;
 
 pub use extract::{
     Blanked, MiniWord, NamedPlugin, NamedSound, applied_bank, blanked_at, callee_before, code_only,
-    live_plugins, live_sound_names, mini_words_of, rejection, rejection_of, rejection_with,
-    statement_around,
+    live_plugins, live_sound_names, mini_words_of, named_samples, rejection, rejection_of,
+    rejection_with, statement_around,
 };
 pub(crate) use extract::{Literal, callee_after, string_literals};
 
@@ -2037,11 +2017,14 @@ use catalog::{
     JAVASCRIPT_GLOBALS, pattern_methods_on_value_callbacks, refused_setup_calls,
     replaced_engine_names, unknown_calls,
 };
+#[cfg(feature = "supercollider")]
+use extract::assigned_name;
 use extract::{
-    banks_from_links, character_at, clamp_boundary, helper_arguments, ignored_midi_options,
-    is_plain_atom, links_play_elsewhere, links_reach_a_helper, literal_applied_links,
-    literal_bank_aliases, literal_role, mini_string_offsets, next_boundary, plays_instead,
-    push_word_diagnostics, template_tag_before,
+    banks_from_links, character_at, chord_is_voiced, clamp_boundary, helper_arguments,
+    ignored_midi_options, is_plain_atom, links_play_elsewhere, links_reach_a_helper,
+    literal_applied_links, literal_bank_aliases, literal_role, mini_string_offsets,
+    names_its_dictionaries, next_boundary, plays_instead, push_word_diagnostics,
+    template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};

@@ -1,5 +1,28 @@
 use super::*;
 
+/// The keys of the decoded fonts that hold one of `ids`. One decode makes
+/// every preset of a `.sf2` file, so one preset names the others too.
+pub(super) fn fonts_decoded_with(
+    files: &HashMap<String, CustomSoundfontEntry>,
+    fonts: &HashMap<Arc<str>, FontState>,
+    ids: &HashSet<SampleId>,
+) -> HashSet<Arc<str>> {
+    let mut found: HashSet<Arc<str>> = fonts
+        .iter()
+        .filter(|(_, state)| match state {
+            FontState::Ready(zones) => zones.iter().any(|zone| ids.contains(&zone.id)),
+            FontState::Loading | FontState::Failed { .. } => false,
+        })
+        .map(|(font, _)| Arc::clone(font))
+        .collect();
+    for file in files.values() {
+        if file.preset_keys.iter().any(|key| found.contains(key)) {
+            found.extend(file.preset_keys.iter().cloned());
+        }
+    }
+    found
+}
+
 /// Which file of a bank an onset plays, and how far it is transposed.
 /// An empty bank selects nothing.
 pub(super) fn pick_from_bank(bank: &Bank, n: f64, midi: f64) -> Option<(Arc<str>, f64)> {
@@ -185,6 +208,23 @@ impl SampleLibrary {
         )
     }
 
+    /// A new score begins: a bus number that it does not use is free for a
+    /// bus name.
+    pub(crate) fn begin_score(&self) {
+        self.bus_names.begin_score();
+    }
+
+    pub(super) fn decode_rate(&self, name: &str) -> DecodeRate {
+        decode_rate(
+            &self.custom,
+            &self.global,
+            &self.gm,
+            &self.banks,
+            &self.shared,
+            name,
+        )
+    }
+
     /// Sample ids already decoded for `name`, without starting a fetch.
     ///
     /// Idle eviction uses this to keep what the sounding score can still
@@ -201,7 +241,8 @@ impl SampleLibrary {
             .unwrap_or_default()
     }
 
-    /// Every zone of each decoded font that holds one of `ids`.
+    /// Every zone of each decoded font that holds one of `ids`, and of the
+    /// other presets of its `.sf2` file.
     ///
     /// A font is one decode over one run of ids and is forgotten whole -
     /// see [`Self::forget_decoded`] - so a zone kept on its own is not
@@ -211,16 +252,20 @@ impl SampleLibrary {
         if ids.is_empty() {
             return Vec::new();
         }
-        let table = self.shared.fonts.read().expect("font table");
-        let mut whole = Vec::new();
-        for state in table.values() {
-            if let FontState::Ready(zones) = state
-                && zones.iter().any(|zone| ids.contains(&zone.id))
-            {
-                whole.extend(zones.iter().map(|zone| zone.id));
-            }
-        }
-        whole
+        let files = self
+            .shared
+            .custom_soundfonts
+            .read()
+            .expect("custom soundfonts");
+        let fonts = self.shared.fonts.read().expect("font table");
+        fonts_decoded_with(&files, &fonts, ids)
+            .iter()
+            .filter_map(|font| match fonts.get(font) {
+                Some(FontState::Ready(zones)) => Some(zones),
+                _ => None,
+            })
+            .flat_map(|zones| zones.iter().map(|zone| zone.id))
+            .collect()
     }
 
     /// [`Self::peek_ready_ids`] for many names at once, resolved the same
@@ -760,6 +805,52 @@ pub(super) mod tests {
 
         fn only(values: &[i64]) -> Variants {
             Variants::Only(values.iter().copied().collect())
+        }
+
+        /// An alias can hold `_`. Its newest bank plays first, and an older one
+        /// plays the sounds that the newest does not have.
+        #[test]
+        fn a_bank_alias_names_the_sounds_of_its_banks() {
+            let (library, _jobs) = library();
+            for name in ["old_bd", "old_rim", "new_bd", "wt_soft_saw"] {
+                let files = Bank::Array(vec![format!("{name}.wav").into()]);
+                library
+                    .custom
+                    .write()
+                    .unwrap()
+                    .insert(name.to_owned(), files);
+            }
+            for aliases in [
+                r#"{"Old":["my_kit","kit"],"wt_soft":"tables"}"#,
+                r#"{"New":"my_kit"}"#,
+            ] {
+                library
+                    .register_score_bank_aliases(
+                        &[aliases.to_owned()],
+                        &crate::ScoreSampleAccess::denied(),
+                    )
+                    .expect("inline aliases");
+            }
+            let file = |name: &str| {
+                library.look_up(name, |named| match named {
+                    Named::Bank(Bank::Array(urls)) => urls[0].to_string(),
+                    _ => String::new(),
+                })
+            };
+            for (name, plays) in [
+                ("my_kit_bd", Some("new_bd.wav")),
+                ("My_Kit_rim", Some("old_rim.wav")),
+                ("kit_bd", Some("old_bd.wav")),
+                ("my_bd", None),
+            ] {
+                assert_eq!(file(name).as_deref(), plays, "{name}");
+            }
+            let wavetable = |name| SampleLookup::wavetable_name(&library, name);
+            assert_eq!(wavetable("tables_saw").as_deref(), Some("wt_soft_saw"));
+            assert_eq!(wavetable("WT_Soft_Saw").as_deref(), Some("WT_Soft_Saw"));
+            assert_eq!(wavetable("kit_bd"), None);
+            assert_eq!(library.decode_rate("tables_saw"), DecodeRate::Native);
+            assert_eq!(library.decode_rate("kit_bd"), DecodeRate::Context);
         }
 
         /// Every file of both banks decoded, `takes` at ids 10-13 and `keys` at

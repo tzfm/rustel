@@ -20,6 +20,8 @@ have independent oscillators, envelopes, noise generators and delay lines.
 Double-quoted mini-notation inside `K` becomes a graph input. `S(pattern)`
 lifts an existing pattern expression into the same input list. Each event
 receives numeric values. Ordinary JavaScript arithmetic works on them.
+A signal such as `sine` gives one value for each cycle, the one at its start.
+A slider goes in as a pattern too: `lpf(S(slider(0.5)))`.
 
 ```javascript
 $: note("c3 e3 g3 e3").K(
@@ -130,7 +132,10 @@ expression compilation, and audio processing are implemented in Rust.
 No KabelSalat JavaScript implementation is loaded or run.
 
 Random sources use a deterministic seed for each node and voice, so their
-samples can differ from the upstream process's shared random history.
+samples can differ from the upstream process's shared random history. A `saw`
+starts at a phase that comes from its place in the graph. Two `saw` nodes do
+not start together, and a change in their order changes the sum. `sine` and
+`zaw` start at phase zero.
 Nonfinite samples become silence at the graph output. This library version's
 `floatbeat` helper expands to `bytebeat`, and that behavior is preserved.
 

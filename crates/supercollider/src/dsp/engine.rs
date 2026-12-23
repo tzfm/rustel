@@ -54,6 +54,127 @@ struct PersistentNode {
     uses_replace_bus: bool,
 }
 
+impl PersistentNode {
+    /// Runs the node for one sample. Gives the part of its output that is on no bus.
+    fn tick(&mut self, buses: &mut BusMatrix, buffers: &mut [ScBuffer]) -> [f64; 2] {
+        let mut out = [0.0; 2];
+        if !self.active {
+            return out;
+        }
+        if self.uses_explicit_bus && (self.fading_out_active || !self.filters.is_empty()) {
+            let base_audio = buses.audio;
+            let mut new_buses = buses.clone();
+            let [mut nl, mut nr] = self.dsp.tick_with_context(
+                440.0,
+                1.0,
+                self.gain,
+                [0.0, 0.0],
+                &mut new_buses,
+                buffers,
+            );
+            if self.fading_out_active
+                && let Some(old) = &mut self.fading_out
+            {
+                let mut old_buses = buses.clone();
+                let [ol, or] = old.tick_with_context(
+                    440.0,
+                    1.0,
+                    self.gain,
+                    [0.0, 0.0],
+                    &mut old_buses,
+                    buffers,
+                );
+                let t = if self.fade_total == 0 {
+                    1.0
+                } else {
+                    (self.fade_pos as f64 / self.fade_total as f64).clamp(0.0, 1.0)
+                };
+                let angle = t * FRAC_PI_2;
+                let c = angle.cos();
+                let s = angle.sin();
+                for b in 0..MAX_AUDIO_BUSES {
+                    for ch in 0..2 {
+                        let base = base_audio[b][ch];
+                        let ov = old_buses.audio[b][ch];
+                        let nv = new_buses.audio[b][ch];
+                        if ov != base || nv != base {
+                            new_buses.audio[b][ch] = if self.uses_replace_bus {
+                                ov * c + nv * s
+                            } else {
+                                base + (ov - base) * c + (nv - base) * s
+                            };
+                        }
+                    }
+                }
+                nl = ol * c + nl * s;
+                nr = or * c + nr * s;
+                self.fade_pos = self.fade_pos.saturating_add(1);
+                if self.fade_pos >= self.fade_total {
+                    self.fading_out_active = false;
+                }
+            }
+            if !self.filters.is_empty() {
+                let [base_l, base_r] = if self.uses_replace_bus {
+                    [0.0, 0.0]
+                } else {
+                    base_audio[0]
+                };
+                let mut fl = (new_buses.audio[0][0] - base_l) + nl;
+                let mut fr = (new_buses.audio[0][1] - base_r) + nr;
+                for flt in &mut self.filters {
+                    [fl, fr] =
+                        flt.tick_with_context(440.0, 1.0, 1.0, [fl, fr], &mut new_buses, buffers);
+                }
+                new_buses.audio[0][0] = base_l + fl;
+                new_buses.audio[0][1] = base_r + fr;
+            } else {
+                new_buses.audio[0][0] += nl;
+                new_buses.audio[0][1] += nr;
+            }
+            *buses = new_buses;
+        } else {
+            let [mut nl, mut nr] =
+                self.dsp
+                    .tick_with_context(440.0, 1.0, self.gain, [0.0, 0.0], buses, buffers);
+            if self.fading_out_active
+                && let Some(old) = &mut self.fading_out
+            {
+                let [ol, or] =
+                    old.tick_with_context(440.0, 1.0, self.gain, [0.0, 0.0], buses, buffers);
+                let t = if self.fade_total == 0 {
+                    1.0
+                } else {
+                    (self.fade_pos as f64 / self.fade_total as f64).clamp(0.0, 1.0)
+                };
+                let angle = t * FRAC_PI_2;
+                nl = ol * angle.cos() + nl * angle.sin();
+                nr = or * angle.cos() + nr * angle.sin();
+                self.fade_pos = self.fade_pos.saturating_add(1);
+                if self.fade_pos >= self.fade_total {
+                    self.fading_out_active = false;
+                }
+            }
+            for flt in &mut self.filters {
+                let [fl, fr] = flt.tick_with_context(440.0, 1.0, 1.0, [nl, nr], buses, buffers);
+                nl = fl;
+                nr = fr;
+            }
+            // Route implicit outputs through main audio bus 0 so downstream master
+            // `ReplaceOut.ar(0, fx(In.ar(0, 2)))` nodes process `{}.play` and `Ndef` audio too.
+            if !self.dsp.graph.writes_explicit_bus {
+                buses.audio[0][0] += nl;
+                buses.audio[0][1] += nr;
+            } else {
+                out = [nl, nr];
+            }
+        }
+        if self.dsp.is_done() {
+            self.active = false;
+        }
+        out
+    }
+}
+
 /// One node entry in a [`ScProgramSpec`] built off the audio thread.
 #[derive(Clone, Debug)]
 pub struct PersistentNodeSpec {
@@ -77,10 +198,18 @@ pub struct ScProgramSpec {
     pub synth_def: Option<SynthDef>,
     /// Post-filter graphs applied after voice summing (`Ndef(\x)[1] = \filter -> ...` + `\set`).
     pub post_filters: Vec<SynthGraph>,
+    /// Names of the controls that an event sets, in the order of their ids: those of the
+    /// `SynthDef`, then those that only a filter has.
+    pub param_names: Vec<String>,
     /// Persistent nodes sorted in Server Node Tree / Group execution order.
     pub persistent_nodes: Vec<PersistentNodeSpec>,
+    /// How many of the persistent nodes, from the first, only feed the buses that the synths
+    /// of a pattern read. They run before the voices, and nobody hears them.
+    pub sources: usize,
     /// Shared preloaded sample and wavetable buffers (`Buffer.read` / `Buffer.alloc` / `LocalBuf`).
     pub buffers: Arc<[ScBuffer]>,
+    /// Control buses that hold a value from the start, by index (`aBus.set(0.5)`).
+    pub control_values: Vec<(usize, f64)>,
     /// True when this instrument runs monophonically (`Pmono` / `PmonoArtic`).
     pub mono: bool,
     /// True when `Pbind` supplies `\amp` externally (overrides SynthDef default `\amp` to 1.0).
@@ -92,11 +221,27 @@ impl Default for ScProgramSpec {
         Self {
             synth_def: None,
             post_filters: Vec::new(),
+            param_names: Vec::new(),
             persistent_nodes: Vec::new(),
+            sources: 0,
             buffers: Arc::from([]),
+            control_values: Vec::new(),
             mono: false,
             external_amp: false,
         }
+    }
+}
+
+impl PersistentNodeSpec {
+    pub(crate) fn graphs(&self) -> impl Iterator<Item = &SynthGraph> {
+        self.filters.iter().chain([&self.graph])
+    }
+}
+
+impl ScProgramSpec {
+    /// The persistent nodes that are heard: all but the ones that only feed the voices.
+    pub fn heard_nodes(&self) -> &[PersistentNodeSpec] {
+        self.persistent_nodes.get(self.sources..).unwrap_or(&[])
     }
 }
 
@@ -105,8 +250,18 @@ impl Default for ScProgramSpec {
 pub struct ScVoiceEngine {
     voices: Vec<VoiceSlot>,
     post_filters: Vec<DspGraph>,
+    /// For each control of a filter the id in an event, the filter and the slot there.
+    post_filter_params: Vec<(usize, usize, usize)>,
     persistent: Vec<PersistentNode>,
+    /// How many of the persistent nodes, from the first, only feed the voices.
+    sources: usize,
     buses: BusMatrix,
+    /// Holds the audio buses of the sources, so that only the proxies among them are heard.
+    source_buses: BusMatrix,
+    /// The audio buses of the proxies that the voices read.
+    proxy_buses: Vec<usize>,
+    /// What the control buses hold after a reset.
+    control_values: Vec<(usize, f64)>,
     buffers: Vec<ScBuffer>,
     /// Indices where `self.buffers[i]` is uniquely owned by this engine instance.
     writable_mask: Vec<bool>,
@@ -164,8 +319,13 @@ impl Clone for ScVoiceEngine {
         Self {
             voices,
             post_filters: self.post_filters.clone(),
+            post_filter_params: self.post_filter_params.clone(),
             persistent: self.persistent.clone(),
+            sources: self.sources,
             buses: self.buses.clone(),
+            source_buses: self.source_buses.clone(),
+            proxy_buses: self.proxy_buses.clone(),
+            control_values: self.control_values.clone(),
             buffers: clone_buffer_table(&self.buffers, &self.writable_mask),
             writable_mask: self.writable_mask.clone(),
             per_voice_writable_mask: self.per_voice_writable_mask.clone(),
@@ -268,7 +428,7 @@ impl ScVoiceEngine {
         let mut voices = Vec::with_capacity(voice_count);
         let release_fade_total = ((sr * 0.015).round() as u32).max(1);
         let persistent_budget_share =
-            if spec.persistent_nodes.is_empty() && spec.post_filters.is_empty() {
+            if spec.heard_nodes().is_empty() && spec.post_filters.is_empty() {
                 0
             } else {
                 MAX_ENGINE_DELAY_SAMPLES / 4
@@ -284,6 +444,8 @@ impl ScVoiceEngine {
             for _ in 0..voice_count {
                 let mut voice_budget = per_voice_budget;
                 let mut dsp = DspGraph::new_with_budget(def.graph.clone(), sr, &mut voice_budget);
+                // The other nodes get what the voice leaves.
+                delay_budget += voice_budget;
                 if spec.external_amp {
                     dsp.set_param_by_name("amp", 1.0);
                 }
@@ -324,7 +486,11 @@ impl ScVoiceEngine {
             let filters = node_spec
                 .filters
                 .iter()
-                .map(|fg| DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget))
+                .map(|fg| {
+                    let mut filter = DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget);
+                    apply_persistent_defaults_and_params(&mut filter, &node_spec.params);
+                    filter
+                })
                 .collect();
             let fade_secs = finite_or(node_spec.fade_time_secs, 0.0).max(0.0);
             let fade_total = (fade_secs * sr) as u32;
@@ -358,8 +524,31 @@ impl ScVoiceEngine {
         let post_filters: Vec<DspGraph> = spec
             .post_filters
             .iter()
-            .map(|fg| DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget))
+            .map(|fg| {
+                let mut filter = DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget);
+                apply_persistent_defaults_and_params(&mut filter, &[]);
+                filter
+            })
             .collect();
+
+        let sources = spec.sources.min(persistent.len());
+        let mut proxy_buses: Vec<usize> = post_filters
+            .iter()
+            .chain(voices.first().map(|v| &v.dsp))
+            .flat_map(|dsp| dsp.graph.proxy_buses())
+            .map(|bus| bus % MAX_AUDIO_BUSES)
+            .collect();
+        proxy_buses.sort_unstable();
+        proxy_buses.dedup();
+
+        let mut post_filter_params = Vec::new();
+        for (id, name) in spec.param_names.iter().enumerate() {
+            for (filter, graph) in post_filters.iter().enumerate() {
+                if let Some(slot) = graph.param_index(name) {
+                    post_filter_params.push((id, filter, slot));
+                }
+            }
+        }
 
         let max_nodes = voices.first().map_or(0, |v| v.dsp.graph.nodes.len()).max(
             persistent
@@ -369,6 +558,7 @@ impl ScVoiceEngine {
                 .unwrap_or(0),
         );
         let engine_block_eligible = post_filters.is_empty()
+            && sources == 0
             && voices.iter().all(|v| v.dsp.block_eligible)
             && persistent
                 .iter()
@@ -462,11 +652,16 @@ impl ScVoiceEngine {
             }
         }
 
-        Self {
+        let mut engine = Self {
             voices,
             post_filters,
+            post_filter_params,
             persistent,
+            sources,
             buses: BusMatrix::default(),
+            source_buses: BusMatrix::default(),
+            proxy_buses,
+            control_values: spec.control_values.clone(),
             buffers,
             writable_mask,
             per_voice_writable_mask,
@@ -483,6 +678,16 @@ impl ScVoiceEngine {
             },
             engine_block_eligible,
             kr_sample_counter: 0,
+        };
+        engine.reset_buses();
+        engine
+    }
+
+    fn reset_buses(&mut self) {
+        self.source_buses.reset();
+        self.buses.reset();
+        for &(bus, value) in &self.control_values {
+            self.buses.control[bus % MAX_CONTROL_BUSES] = value;
         }
     }
 
@@ -499,6 +704,15 @@ impl ScVoiceEngine {
             && voice.is_active()
         {
             voice.dsp.set_param_by_index(param_index, value);
+            self.set_post_filter_param(param_index, value);
+        }
+    }
+
+    fn set_post_filter_param(&mut self, param_index: usize, value: f64) {
+        for &(id, filter, slot) in &self.post_filter_params {
+            if id == param_index {
+                self.post_filters[filter].set_param_by_index(slot, value);
+            }
         }
     }
 
@@ -565,13 +779,25 @@ impl ScVoiceEngine {
                 .dsp
                 .set_param_by_index(p_id as usize, f64::from(p_val));
         }
-        self.pending_param_count = 0;
         voice.freq_hz = freq_hz;
         voice.gain = gain;
         voice.stage = VoiceStage::Gated {
             frames_left: gate_frames.max(1),
         };
         voice.age = age;
+
+        // The filters of a proxy are in its group, so an event reaches them as well.
+        for i in 0..self.pending_param_count {
+            let (id, value) = self.pending_params[i];
+            self.set_post_filter_param(id, value);
+        }
+        for &(id, value) in note_params {
+            self.set_post_filter_param(id as usize, f64::from(value));
+        }
+        for filter in &mut self.post_filters {
+            filter.freq_override = Some(freq_hz);
+        }
+        self.pending_param_count = 0;
     }
 
     /// Release all currently sounding voices.
@@ -583,13 +809,14 @@ impl ScVoiceEngine {
         }
     }
 
-    /// Deactivate all persistent nodes (`Ndef`, `{ ... }.play`, imperative `Synth`).
+    /// Deactivate the persistent nodes that are heard (`Ndef`, `{ ... }.play`, imperative
+    /// `Synth`). The nodes that feed the voices run on, because a voice can still ring. For the
+    /// same reason the control buses keep their values.
     pub fn stop_persistent(&mut self) {
-        for p in &mut self.persistent {
+        for p in &mut self.persistent[self.sources..] {
             p.active = false;
             p.fading_out_active = false;
         }
-        self.buses.reset();
     }
 
     /// Re-activate persistent nodes for playback, arming any pending `Ndef.fadeTime` crossfade.
@@ -606,7 +833,7 @@ impl ScVoiceEngine {
 
     /// Reset all voices, persistent nodes, and bus states.
     pub fn reset(&mut self) {
-        self.buses.reset();
+        self.reset_buses();
         self.pending_param_count = 0;
         self.kr_sample_counter = 0;
         restore_writable_buffers(
@@ -627,6 +854,8 @@ impl ScVoiceEngine {
         }
         for f in &mut self.post_filters {
             f.reset();
+            f.restore_default_params();
+            f.freq_override = f.graph.default_freq;
         }
         for p in &mut self.persistent {
             p.dsp.reset();
@@ -649,7 +878,7 @@ impl ScVoiceEngine {
 
     #[inline]
     pub fn is_busy(&self) -> bool {
-        self.has_active_voices() || self.persistent.iter().any(|p| p.active)
+        self.has_active_voices() || self.persistent[self.sources..].iter().any(|p| p.active)
     }
 
     /// Render one stereo audio block in place.
@@ -788,6 +1017,20 @@ impl ScVoiceEngine {
             let mut sum_l = 0.0_f64;
             let mut sum_r = 0.0_f64;
 
+            // The nodes that feed the voices run first, on audio buses of their own.
+            let (sources, persistent) = self.persistent.split_at_mut(self.sources);
+            if !sources.is_empty() {
+                self.buses.swap_audio(&mut self.source_buses);
+                self.buses.begin_sample();
+                for p in sources {
+                    p.tick(&mut self.buses, buffers);
+                }
+                self.buses.swap_audio(&mut self.source_buses);
+                for &bus in &self.proxy_buses {
+                    self.buses.audio[bus] = self.source_buses.audio[bus];
+                }
+            }
+
             // 1. Tick active polyphonic SynthDef voices.
             for v in &mut self.voices {
                 if !v.is_active() {
@@ -848,145 +1091,10 @@ impl ScVoiceEngine {
             }
 
             // 2. Tick persistent nodes in Group/Server order (including FX & Ndef filters).
-            for p in &mut self.persistent {
-                if !p.active {
-                    continue;
-                }
-                if p.uses_explicit_bus && (p.fading_out_active || !p.filters.is_empty()) {
-                    let base_audio = self.buses.audio;
-                    let mut new_buses = self.buses.clone();
-                    let [mut nl, mut nr] = p.dsp.tick_with_context(
-                        440.0,
-                        1.0,
-                        p.gain,
-                        [0.0, 0.0],
-                        &mut new_buses,
-                        buffers,
-                    );
-                    if p.fading_out_active
-                        && let Some(old) = &mut p.fading_out
-                    {
-                        let mut old_buses = self.buses.clone();
-                        let [ol, or] = old.tick_with_context(
-                            440.0,
-                            1.0,
-                            p.gain,
-                            [0.0, 0.0],
-                            &mut old_buses,
-                            buffers,
-                        );
-                        let t = if p.fade_total == 0 {
-                            1.0
-                        } else {
-                            (p.fade_pos as f64 / p.fade_total as f64).clamp(0.0, 1.0)
-                        };
-                        let angle = t * FRAC_PI_2;
-                        let c = angle.cos();
-                        let s = angle.sin();
-                        for b in 0..MAX_AUDIO_BUSES {
-                            for ch in 0..2 {
-                                let base = base_audio[b][ch];
-                                let ov = old_buses.audio[b][ch];
-                                let nv = new_buses.audio[b][ch];
-                                if ov != base || nv != base {
-                                    new_buses.audio[b][ch] = if p.uses_replace_bus {
-                                        ov * c + nv * s
-                                    } else {
-                                        base + (ov - base) * c + (nv - base) * s
-                                    };
-                                }
-                            }
-                        }
-                        nl = ol * c + nl * s;
-                        nr = or * c + nr * s;
-                        p.fade_pos = p.fade_pos.saturating_add(1);
-                        if p.fade_pos >= p.fade_total {
-                            p.fading_out_active = false;
-                        }
-                    }
-                    if !p.filters.is_empty() {
-                        let [base_l, base_r] = if p.uses_replace_bus {
-                            [0.0, 0.0]
-                        } else {
-                            base_audio[0]
-                        };
-                        let mut fl = (new_buses.audio[0][0] - base_l) + nl;
-                        let mut fr = (new_buses.audio[0][1] - base_r) + nr;
-                        for flt in &mut p.filters {
-                            [fl, fr] = flt.tick_with_context(
-                                440.0,
-                                1.0,
-                                1.0,
-                                [fl, fr],
-                                &mut new_buses,
-                                buffers,
-                            );
-                        }
-                        new_buses.audio[0][0] = base_l + fl;
-                        new_buses.audio[0][1] = base_r + fr;
-                    } else {
-                        new_buses.audio[0][0] += nl;
-                        new_buses.audio[0][1] += nr;
-                    }
-                    self.buses = new_buses;
-                } else {
-                    let [mut nl, mut nr] = p.dsp.tick_with_context(
-                        440.0,
-                        1.0,
-                        p.gain,
-                        [0.0, 0.0],
-                        &mut self.buses,
-                        buffers,
-                    );
-                    if p.fading_out_active
-                        && let Some(old) = &mut p.fading_out
-                    {
-                        let [ol, or] = old.tick_with_context(
-                            440.0,
-                            1.0,
-                            p.gain,
-                            [0.0, 0.0],
-                            &mut self.buses,
-                            buffers,
-                        );
-                        let t = if p.fade_total == 0 {
-                            1.0
-                        } else {
-                            (p.fade_pos as f64 / p.fade_total as f64).clamp(0.0, 1.0)
-                        };
-                        let angle = t * FRAC_PI_2;
-                        nl = ol * angle.cos() + nl * angle.sin();
-                        nr = or * angle.cos() + nr * angle.sin();
-                        p.fade_pos = p.fade_pos.saturating_add(1);
-                        if p.fade_pos >= p.fade_total {
-                            p.fading_out_active = false;
-                        }
-                    }
-                    for flt in &mut p.filters {
-                        let [fl, fr] = flt.tick_with_context(
-                            440.0,
-                            1.0,
-                            1.0,
-                            [nl, nr],
-                            &mut self.buses,
-                            buffers,
-                        );
-                        nl = fl;
-                        nr = fr;
-                    }
-                    // Route implicit outputs through main audio bus 0 so downstream master
-                    // `ReplaceOut.ar(0, fx(In.ar(0, 2)))` nodes process `{}.play` and `Ndef` audio too.
-                    if !p.dsp.graph.writes_explicit_bus {
-                        self.buses.audio[0][0] += nl;
-                        self.buses.audio[0][1] += nr;
-                    } else {
-                        sum_l += nl;
-                        sum_r += nr;
-                    }
-                }
-                if p.dsp.is_done() {
-                    p.active = false;
-                }
+            for p in persistent {
+                let [l, r] = p.tick(&mut self.buses, buffers);
+                sum_l += l;
+                sum_r += r;
             }
 
             // 3. Mix main hardware output bus (bus 0) written via explicit `Out.ar(0, ...)`.

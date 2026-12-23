@@ -1,9 +1,11 @@
 use rustel_core::Value;
+use rustel_core::compose::ComposeOp;
 use rustel_core::ops::PatOps;
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
 use rustel_core::register::{DeclaredIn, Registry, add_in};
 
 use super::ORIGIN;
+use super::shared::{binary_in, control, scalar};
 
 pub(super) const REFERENCE: ReferenceEntry = ReferenceEntry {
     name: "acidenv",
@@ -23,22 +25,18 @@ pub(super) const REFERENCE: ReferenceEntry = ReferenceEntry {
 }
 .linked();
 
-/// Merge the extension's acid-filter controls over one hap value.
-pub fn merge(left: &Value, amount: &Value) -> Value {
-    let left = rustel_core::materialize_js_value(left);
-    let Value::Object(base) = &left else {
-        return left;
-    };
-    let Some(amount) = rustel_core::materialize_js_value(amount).as_f64() else {
-        return left;
-    };
-    let mut merged = base.clone();
-    merged.insert("cutoff".to_owned(), Value::F64(100.0));
-    merged.insert("lpenv".to_owned(), Value::F64(amount * 9.0));
-    merged.insert("lpsustain".to_owned(), Value::F64(0.2));
-    merged.insert("lpdecay".to_owned(), Value::F64(0.12));
-    merged.insert("resonance".to_owned(), Value::F64(2.0));
-    Value::Object(merged)
+fn apply<P: PatOps>(amount: &P, pattern: &P) -> P {
+    let opened = binary_in(amount, &scalar(Value::F64(9.0)), ComposeOp::Mul);
+    let mut output = control(pattern, "lpenv", &opened);
+    for (name, value) in [
+        ("cutoff", 100.0),
+        ("lpsustain", 0.2),
+        ("lpdecay", 0.12),
+        ("resonance", 2.0),
+    ] {
+        output = control(&output, name, &scalar(Value::F64(value)));
+    }
+    output
 }
 
 pub(super) fn install(registry: &mut Registry) {
@@ -53,7 +51,7 @@ pub(super) fn install(registry: &mut Registry) {
             let Some(amount) = args.first() else {
                 return PatOps::pat_silence();
             };
-            pattern.app_left_with(amount.clone(), merge)
+            apply(amount, &pattern)
         }),
     );
 }

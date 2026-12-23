@@ -9,10 +9,10 @@ mod chains;
 mod lanes;
 
 pub(crate) use chains::{
-    Chains, NoteChain, RenderPlan, Want, assign, end_closed_documents, ensure, forget_document,
-    forget_lanes_away, latencies, lead, link_sliders, load, plan_render, plugin_names,
-    refused_calls, render_chains, retry_wants, returning, score_changed, slider_links,
-    slider_moved, take_output_lines, take_problems, wants,
+    Chains, NoteChain, RenderPlan, Want, assign, called_plugins, end_closed_documents, ensure,
+    forget_document, forget_lanes_away, latencies, lead, link_sliders, load, plan_render,
+    plugin_names, refused_calls, render_chains, retry_wants, returning, score_changed,
+    slider_links, slider_moved, take_output_lines, take_problems, wants,
 };
 #[cfg(feature = "device-audio")]
 pub(crate) use chains::{

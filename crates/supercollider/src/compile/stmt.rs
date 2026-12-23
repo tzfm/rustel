@@ -1,4 +1,5 @@
 use super::*;
+use crate::ugen_compile::find_arg;
 
 impl ProgramCompiler {
     pub(super) fn eval_top_stmt(&mut self, stmt: &Stmt) -> Result<(), Diagnostic> {
@@ -71,7 +72,7 @@ impl ProgramCompiler {
             // Standalone `Ndef(\x, { ... })`, `Pdef(\p, ...)`, `Pbindef(\p, ...)`, `Tdef(\t, ...)`
             // or `Synth(\name, [...])` or `MIDIdef.*` / `OSCdef(...)`
             ExprKind::Call { callee, args } => {
-                self.eval_top_call(callee, args, expr.span)?;
+                self.eval_top_call(callee, args, expr)?;
                 Ok(())
             }
             ExprKind::MethodCall {
@@ -99,37 +100,20 @@ impl ProgramCompiler {
                 Ok(())
             }
             AssignTarget::EnvVar(name) => {
-                // In `ProxySpace`, assigning a `{ ... }` block to `~name` defines an `Ndef`.
+                // In a `ProxySpace` a function defines the proxy `~name`.
                 if self.jit.proxy_space_active
-                    && let ExprKind::Block { params, body } = &value.kind
+                    && let Some(graph) = self.compile_function(value)?
                 {
-                    let imported = self.export_imported_vars();
-                    let graph = compile_ugen_block(
-                        params,
-                        body,
-                        value.span,
-                        &imported,
-                        &mut self.server,
-                        &mut self.rng,
-                    )?;
-                    self.jit.ensure_ndef(name, span)?.graph = Some(graph);
+                    self.set_ndef_graph(name, graph, span)?;
+                    self.env_vars.remove(name);
                     return Ok(());
                 }
                 let val = self.eval_top_value(value)?;
+                // Any other source replaces the function. `play_proxies` plays it.
                 if self.jit.proxy_space_active
-                    && self.jit.ndefs.get(name).is_some_and(|e| e.playing)
+                    && let Some(proxy) = self.jit.ndefs.get_mut(name)
                 {
-                    match &val {
-                        TopVal::EventPattern(spec) => {
-                            let lane = self.materialize_spec_to_pattern(spec);
-                            self.push_lane(lane, value.span)?;
-                            self.push_span(value.span);
-                        }
-                        TopVal::Expr(pe) => {
-                            let _ = self.emit_playable(pe, value.span, None);
-                        }
-                        _ => {}
-                    }
+                    proxy.graph = None;
                 }
                 self.env_vars.insert(name.clone(), val);
                 Ok(())
@@ -144,7 +128,11 @@ impl ProgramCompiler {
                         .filter(|n| n.is_finite() && *n >= 0.0)
                         .map_or(1usize, |n| n as usize);
                     if matches!(value.kind, ExprKind::Nil) {
-                        self.jit.ensure_ndef(&ndef_name, span)?.clear_filter(slot);
+                        let proxy = self.jit.ensure_ndef(&ndef_name, span)?;
+                        proxy.clear_filter(slot);
+                        if slot == 0 {
+                            proxy.graph = None;
+                        }
                         return Ok(());
                     }
                     if let ExprKind::Binary {
@@ -172,64 +160,16 @@ impl ProgramCompiler {
                             return Ok(());
                         }
                         if role == "set" || role == "xset" {
-                            // `Ndef(\x)[1] = \set -> Pbind(...)`: schedule a mono pattern
-                            // controlling this Ndef's DSP graph, preserving any `\filter` slots.
-                            if let Some((graph, ndef_filters)) =
-                                self.jit.ndefs.get(&ndef_name).and_then(|e| {
-                                    e.graph.clone().map(|g| {
-                                        let flts: Vec<SynthGraph> =
-                                            e.filters.iter().map(|(_, fg)| fg.clone()).collect();
-                                        (g, flts)
-                                    })
-                                })
-                            {
-                                // Prefix with `::` so internal proxy synth names cannot collide
-                                // with user `SynthDef(\ident, ...)` declarations.
-                                let synth_name = format!("::ndef::{ndef_name}");
-                                self.program_cache
-                                    .retain(|(name, _, _), _| name != &synth_name);
-                                self.synth_defs.insert(
-                                    synth_name.clone(),
-                                    SynthDef {
-                                        name: synth_name.clone(),
-                                        controls: Vec::new(),
-                                        graph,
-                                    },
-                                );
-                                let mut spec = self.compile_event_pattern(right, 0)?;
-                                spec.mono = true;
-                                spec.pairs.insert(
-                                    0,
-                                    (
-                                        "instrument".to_owned(),
-                                        ValueStream::Const(PatVal::Sym(synth_name.clone())),
-                                    ),
-                                );
-                                let lane = self.materialize_spec_to_pattern(&spec);
-                                for p in &mut self.programs {
-                                    if p.synth_def.as_ref().is_some_and(|d| d.name == synth_name) {
-                                        p.post_filters = ndef_filters.clone();
-                                    }
-                                }
-                                self.push_lane(lane, span)?;
-                                self.jit.ensure_ndef(&ndef_name, span)?.playing = false;
-                                self.push_span(span);
-                            }
+                            let pattern = self.compile_event_pattern(right, 0)?;
+                            self.jit
+                                .ensure_ndef(&ndef_name, span)?
+                                .set_pattern(slot, pattern);
                             return Ok(());
                         }
                     }
                     // Plain `Ndef(\x)[0] = { ... }` sets source graph.
-                    if let ExprKind::Block { params, body } = &value.kind {
-                        let imported = self.export_imported_vars();
-                        let g = compile_ugen_block(
-                            params,
-                            body,
-                            value.span,
-                            &imported,
-                            &mut self.server,
-                            &mut self.rng,
-                        )?;
-                        self.jit.ensure_ndef(&ndef_name, span)?.graph = Some(g);
+                    if let Some(graph) = self.compile_function(value)? {
+                        self.set_ndef_graph(&ndef_name, graph, span)?;
                         return Ok(());
                     }
                 }
@@ -286,22 +226,21 @@ impl ProgramCompiler {
                 }
                 Ok(())
             }
-            // `Ndef(\x).fadeTime = 2`, `~x.fadeTime = 2`, `Pdef(\x).quant = 4`, `TempoClock.default.tempo = 2`
+            // `Ndef(\x).fadeTime = 2`, `~x.fadeTime = 2`, `Pdef(\x).quant = 4`, `TempoClock.default.tempo = 2`,
+            // `aBus.value = 0.5`
             AssignTarget::Prop { receiver, prop } => {
                 let val = self.eval_top_value(value)?;
-                if prop == "fadeTime"
-                    && let Some(ndef_name) = self.extract_ndef_name(receiver)
-                    && let Some(secs) = val.as_num()
-                {
-                    self.jit.ensure_ndef(&ndef_name, span)?.fade_time_secs = secs.max(0.0);
-                    return Ok(());
-                }
-                if prop == "quant"
-                    && let Some(pdef_name) = self.extract_pdef_name(receiver)
-                    && let Some(q) = val.as_num()
-                {
-                    self.insert_pdef_quant(pdef_name, q.max(0.0), span)?;
-                    return Ok(());
+                if matches!(prop.as_str(), "fadeTime" | "quant" | "source") {
+                    let player = self.eval_player(receiver)?;
+                    if player.is_player() {
+                        if prop == "source" {
+                            return self.set_player_source(&player, value, val, span);
+                        }
+                        let val = val.as_num();
+                        return val.map_or(Ok(()), |val| {
+                            self.set_player_property(&player, prop, val, span)
+                        });
+                    }
                 }
                 if prop == "tempo"
                     && let Some(bps) = val.as_num()
@@ -314,6 +253,13 @@ impl ProgramCompiler {
                     ExprKind::EnvVar(name) => self.env_vars.get_mut(name),
                     _ => None,
                 };
+                if prop == "value"
+                    && let Some(TopVal::Bus(bus)) = slot
+                    && let Some(v) = val.as_num()
+                {
+                    self.server.set_bus(*bus, std::iter::repeat(v));
+                    return Ok(());
+                }
                 if let Some(TopVal::Event(map)) = slot {
                     Self::ensure_depth(top_val_depth(&val).saturating_add(1), span)?;
                     let mut total = 1usize
@@ -336,40 +282,34 @@ impl ProgramCompiler {
     }
 
     pub(super) fn eval_scale_new(&mut self, args: &[Arg]) -> Result<TopVal, Diagnostic> {
-        let degrees = args
-            .first()
-            .and_then(|a| self.eval_top_value(&a.value).ok())
+        let degrees = find_arg(args, 0, "degrees")
+            .and_then(|e| self.eval_top_value(e).ok())
             .map(|v| match v {
                 TopVal::Array(items) => items.into_iter().filter_map(|x| x.as_num()).collect(),
                 TopVal::Scale(sc) => sc.degrees,
                 _ => Vec::new(),
             })
             .unwrap_or_default();
-        let ppo = self.eval_arg_num(args, 1).unwrap_or(12.0);
-        let tuning = args
-            .get(2)
-            .and_then(|a| self.eval_top_value(&a.value).ok())
-            .and_then(|v| match v {
-                TopVal::Tuning(t) => Some(t),
-                TopVal::Sym(name) | TopVal::Str(name) => Some(ScTuning::from_name(&name)),
-                _ => None,
-            });
+        let ppo = self
+            .named_arg_num(args, 1, "pitchesPerOctave")
+            .unwrap_or(12.0);
+        let tuning = find_arg(args, 2, "tuning")
+            .and_then(|e| self.eval_top_value(e).ok())
+            .and_then(TopVal::into_tuning);
         Ok(TopVal::Scale(ScScale::new(degrees, ppo, tuning)))
     }
 
     pub(super) fn eval_tuning_new(&mut self, args: &[Arg]) -> Result<TopVal, Diagnostic> {
-        let semitones = args
-            .first()
-            .and_then(|a| self.eval_top_value(&a.value).ok())
+        let semitones = find_arg(args, 0, "tuning")
+            .and_then(|e| self.eval_top_value(e).ok())
             .map(|v| match v {
                 TopVal::Array(items) => items.into_iter().filter_map(|x| x.as_num()).collect(),
                 _ => Vec::new(),
             })
             .unwrap_or_default();
-        let oct_ratio = self.eval_arg_num(args, 1).unwrap_or(2.0);
-        let name = args
-            .get(2)
-            .and_then(|a| self.eval_top_value(&a.value).ok())
+        let oct_ratio = self.named_arg_num(args, 1, "octaveRatio").unwrap_or(2.0);
+        let name = find_arg(args, 2, "name")
+            .and_then(|e| self.eval_top_value(e).ok())
             .and_then(|v| v.as_str_or_sym().map(str::to_owned))
             .unwrap_or_else(|| "custom".to_owned());
         Ok(TopVal::Tuning(ScTuning::new(semitones, oct_ratio, name)))
@@ -411,7 +351,7 @@ impl ProgramCompiler {
         }
 
         // `ProxySpace.push(s)`
-        if ident_name(receiver) == Some("ProxySpace") && matches!(method, "push" | "new") {
+        if ident_name(receiver) == Some("ProxySpace") && method == "push" {
             self.jit.proxy_space_active = true;
             return Ok(());
         }
@@ -488,26 +428,29 @@ impl ProgramCompiler {
                 _ => return Ok(()),
             };
             let (name, func_idx) = if is_def {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let n = find_arg(args, 0, "key")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| format!("midi_{}", self.jit.midi_defs.len()));
                 (n, 1usize)
             } else {
                 (format!("midifunc_{}", self.jit.midi_defs.len()), 0usize)
             };
-            let (target_synth, target_param) = args
-                .get(func_idx)
-                .map(|a| infer_callback_target(&a.value))
+            let (target_synth, target_param) = find_arg(args, func_idx, "func")
+                .map(infer_callback_target)
                 .unwrap_or((None, None));
             let cc_num = if kind == MidiDefKind::ControlChange {
-                self.eval_arg_num(args, func_idx + 1)
+                self.named_arg_num(args, func_idx + 1, "ccNum")
                     .map(|n| n.clamp(0.0, 127.0) as u8)
             } else {
                 None
             };
+            let chan_idx = match kind {
+                // These messages have no number between the function and the channel.
+                MidiDefKind::Bend | MidiDefKind::Program => func_idx + 1,
+                _ => func_idx + 2,
+            };
             let chan = self
-                .eval_arg_num(args, func_idx + 2)
+                .named_arg_num(args, chan_idx, "chan")
                 .map(|n| n.clamp(0.0, 15.0) as u8);
             let spec = MidiDefSpec {
                 name: name.clone(),
@@ -526,12 +469,6 @@ impl ProgramCompiler {
                 self.jit.midi_defs.push(spec);
             }
             self.post(format!("-> MIDIdef('{name}', {method})"));
-            return Ok(());
-        }
-
-        // `OSCdef.new(...)`, `OSCFunc.new(...)`
-        if matches!(ident_name(receiver), Some("OSCdef") | Some("OSCFunc")) && method == "new" {
-            let _ = self.eval_top_call(receiver, args, orig.span)?;
             return Ok(());
         }
 
@@ -603,81 +540,6 @@ impl ProgramCompiler {
                 }
                 Ok(())
             }
-            "play" | "start" => {
-                if matches!(
-                    ident_name(receiver),
-                    Some("SystemClock" | "AppClock" | "TempoClock")
-                ) {
-                    if let Some(target) = args.first() {
-                        return self.emit_playable(&target.value, orig.span, None);
-                    }
-                    return Ok(());
-                }
-                let tempo_bps = args
-                    .first()
-                    .and_then(|a| self.extract_tempo_clock_bps(&a.value));
-                self.emit_playable(receiver, orig.span, tempo_bps)
-            }
-            "stop" | "clear" | "end" | "pause" => {
-                if let Some(ndef_name) = self.extract_ndef_name(receiver) {
-                    if let Some(entry) = self.jit.ndefs.get_mut(&ndef_name) {
-                        entry.playing = false;
-                        if method == "clear" {
-                            entry.graph = None;
-                            entry.filters.clear();
-                            entry.routed_out_bus = None;
-                            entry.routed_in_bus = None;
-                            entry.params.clear();
-                        }
-                    }
-                    self.post(format!("-> Ndef('{ndef_name}') {method}"));
-                    return Ok(());
-                }
-                if let Some(pdef_name) = self.extract_pdef_name(receiver) {
-                    self.deferred_pdef_plays.retain(|e| e.name != pdef_name);
-                    if method == "clear" {
-                        self.jit.pdefs.remove(&pdef_name);
-                        self.pdef_composites.remove(&pdef_name);
-                        self.pdef_composite_weights.remove(&pdef_name);
-                    }
-                    self.post(format!("-> Pdef('{pdef_name}') {method}"));
-                    return Ok(());
-                }
-                if let Some(id) = self.extract_node_id(receiver) {
-                    self.server.free_synth(id);
-                    return Ok(());
-                }
-                Ok(())
-            }
-            "fork" => {
-                if let ExprKind::Block { body, .. } = &receiver.kind {
-                    let events = self.unroll_routine_block(body, orig.span)?;
-                    if !events.is_empty() {
-                        let loop_beats = events
-                            .iter()
-                            .map(|e| e.start_beat + e.dur_beats)
-                            .fold(4.0_f64, f64::max);
-                        let lane =
-                            self.materialized_events_to_pattern(events, loop_beats, 0.0, false);
-                        self.push_lane(lane, orig.span)?;
-                        self.push_span(orig.span);
-                    }
-                }
-                Ok(())
-            }
-            // Imperative `~synth.set(\freq, 330)` / `Ndef(\x).set(\freq, 330)` / `.xset`
-            "set" | "xset" => {
-                if let Some(id) = self.extract_node_id(receiver) {
-                    let updates = self.parse_param_pairs(args)?;
-                    self.server.set_synth_params(id, &updates);
-                } else if let Some(ndef_name) = self.extract_ndef_name(receiver) {
-                    let updates = self.parse_param_pairs(args)?;
-                    self.jit
-                        .ensure_ndef(&ndef_name, orig.span)?
-                        .set_params(&updates);
-                }
-                Ok(())
-            }
             "do" => {
                 let recv = self.eval_top_value(receiver)?;
                 if let Some(cb) = args.first() {
@@ -705,18 +567,6 @@ impl ProgramCompiler {
                 let branch = if cond { args.first() } else { args.get(1) };
                 if let Some(b) = branch {
                     self.exec_block_as_stmts(&b.value)?;
-                }
-                Ok(())
-            }
-            "release" => {
-                if let Some(id) = self.extract_node_id(receiver) {
-                    self.server.release_synth(id);
-                }
-                Ok(())
-            }
-            "free" => {
-                if let Some(id) = self.extract_node_id(receiver) {
-                    self.server.free_synth(id);
                 }
                 Ok(())
             }
@@ -890,12 +740,9 @@ impl ProgramCompiler {
                     let mut i = 5;
                     while i + 1 < args.len() {
                         if let Some(k) = self.eval_sym_or_str(&args[i].value)
-                            && let Some(v) = self
-                                .eval_top_value(&args[i + 1].value)
-                                .ok()
-                                .and_then(|tv| tv.as_num())
+                            && let Ok(v) = self.eval_top_value(&args[i + 1].value)
                         {
-                            params.push((k, v));
+                            push_control_values(&mut params, &k, &v);
                         }
                         i += 2;
                     }
@@ -905,21 +752,21 @@ impl ProgramCompiler {
                 }
                 Ok(())
             }
-            // `~midiOut.noteOn(chan, note, vel)`
+            // `~midiOut.noteOn(chan, note, veloc)`
             "noteOn" => {
                 let recv = self.eval_top_value(receiver)?;
                 if let TopVal::MidiOut(mout) = recv {
                     let ch = self
-                        .eval_arg_num(args, 0)
+                        .named_arg_num(args, 0, "chan")
                         .unwrap_or(mout.channel as f64)
                         .clamp(0.0, 15.0) as u8;
                     let note = self
-                        .eval_arg_num(args, 1)
+                        .named_arg_num(args, 1, "note")
                         .filter(|n| n.is_finite())
                         .unwrap_or(60.0)
                         .clamp(-128.0, 256.0);
                     let vel = self
-                        .eval_arg_num(args, 2)
+                        .named_arg_num(args, 2, "veloc")
                         .filter(|n| n.is_finite())
                         .unwrap_or(100.0)
                         / 127.0;
@@ -936,22 +783,6 @@ impl ProgramCompiler {
                         self.server.scheduled_events.push(ev);
                     }
                     self.push_span(orig.span);
-                }
-                Ok(())
-            }
-            "fadeTime_" => {
-                if let Some(ndef_name) = self.extract_ndef_name(receiver)
-                    && let Some(secs) = self.eval_arg_num(args, 0)
-                {
-                    self.jit.ensure_ndef(&ndef_name, orig.span)?.fade_time_secs = secs.max(0.0);
-                }
-                Ok(())
-            }
-            "quant_" => {
-                if let Some(pdef_name) = self.extract_pdef_name(receiver)
-                    && let Some(q) = self.eval_arg_num(args, 0)
-                {
-                    self.insert_pdef_quant(pdef_name, q.max(0.0), orig.span)?;
                 }
                 Ok(())
             }

@@ -149,10 +149,10 @@ const PROTECTION_REFRESH: Duration = Duration::from_millis(250);
 pub struct LiveMaterial {
     /// Kept whatever the preview ceiling says: the tab playing, those open
     /// in a pane, those behind a learnt pad, the setup tabs.
-    pub pinned: Vec<Arc<str>>,
+    pub pinned: Vec<(Arc<str>, Language)>,
     /// Every other tab, the most recently visited first, each kept whole
     /// while their sounds together fit in [`RECENT_TABS_BYTES`].
-    pub recent: Vec<Arc<str>>,
+    pub recent: Vec<(Arc<str>, Language)>,
     /// How many tabs have left the studio: closed, deleted, or put down
     /// with their set. A tab that leaves takes its sounds out of both
     /// lists, and the idle sweep that already ran this quiet spell kept
@@ -1069,6 +1069,8 @@ struct PendingLaunch {
 pub struct LayoutOwner {
     pub origin: rustel_runtime::ScoreOrigin,
     pub text: LayoutText,
+    /// The language the engine read it in.
+    pub language: rustel_runtime::Language,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1601,14 +1603,16 @@ pub struct StudioEngine {
     orbit_routing: [u8; rustel_audio::scalar::MAX_ORBITS],
     clock_out: Option<ClockOut>,
     clock_in: Option<ClockIn>,
-    clock_followed_at: Instant,
+    /// Follows the outside clock that leads: the clock in, or Link.
+    follower: midi_clock::Follower,
     clock_locked: bool,
     clock_external_cps: Option<f64>,
     /// The clock in has led the tempo since the score's own tempo last
     /// played, so a drop of it owes the score's tempo.
     clock_led: bool,
+    /// The log says once that the clock in hears this studio's clock out.
+    clock_echo_said: bool,
     link: Option<rustel_runtime::link::Link>,
-    link_followed_at: Instant,
     link_playing_sent: Option<bool>,
     /// Each pad's buttons as last read, for telling a press or a release
     /// from a value that was already there. Seeded at rest: a pad found
@@ -2037,12 +2041,12 @@ impl StudioEngine {
             orbit_routing: [0; rustel_audio::scalar::MAX_ORBITS],
             clock_out: None,
             clock_in: None,
-            clock_followed_at: Instant::now(),
+            follower: midi_clock::Follower::default(),
             clock_locked: false,
             clock_external_cps: None,
             clock_led: false,
+            clock_echo_said: false,
             link: None,
-            link_followed_at: Instant::now(),
             link_playing_sent: None,
             #[cfg(feature = "gamepad")]
             gamepad_buttons_seen: [[0.0; rustel_core::gamepad::BUTTONS];
@@ -2942,8 +2946,8 @@ impl Drop for StudioEngine {
 /// Each name has the variants the text can play of it, and no others: see
 /// [`rustel_runtime::sounds::to_keep`]. A tab naming `recordings:0` keeps
 /// take 0, not the take 3 the browser previewed.
-fn protected_names(source: &str) -> Vec<(String, Variants)> {
-    rustel_runtime::sounds::to_keep(source)
+fn protected_names(source: &str, language: Language) -> Vec<(String, Variants)> {
+    rustel_runtime::sounds::to_keep(&language.as_strudel(source))
 }
 
 /// Every variant of a name: every name once a setup picks variants.
@@ -3612,8 +3616,8 @@ pub(super) mod tests {
     /// by their last visit, and the given count of tabs let go.
     pub(in crate::engine) fn kick_kept_with(recent: &[&str], tabs_closed: u64) -> LiveMaterial {
         LiveMaterial {
-            pinned: vec![Arc::from("s(\"kick\")")],
-            recent: recent.iter().map(|text| Arc::from(*text)).collect(),
+            pinned: vec![tab("s(\"kick\")")],
+            recent: recent.iter().map(|text| tab(text)).collect(),
             tabs_closed,
             setups_select_variants: false,
             ..LiveMaterial::default()
@@ -3660,10 +3664,15 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// The text of a tab, in Strudel.
+    pub(in crate::engine) fn tab(text: &str) -> (Arc<str>, Language) {
+        (Arc::from(text), Language::Strudel)
+    }
+
     /// The live material with one always-kept tab.
     pub(in crate::engine) fn pinned_tab(text: &str) -> LiveMaterial {
         LiveMaterial {
-            pinned: vec![Arc::from(text)],
+            pinned: vec![tab(text)],
             ..LiveMaterial::default()
         }
     }

@@ -52,6 +52,13 @@ impl_callable_js_class!(
     NativeTempoSetter<'js>,
     "NativeTempoSetter",
     |this, params| {
+        // `cps(2, pattern)` is `pattern.cps(2)`, as `fast(2, pattern)` is.
+        if this.borrow().lane
+            && let Some(pattern) = params.arg(1)
+            && unwrap_pattern(&pattern).is_some()
+        {
+            return js_util::call_method(params.ctx(), pattern, "cps", params.arg(0));
+        }
         let argument = params
             .arg(0)
             .unwrap_or_else(|| js_util::undefined(params.ctx()));

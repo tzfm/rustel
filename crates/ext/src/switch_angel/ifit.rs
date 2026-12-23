@@ -1,10 +1,10 @@
 use rustel_core::Value;
 use rustel_core::ops::PatOps;
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
-use rustel_core::register::{DeclaredIn, Registry, add_in};
+use rustel_core::register::{DeclaredIn, Registry, add_in, time, timed};
 
 use super::ORIGIN;
-use super::shared::{clip, fraction, value};
+use super::shared::clip;
 
 pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
     "ifit",
@@ -20,9 +20,11 @@ pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
 );
 
 fn apply<P: PatOps>(args: &[Value], pattern: P) -> P {
-    let cycles = fraction(&value(args, 0));
-    let fitted = pattern.slow(cycles).fit().fast(cycles);
-    clip(&fitted.slow(cycles), 1.0)
+    timed("ifit", || {
+        let cycles = time(args.first())?;
+        let fitted = pattern.slow(cycles).fit().fast(cycles);
+        Ok(clip(&fitted.slow(cycles), 1.0))
+    })
 }
 
 pub(super) fn install(registry: &mut Registry) {

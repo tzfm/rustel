@@ -20,6 +20,8 @@ pub(crate) const MAX_ENV_SEGMENTS: usize = 128;
 pub(crate) const MAX_SELECT_INPUTS: usize = 64;
 /// Maximum resonator modes inside a single `Klank` node.
 pub(crate) const MAX_KLANK_MODES: usize = 16;
+/// Channels of an audio bus. A mono signal goes to both, so it plays on both speakers.
+pub(crate) const BUS_CHANNELS: usize = 2;
 
 /// Execution rate of a UGen node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +245,8 @@ pub enum DemandSpec {
     Switch {
         index: Box<DemandSpec>,
         choices: Vec<DemandSpec>,
+        /// `Dswitch` plays a choice to its end, `Dswitch1` takes one value from it.
+        embed: bool,
     },
     Series {
         start: f64,
@@ -303,7 +307,7 @@ impl DemandSpec {
             | Self::MidiRatio(inner)
             | Self::DbAmp(inner)
             | Self::Table { index: inner, .. } => inner.depth_capped(sub),
-            Self::Switch { index, choices } => {
+            Self::Switch { index, choices, .. } => {
                 let mut m = index.depth_capped(sub);
                 for c in choices {
                     m = m.max(c.depth_capped(sub));
@@ -335,7 +339,7 @@ impl DemandSpec {
             | Self::MidiRatio(inner)
             | Self::DbAmp(inner)
             | Self::Table { index: inner, .. } => add(&mut total, inner),
-            Self::Switch { index, choices } => {
+            Self::Switch { index, choices, .. } => {
                 add(&mut total, index);
                 for c in choices {
                     add(&mut total, c);
@@ -385,6 +389,11 @@ pub enum UgenOp {
     Freq,
     Gate,
     Param {
+        name: String,
+        default: f64,
+    },
+    /// A control that gives its value for one control block after a set, then 0.
+    TrigParam {
         name: String,
         default: f64,
     },
@@ -1221,14 +1230,143 @@ impl SynthGraph {
         Ok(idx)
     }
 
+    /// Adds nodes that write the outputs to `channels` channels of a bus. More channels than
+    /// outputs start again at the first output. Gives `false` when the graph is full.
+    pub(crate) fn push_outputs(
+        &mut self,
+        bus: usize,
+        channels: usize,
+        is_control: bool,
+        mode: BusOutMode,
+    ) -> bool {
+        let outputs = self.outputs.clone();
+        let Ok(bus) = self.push(Rate::Scalar, UgenOp::Const(bus as f64)) else {
+            return false;
+        };
+        let rate = if is_control {
+            Rate::Control
+        } else {
+            Rate::Audio
+        };
+        for (channel, &input) in outputs.iter().cycle().take(channels).enumerate() {
+            let op = UgenOp::OutBus {
+                bus,
+                channel,
+                input,
+                mode,
+                xfade: None,
+                is_control,
+            };
+            let _ = self.push(rate, op);
+        }
+        true
+    }
+
+    /// The bus index at node `id`, if it is known before the synth plays.
+    pub(crate) fn bus_index(&self, id: usize, params: &[(String, f64)]) -> Option<usize> {
+        let index = match &self.nodes.get(id)?.op {
+            UgenOp::Const(v) => *v,
+            UgenOp::Param { name, default } => params
+                .iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map_or(*default, |(_, v)| *v),
+            _ => return None,
+        };
+        (index.is_finite() && index >= 0.0).then(|| index.round() as usize)
+    }
+
+    /// The buses that the graph reads, each as `(is_control, index)`.
+    pub(crate) fn bus_reads(&self, params: &[(String, f64)]) -> Vec<(bool, Option<usize>)> {
+        self.nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                UgenOp::In {
+                    bus,
+                    channel,
+                    is_control: true,
+                } => Some((true, self.bus_index(*bus, params).map(|b| b + channel))),
+                UgenOp::In { bus, .. } | UgenOp::InFeedback { bus, .. } => {
+                    Some((false, self.bus_index(*bus, params)))
+                }
+                UgenOp::InBus {
+                    bus,
+                    channel,
+                    is_control,
+                } => Some((
+                    *is_control,
+                    Some(bus + if *is_control { *channel } else { 0 }),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The audio buses of the proxies that the graph reads.
+    pub(crate) fn proxy_buses(&self) -> impl Iterator<Item = usize> {
+        self.nodes.iter().filter_map(|node| match node.op {
+            UgenOp::InBus {
+                bus,
+                is_control: false,
+                ..
+            } => Some(bus),
+            _ => None,
+        })
+    }
+
+    /// The buses that the graph writes, each as `(is_control, index)`. Outputs without an
+    /// `Out` go to audio bus 0.
+    pub(crate) fn bus_writes(&self, params: &[(String, f64)]) -> Vec<(bool, Option<usize>)> {
+        let mut writes: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                UgenOp::OutBus {
+                    bus,
+                    channel,
+                    is_control,
+                    ..
+                } => {
+                    let offset = if *is_control { *channel } else { 0 };
+                    let index = self.bus_index(*bus, params).map(|b| b + offset);
+                    Some((*is_control, index))
+                }
+                _ => None,
+            })
+            .collect();
+        if !self.writes_explicit_bus && !self.outputs.is_empty() {
+            writes.push((false, Some(0)));
+        }
+        writes
+    }
+
+    /// Makes `params` the defaults of the controls with these names.
+    pub(crate) fn set_defaults(&mut self, params: &[(String, f64)]) {
+        for (name, value) in params {
+            match name.as_str() {
+                "freq" => self.default_freq = Some(*value),
+                "gate" => self.default_gate = Some(*value),
+                _ => {}
+            }
+            for node in &mut self.nodes {
+                if let UgenOp::Param { name: own, default }
+                | UgenOp::TrigParam { name: own, default } = &mut node.op
+                    && own == name
+                {
+                    *default = *value;
+                }
+            }
+        }
+    }
+
     /// Collect all distinct named control parameters referenced in this graph.
     pub fn param_names(&self) -> Vec<(String, f64)> {
         let mut out: Vec<(String, f64)> = Vec::new();
         for node in &self.nodes {
-            if let UgenOp::Param { name, default } = &node.op
+            if let Some((name, default)) = node.op.named_control()
                 && !out.iter().any(|(existing, _)| existing == name)
             {
-                out.push((name.clone(), *default));
+                out.push((name.to_owned(), default));
             }
         }
         out
@@ -1249,14 +1387,35 @@ pub struct SynthDef {
     pub graph: SynthGraph,
 }
 
-/// Helper visiting every node index read by a [`UgenOp`].
+/// Name of one channel of a control. A control with an array of values has the channels
+/// `name`, `name_1`, `name_2` and so on.
+pub(crate) fn control_channel(name: &str, channel: usize) -> String {
+    if channel == 0 {
+        name.to_owned()
+    } else {
+        format!("{name}_{channel}")
+    }
+}
+
 impl UgenOp {
+    /// Name and default of a control that a score sets by its name.
+    pub(crate) fn named_control(&self) -> Option<(&str, f64)> {
+        match self {
+            UgenOp::Param { name, default } | UgenOp::TrigParam { name, default } => {
+                Some((name, *default))
+            }
+            _ => None,
+        }
+    }
+
+    /// Visits every node index that the op reads.
     pub(crate) fn for_each_input(&self, mut f: impl FnMut(usize)) {
         match self {
             UgenOp::Const(_)
             | UgenOp::Freq
             | UgenOp::Gate
             | UgenOp::Param { .. }
+            | UgenOp::TrigParam { .. }
             | UgenOp::SampleRate
             | UgenOp::SampleDur
             | UgenOp::ControlRate

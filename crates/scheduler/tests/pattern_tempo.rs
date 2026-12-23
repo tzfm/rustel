@@ -233,6 +233,21 @@ fn a_restart_or_replacement_without_cps_returns_to_session_tempo() {
     );
 }
 
+/// On the cycle of a live edit, a tempo that starts there wins over one that
+/// started before it, also when the notes read the tempo.
+#[test]
+fn a_tempo_on_the_cycle_of_an_edit_wins_over_an_earlier_one() {
+    for notes in [quarters(), quarters().cpm(Fraction::int(60))] {
+        let mut live = scheduler(1.0, 0.5);
+        let _ = play(&mut live, quarters(), 1.0);
+        let long = tempo(3.0).slow(Fraction::int(4));
+        let lanes = stack(vec![notes, long, slowcat(vec![tempo(1.0), tempo(2.0)])]);
+        live.replace_pattern_continued(lanes, 1.0, None, 1.0, 1.1);
+        live.tick(&VirtualClock::new(1.0));
+        assert_eq!(live.cps(), 2.0);
+    }
+}
+
 fn scheduler_at_two() -> Scheduler {
     let mut scheduler = scheduler(1.0, 0.5);
     let pattern = stack(vec![quarters(), slowcat(vec![tempo(1.0), tempo(2.0)])]);
@@ -262,6 +277,59 @@ fn soloing_a_lane_keeps_a_separate_cps_tempo_lane_active() {
             q as f64 * 0.25
         } else {
             1.0 + (q - 4) as f64 * 0.125
+        }
+    });
+}
+
+/// `cpm(60)` plays a cycle a second at any tempo. Its notes stay a quarter of
+/// a second apart through each change of the tempo, and through a live edit
+/// while the tempo of the pattern plays.
+#[test]
+fn a_pattern_that_reads_the_tempo_follows_each_change() {
+    let pattern = stack(vec![
+        quarters().cpm(Fraction::int(60)),
+        slowcat(vec![tempo(1.0), tempo(0.5), tempo(2.0)]),
+    ]);
+    let on_the_beat = |played: &[(Fraction, f64, Option<f64>)], first: usize| {
+        for (n, (begin, time, _)) in played.iter().enumerate() {
+            let want = (first + n) as f64 * 0.25;
+            assert!(
+                (time - want).abs() < 1e-9,
+                "note {n}, on cycle {begin}, at {time} s, want {want} s"
+            );
+        }
+    };
+    let mut through = scheduler(0.5, 0.5);
+    let played = notes(&play(&mut through, pattern.clone(), 6.0));
+    assert!(played.len() >= 24, "{} notes", played.len());
+    on_the_beat(&played, 0);
+
+    let mut edited = scheduler(0.5, 0.5);
+    let _ = play(&mut edited, pattern.clone(), 0.6);
+    let (from, takeover) = (edited.cycle_at_time(0.6), edited.cycle_at_time(0.7));
+    edited.replace_pattern_continued(pattern, 0.6, None, from, takeover);
+    let clock = VirtualClock::new(0.6);
+    edited.tick(&clock);
+    let played = notes(&edited.drain_through(&clock, 2.0));
+    assert_eq!(played.len(), 2, "{played:?}");
+    on_the_beat(&played, 3);
+}
+
+/// Under `cpm`, a tempo lane reads the tempo that it sets. Each change comes
+/// from the tempo before it, and the lane then plays on at the new one.
+#[test]
+fn a_tempo_lane_that_reads_the_tempo_makes_each_change_once() {
+    let lane = slowcat(vec![tempo(1.0), tempo(0.5)]).cpm(Fraction::int(60));
+    let pattern = stack(vec![quarters(), lane]);
+    let played = notes(&play(&mut scheduler(0.5, 0.5), pattern, 6.0));
+    // A pair of cycles takes 3 s: 1 s at cps 1, then 2 s at 1/2.
+    assert_notes(&played, 4, |q| {
+        let (pair, rest) = (q / 8, q % 8);
+        let start = pair as f64 * 3.0;
+        if rest < 4 {
+            start + rest as f64 * 0.25
+        } else {
+            start + 1.0 + (rest - 4) as f64 * 0.5
         }
     });
 }

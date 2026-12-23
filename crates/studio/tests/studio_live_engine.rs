@@ -1525,7 +1525,7 @@ fn a_removed_lane_unloads_its_plugin_while_the_score_plays() {
     let with_plugin = "$: note('c3').s('sine').vst('rustel fixture')\n$: note('e3').s('sine')";
     let without = "$: note('e3').s('sine')";
     engine.set_live_material(&LiveMaterial {
-        pinned: vec![with_plugin.into()],
+        pinned: vec![(with_plugin.into(), Language::Strudel)],
         ..LiveMaterial::default()
     });
     engine
@@ -1543,7 +1543,7 @@ fn a_removed_lane_unloads_its_plugin_while_the_score_plays() {
         .evaluate(without, Language::Strudel)
         .expect("the edit");
     engine.set_live_material(&LiveMaterial {
-        pinned: vec![without.into()],
+        pinned: vec![(without.into(), Language::Strudel)],
         ..LiveMaterial::default()
     });
     let edited = Instant::now();
@@ -1609,7 +1609,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // parked.
     let play_and_sweep = |engine: &mut StudioEngine, score: &str| {
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![score.into()],
+            pinned: vec![(score.into(), Language::Strudel)],
             ..LiveMaterial::default()
         });
         engine
@@ -1670,7 +1670,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // No tab names the plugin of the score, and Piano mode holds the
     // parked output through the sweep.
     engine.set_live_material(&LiveMaterial {
-        pinned: vec![no_plugin.into()],
+        pinned: vec![(no_plugin.into(), Language::Strudel)],
         ..LiveMaterial::default()
     });
     engine
@@ -1776,7 +1776,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // so each copy writes a line to a mark file when it ends.
     let muted = "$: note('c3').s('sine').gain(0)\n_$: fx(note('e3').s('sine'))";
     let material = |tabs_closed| LiveMaterial {
-        pinned: vec![muted.into()],
+        pinned: vec![(muted.into(), Language::Strudel)],
         tabs_closed,
         ..LiveMaterial::default()
     };
@@ -1883,7 +1883,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // plays on, and the Stop ends its copy and closes the parked output.
     let lane = "$: note('c3').s('sine').vst('rustel fixture', { gain: 0 }).fast(8)";
     engine.set_live_material(&LiveMaterial {
-        pinned: vec![lane.into()],
+        pinned: vec![(lane.into(), Language::Strudel)],
         ..closed(&[0])
     });
     play_until(&mut engine, 6, lane, 1);
@@ -1907,7 +1907,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // mode closes it. The shared lane keeps its copy for 7, whose tab names
     // the plugin. The close of 7 ends that copy.
     let shared = |documents: &[u64]| LiveMaterial {
-        pinned: vec![lane.into()],
+        pinned: vec![(lane.into(), Language::Strudel)],
         ..closed(documents)
     };
     engine.set_live_material(&shared(&[0, 6]));

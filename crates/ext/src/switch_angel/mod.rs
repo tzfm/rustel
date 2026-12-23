@@ -94,7 +94,6 @@ use rustel_core::register::{Origin, Registry};
 
 use crate::{Extension, PatternCallable, PatternState, ValueCallable};
 
-pub use acidenv::merge as acidenv_merge;
 pub use catalog::{
     OMITTED_CALLABLES, OMITTED_GLOBAL_SIDE_EFFECTS, OmittedCallable, REVIEWED_CALLABLES,
 };

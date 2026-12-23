@@ -14,14 +14,20 @@ fn non_finite_hydra_numbers_fail_before_wire_serialization() {
             "{call}: {message}"
         );
     }
-    for mark in ["_speed", "_smooth", "_offset"] {
-        let message = evaluate_error(&format!(
-            "await initHydra()\nconst values = [1,2]; values.{mark} = Infinity; osc(values).out()"
-        ));
-        assert!(
-            message.contains(&format!("a hydra array {mark} value must be finite")),
-            "{message}"
-        );
+    for (method, mark) in [
+        ("fast", "_speed"),
+        ("smooth", "_smooth"),
+        ("offset", "_offset"),
+    ] {
+        for value in ["Infinity", "-Infinity"] {
+            let message = evaluate_error(&format!(
+                "await initHydra()\nosc([1,2].{method}({value})).out()"
+            ));
+            assert!(
+                message.contains(&format!("a hydra array {mark} value must be finite")),
+                "{method}({value}): {message}"
+            );
+        }
     }
 }
 

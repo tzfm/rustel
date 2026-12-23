@@ -199,6 +199,8 @@ fn install_plugin<'js>(
             &format!("{call} expects the name of a plugin as its first argument.{forms}"),
         ));
     };
+    let example = format!(".{call}(\"ott\", {{ depth: 0.6 }})");
+    let config = super::settings(&ctx, &args.0, call, &example)?;
     let binding = with_bridge_frame(|frame: &BridgeFrame<'js>| frame.next_plugin_binding(&name))
         .flatten()
         .ok_or_else(|| {
@@ -211,7 +213,7 @@ fn install_plugin<'js>(
     let field = Field::Name(binding);
     let mut output =
         receiver.fmap_keeping_live(move |hap| Some(set_plugin_field(hap, call, &field, &name)));
-    if let Some(config) = args.0.get(1).and_then(rquickjs::Value::as_object) {
+    if let Some(config) = config {
         let mut apply_field = |key: String, value: rquickjs::Value<'js>| -> rquickjs::Result<()> {
             let slider = slider_of(&value);
             let (value, sidecar) = reify_bridged(&ctx, &value)?;
@@ -231,10 +233,7 @@ fn install_plugin<'js>(
             // when `cc` holds a plain JS map rather than a scalar or pattern,
             // so patterns and live `slider()` bindings work on every CC.
             if key == "cc"
-                && !value.is_function()
-                && !value.is_array()
-                && unwrap_pattern(&value).is_none()
-                && let Some(cc_map) = value.as_object()
+                && let Some(cc_map) = super::written_object(&value)
             {
                 for cc_entry in cc_map.props::<String, rquickjs::Value>() {
                     let (cc_key, cc_value) = cc_entry?;
@@ -717,6 +716,25 @@ mod tests {
             )
             .expect_err("two words are no plugin name");
         assert!(error.contains("single quotes: 'serum 2'"), "{error}");
+    }
+
+    /// A pattern, a list and a function are objects to JavaScript. Their own
+    /// properties are no settings, and a number or a text has none.
+    #[test]
+    fn the_settings_of_a_call_are_one_written_object() {
+        let runtime = runtime();
+        for settings in [
+            "\"0.5\"", "sine", "[0.5]", "x => x", "0.5", "'dark'", "true",
+        ] {
+            for (call, name) in [("vst", "ott"), ("talkit", "hello")] {
+                let score = format!("s(\"bd\").{call}('{name}', {settings})");
+                let error = runtime
+                    .evaluate_score(&score, &TranspileOptions::default())
+                    .expect_err(&score);
+                let said = format!("{call} expects an object as its second argument");
+                assert!(error.contains(&said), "{score}: {error}");
+            }
+        }
     }
 
     /// Mondo passes every argument as a pattern, so a plugin name arrives

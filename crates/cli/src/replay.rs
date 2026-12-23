@@ -188,7 +188,7 @@ pub(super) fn run_replay(
     // including saves that did not parse.
     let mut sounds: Vec<String> = Vec::new();
     for save in &script.saves {
-        for name in rustel_runtime::sounds::in_score(&save.source) {
+        for name in rustel_runtime::sounds::to_warm(&language.as_strudel(&save.source), false) {
             if !sounds.contains(&name) {
                 sounds.push(name);
             }
@@ -220,7 +220,7 @@ pub(super) fn run_replay(
                 || format!("warning: the sample library is unavailable - {error}"),
             );
         }
-        session.prefetch_sounds(&sounds);
+        session.warm_sounds(&sounds);
         let (_, timed_out) = session.wait_for_sample_loads(std::time::Duration::from_secs(60));
         let until = duration;
         let timeline = plan.export_timeline(until);

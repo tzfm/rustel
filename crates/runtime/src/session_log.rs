@@ -130,6 +130,8 @@ pub struct SessionRecorder {
     /// The revision of the last source recorded as installed: what a replay
     /// of the tape plays at its end.
     sounding: Option<String>,
+    /// The language the header names: a save in another one names its own.
+    language: Language,
 }
 
 impl SessionRecorder {
@@ -196,8 +198,8 @@ impl SessionRecorder {
         // carries it) and the tempo (a score sets its own with `setCpm`).
         // `baseline_cps` appears only when the CLI was started with a tempo
         // that is not the engine default, the one case a replay cannot
-        // otherwise reconstruct. `language` appears only when the saves are
-        // not Strudel: a replay reads each save in it.
+        // otherwise reconstruct. `language` appears only when it is not
+        // Strudel: a replay reads each save in it that names no other.
         let mut header = serde_json::json!({
             "version": 2,
             "recorded": iso8601_utc(unix_now()),
@@ -219,6 +221,7 @@ impl SessionRecorder {
             saves: 0,
             seen: HashMap::new(),
             sounding: None,
+            language,
         };
         // Which engine produced the tape matters for a bug report and not at
         // all for a replay, so it rides with the diagnostics rather than in
@@ -258,23 +261,27 @@ impl SessionRecorder {
     /// constantly, and a reference costs a few bytes where the score would
     /// cost kilobytes - while keeping every line independently decodable,
     /// which a diff never would.
+    ///
+    /// The save is in the language of the tape.
     pub fn record_save(&mut self, at: f64, status: SaveStatus, source: &str, error: Option<&str>) {
-        self.record_save_via(at, status, source, error, None);
+        self.record_save_via(at, status, source, self.language, error, None);
     }
 
-    /// A save that no keystroke made: `via` says what did - `"slider"` for a
-    /// control that moved the running score's literal, `"stop"` for the
-    /// silence a stop installs. A reader that does not care treats it as
-    /// any other save, which is what it sounded like.
+    /// A save in a language of its own, or one that no keystroke made: `via`
+    /// says what did - `"slider"` for a control that moved the running
+    /// score's literal, `"stop"` for the silence a stop installs. A reader
+    /// that does not care treats it as any other save, which is what it
+    /// sounded like.
     pub fn record_save_via(
         &mut self,
         at: f64,
         status: SaveStatus,
         source: &str,
+        language: Language,
         error: Option<&str>,
         via: Option<&str>,
     ) {
-        let _ = self.try_record_save_via(at, status, source, error, via);
+        let _ = self.try_record_save_via(at, status, source, language, error, via);
     }
 
     /// Checked recording for the initial snapshot of a new tape. A caller
@@ -284,6 +291,7 @@ impl SessionRecorder {
         at: f64,
         status: SaveStatus,
         source: &str,
+        language: Language,
         error: Option<&str>,
         via: Option<&str>,
     ) -> Result<(), String> {
@@ -297,6 +305,9 @@ impl SessionRecorder {
         });
         if let Some(via) = via {
             record["via"] = serde_json::Value::String(via.to_owned());
+        }
+        if language != self.language {
+            record["language"] = serde_json::json!(language.extension());
         }
         let hash = source_revision(source);
         match self.seen.get(&hash) {
@@ -420,7 +431,9 @@ pub struct SessionScript {
     /// The tempo the CLI started with, if the recording carried one. A score
     /// that calls `setCpm` sets its own and this is not it.
     pub baseline_cps: Option<f64>,
-    /// The language of each save. A tape that names none is Strudel.
+    /// The language of each save. A tape whose header names none is Strudel,
+    /// and so is one with a save in another language than its header: each
+    /// save is then the Strudel score that plays the same.
     pub language: Language,
     pub saves: Vec<SessionSave>,
     /// Diagnostics kept alongside the saves (debug recordings only).
@@ -486,7 +499,17 @@ impl SessionScript {
             return Err(no_tape(format!("is not a {} session file", product::NAME)));
         }
 
+        let named_language = |record: &serde_json::Value| {
+            let name = record.get("language").and_then(|name| name.as_str())?;
+            Some(
+                name.parse::<Language>()
+                    .map_err(|error| RuntimeError::Message(format!("{}: {error}", path.display()))),
+            )
+        };
+        let language = named_language(&header).transpose()?.unwrap_or_default();
+
         let mut saves = Vec::new();
+        let mut languages = Vec::new();
         let mut logs = 0usize;
         let mut controls = Vec::new();
         for line_number in 2.. {
@@ -503,22 +526,26 @@ impl SessionScript {
             };
             match record.get("kind").and_then(|kind| kind.as_str()) {
                 Some("save") => {
-                    let source = if let Some(reference) =
-                        record.get("ref").and_then(|reference| reference.as_u64())
-                    {
+                    let source = if let Some(reference) = record.get("ref") {
                         // A reference names an earlier save by position on
-                        // the tape and shares its body; a dangling one is a
-                        // corrupt line.
-                        let Some(earlier) = saves.get(reference as usize) else {
+                        // the tape and shares its body. One that names none
+                        // is a corrupt line.
+                        let earlier: Option<&SessionSave> = reference
+                            .as_u64()
+                            .and_then(|at| saves.get(usize::try_from(at).ok()?));
+                        let Some(earlier) = earlier else {
                             return Err(no_tape(format!(
-                                "line {line_number}: ref {reference} points past the saves before it"
+                                "line {line_number}: ref {reference} names no save before it"
                             )));
                         };
-                        let earlier: &SessionSave = earlier;
                         Arc::clone(&earlier.source)
                     } else {
+                        // Without its place, the references after it would
+                        // name other saves.
                         let Some(source) = record.get("source").and_then(|s| s.as_str()) else {
-                            continue;
+                            return Err(no_tape(format!(
+                                "line {line_number}: the save holds no score"
+                            )));
                         };
                         let decoded = decode_base64(source)
                             .map_err(|error| no_tape(format!("line {line_number}: {error}")))?;
@@ -527,6 +554,7 @@ impl SessionScript {
                         })?;
                         Arc::from(decoded)
                     };
+                    languages.push(named_language(&record).transpose()?.unwrap_or(language));
                     saves.push(SessionSave {
                         at: record.get("t").and_then(|t| t.as_f64()).unwrap_or(0.0),
                         status: record
@@ -566,6 +594,12 @@ impl SessionScript {
         if saves.is_empty() && !allow_empty {
             return Err(no_tape("holds no saves to replay".into()));
         }
+        let language = if languages.iter().all(|save| *save == language) {
+            language
+        } else {
+            to_strudel(&mut saves, &languages);
+            Language::Strudel
+        };
         Ok(Self {
             keeps: header
                 .get("keeps")
@@ -581,12 +615,7 @@ impl SessionScript {
                 .get("baseline_cps")
                 .or_else(|| header.get("cps"))
                 .and_then(|c| c.as_f64()),
-            language: match header.get("language").and_then(|name| name.as_str()) {
-                Some(name) => name.parse().map_err(|error| {
-                    RuntimeError::Message(format!("{}: {error}", path.display()))
-                })?,
-                None => Language::Strudel,
-            },
+            language,
             saves,
             logs,
             controls,
@@ -652,6 +681,10 @@ impl SessionScript {
             if let Some(via) = &save.via {
                 record["via"] = serde_json::Value::String(via.clone());
             }
+            // The silence of a stop is Strudel on every tape.
+            if self.language != Language::Strudel && &*save.source == STOP_SOURCE {
+                record["language"] = serde_json::json!(Language::Strudel.extension());
+            }
             let hash = source_revision(&save.source);
             match seen.get(&hash) {
                 Some(earlier) => record["ref"] = serde_json::Value::from(*earlier),
@@ -687,6 +720,20 @@ impl SessionScript {
             .enumerate()
             .rev()
             .find(|(_, save)| save.at <= at && save.installed())
+    }
+}
+
+/// Write each of `saves` in Strudel, from the language it was recorded in.
+/// Saves that share a text still share it.
+fn to_strudel(saves: &mut [SessionSave], languages: &[Language]) {
+    let mut twins: HashMap<(Arc<str>, Language), Arc<str>> = HashMap::new();
+    for (save, &language) in saves.iter_mut().zip(languages) {
+        if language != Language::Strudel {
+            let twin = twins
+                .entry((Arc::clone(&save.source), language))
+                .or_insert_with_key(|(source, language)| language.as_strudel(source).into());
+            save.source = Arc::clone(twin);
+        }
     }
 }
 
@@ -984,6 +1031,31 @@ mod tests {
         );
     }
 
+    /// A set that switches languages reads as one Strudel set. The same text
+    /// in another language is another score.
+    #[test]
+    fn a_tape_that_mixes_languages_reads_as_strudel() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mixed.rustel-session");
+        let mut recorder =
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Mini)
+                .unwrap();
+        for (at, source, language) in [
+            (0.0, "bd sd", Language::Mini),
+            (1.0, "s(\"hh\")", Language::Strudel),
+            (2.0, "bd sd", Language::Mini),
+            (3.0, "bd sd", Language::Mondo),
+        ] {
+            recorder.record_save_via(at, SaveStatus::Installed, source, language, None, None);
+        }
+        let script = SessionScript::load(&path).unwrap();
+        assert_eq!(script.language, Language::Strudel);
+        let played: Vec<&str> = script.saves.iter().map(|save| &*save.source).collect();
+        let mini = Language::Mini.as_strudel("bd sd");
+        let mondo = Language::Mondo.as_strudel("bd sd");
+        assert_eq!(played, [&*mini, "s(\"hh\")", &*mini, &*mondo]);
+    }
+
     /// A tape ends on the last source recorded as installed, whether it was
     /// written out or as a reference; a rejected save in debug mode does not
     /// change it.
@@ -1134,6 +1206,7 @@ mod tests {
                 0.0,
                 SaveStatus::Installed,
                 "$: s(\"bd\")",
+                Language::Strudel,
                 None,
                 Some("session"),
             )
@@ -1170,6 +1243,7 @@ mod tests {
                                 0.0,
                                 SaveStatus::Installed,
                                 &format!("source {index}"),
+                                Language::Strudel,
                                 None,
                                 Some("session"),
                             )
@@ -1231,6 +1305,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
     }
 
+    /// A save that cannot be read stops the load: dropped, it would shift
+    /// every reference after it to another score.
+    #[test]
+    fn a_save_with_no_score_stops_the_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("corrupt.rustel-session");
+        let score = encode_base64(b"s('bd')");
+        for corrupt in [
+            r#""ref":99"#,
+            r#""ref":-1"#,
+            r#""ref":0.5"#,
+            r#""ref":"0""#,
+            r#""ref":true"#,
+            r#""source":1"#,
+            r#""status":"installed""#,
+        ] {
+            let tape = format!(
+                "{{\"version\":2}}\n\
+                 {{\"t\":0,\"kind\":\"save\",\"source\":\"{score}\"}}\n\
+                 {{\"t\":1,\"kind\":\"save\",{corrupt}}}\n"
+            );
+            std::fs::write(&path, tape).unwrap();
+            let error = SessionScript::load(&path).expect_err(corrupt).to_string();
+            assert!(error.contains("line 3: "), "{corrupt}: {error}");
+        }
+    }
+
     #[test]
     fn failed_checked_and_ordinary_saves_never_advance_reference_indices() {
         let directory = tempfile::tempdir().unwrap();
@@ -1250,12 +1351,20 @@ mod tests {
                     0.0,
                     SaveStatus::Installed,
                     "same source",
+                    Language::Strudel,
                     None,
                     Some("session")
                 )
                 .is_err()
         );
-        recorder.record_save_via(0.0, SaveStatus::Installed, "another source", None, None);
+        recorder.record_save_via(
+            0.0,
+            SaveStatus::Installed,
+            "another source",
+            Language::Strudel,
+            None,
+            None,
+        );
         assert!(
             recorder
                 .try_record_control(0.0, serde_json::json!({ "fader_db": 0.0 }))
@@ -1267,10 +1376,24 @@ mod tests {
 
         recorder.file = OpenOptions::new().append(true).open(&path).unwrap();
         recorder
-            .try_record_save_via(1.0, SaveStatus::Installed, "same source", None, None)
+            .try_record_save_via(
+                1.0,
+                SaveStatus::Installed,
+                "same source",
+                Language::Strudel,
+                None,
+                None,
+            )
             .unwrap();
         recorder
-            .try_record_save_via(2.0, SaveStatus::Installed, "same source", None, None)
+            .try_record_save_via(
+                2.0,
+                SaveStatus::Installed,
+                "same source",
+                Language::Strudel,
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(recorder.saves(), 2);
         let text = std::fs::read_to_string(&path).unwrap();

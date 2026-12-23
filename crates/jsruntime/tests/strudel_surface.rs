@@ -243,6 +243,8 @@ fn standin_globals_signals_and_methods_log_once_and_keep_scores_running() {
     let base = eval_and_show(&runtime, "s('bd sd')");
     let chained = eval_and_show(&runtime, "s('bd sd').rawdsp()._rawdsp().rawdsp()");
     assert_eq!(chained, base);
+    // Their free form keeps the pattern that comes last.
+    assert_eq!(eval_and_show(&runtime, "rawdsp(1, s('bd sd'))"), base);
     let logs = runtime.take_logs();
     assert_eq!(
         logs.iter()

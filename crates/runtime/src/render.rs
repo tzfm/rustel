@@ -116,6 +116,10 @@ fn scalar_event_at(
     origin: u64,
     floor: f64,
 ) -> Result<rustel_audio::OnsetEvent, rustel_voice::VoiceError> {
+    let non_finite = onset.non_finite_control.as_ref();
+    if let Some(control) = non_finite.filter(|control| !control.sample_only) {
+        return Err(control.refusal().into());
+    }
     let cps = onset.cps_or(cps);
     let owned_value;
     let value: &serde_json::Value = match &onset.value {
@@ -146,16 +150,19 @@ fn scalar_event_at(
         origin,
         floor,
     )
-    .map(|mut event| {
+    .and_then(|mut event| {
+        if let Some(control) = non_finite.filter(|_| event.sample.is_some()) {
+            return Err(control.refusal().into());
+        }
         event.controls.preview_epoch = value
             .get("__rustelPreview")
             .and_then(serde_json::Value::as_f64)
             .filter(|epoch| (1.0..=9_007_199_254_740_991.0).contains(epoch) && epoch.fract() == 0.0)
             .map(|epoch| epoch as u64)
             .unwrap_or(0);
-        event
+        Ok(event
             .with_generation(onset.generation)
-            .with_ui_visuals(onset.ui_visuals)
+            .with_ui_visuals(onset.ui_visuals))
     })
 }
 
@@ -187,19 +194,8 @@ fn tallied_scalar_event(
     let convert = || {
         let cycle = onset_cycle(onset, cps);
         let time = onset.target_time;
-        if let Some(control) = onset
-            .non_finite_control
-            .as_ref()
-            .filter(|control| !control.sample_only)
-        {
-            return Err(control.refusal());
-        }
-        let event = scalar_event_at(onset, time, cycle, sample_rate, cps, samples, origin, 0.0)
-            .map_err(|error| error.to_string())?;
-        match &onset.non_finite_control {
-            Some(control) if event.sample.is_some() => Err(control.refusal()),
-            _ => Ok(event),
-        }
+        scalar_event_at(onset, time, cycle, sample_rate, cps, samples, origin, 0.0)
+            .map_err(|error| error.to_string())
     };
     let Some(tally) = tally else {
         return convert();
@@ -609,6 +605,7 @@ impl rustel_voice::SampleLookup for ConvertedLookup<'_> {
         resolve,
         time_stretch,
         note_range,
+        wavetable_name,
         bus_names,
         insert_param,
         insert_speech,
@@ -660,6 +657,7 @@ impl rustel_voice::SampleLookup for PlannedLookup<'_> {
         resolve,
         time_stretch,
         note_range,
+        wavetable_name,
         bus_names,
         insert_speech,
         csound,
@@ -1535,6 +1533,7 @@ impl<'a> ProbeLookup<'a> {
 impl rustel_voice::SampleLookup for ProbeLookup<'_> {
     crate::delegate_sample_lookup_methods!(
         inner;
+        wavetable_name,
         bus_names,
         insert,
         insert_param,

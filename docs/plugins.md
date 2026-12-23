@@ -235,6 +235,8 @@ it leaves the output.
 - `.vsti()` gives the plugin the pitch, the `velocity` and the length of each
   note. The `s` of the note makes no sound. One plugin copy holds 128 notes
   at one time, one for each key.
+- `clip` changes the length of the note. `attack`, `decay`, `sustain` and
+  `release` do nothing on an instrument: set the envelope in its parameters.
 - Each `.vst()` call adds one effect to the chain, in call order. A chain
   holds 4 effects at most.
 - `.vst()` with an instrument, or `.vsti()` with an effect, plays the note
@@ -405,7 +407,9 @@ that is not ready prints one `waiting:` line, and the last score plays on.
 waits for its plugin copies.
 
 Memory grows with the number of chains. The Studio memory viewer lists each
-loaded plugin with its copies and its load time. The row of a plugin with a
+loaded plugin with its copies and its load time. A bundle loads as one, with
+all its plugins. The plugins with a copy come first, and the list leaves the
+others out when it has no room for them. The row of a plugin with a
 latency above 0 also shows the largest latency of its copies since the plugin
 loaded, as `latency 1024 samples`. The last copy of each preset at each
 sample rate counts, also after the copy ends. `rustel vst` shows no latency,
@@ -571,8 +575,9 @@ and a faulted copy plays silence to the end of the run.
 ## Where the audio runs
 
 The plugin audio runs in the rustel process, as in most DAWs. Each plugin
-gets 128 frames at most in one call. For a plugin crash, see
-[Faults and new tries](#faults-and-new-tries).
+gets 128 frames at most in one call. An instrument gets a new call at each
+start and end of a note, because some instruments miss a note inside a call.
+For a plugin crash, see [Faults and new tries](#faults-and-new-tries).
 
 A light set runs each plugin on the audio thread, one after the other. A
 heavy set spreads its plugin chains over plugin workers, as live FX

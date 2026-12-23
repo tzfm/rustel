@@ -13,6 +13,7 @@ global always combinator always
 global amp control
 global analyze control
 global anchor control
+global angle control
 global apply combinator apply
 global applyN combinator applyN
 global ar combinator ar
@@ -492,6 +493,7 @@ global gat control
 global gate control
 global grab combinator grab
 global group control
+global h control
 global harmonic control
 global hbrick control
 global hcutoff control
@@ -679,6 +681,7 @@ global pwr control
 global pwrate control
 global pws control
 global pwsweep control
+global r control
 global rand signal
 global rand2 signal
 global randcat choose cycles
@@ -825,6 +828,7 @@ global voice control
 global voicing combinator voicing
 global voicings combinator voicings
 global vowel control
+global w control
 global warp control
 global warpatt control
 global warpattack control
@@ -871,7 +875,9 @@ global wtskew control
 global wtsus control
 global wtsustain control
 global wtsync control
+global x control
 global xsdelay control
+global y control
 global zcrush control
 global zdelay control
 global zmod control
@@ -906,6 +912,7 @@ method amp control amp
 method analyze control analyze
 method anchor control anchor
 method and composer and
+method angle control angle
 method apply registered apply
 method applyN registered applyN
 method ar registered ar
@@ -1389,6 +1396,7 @@ method grab registered grab
 method group control group
 method gt composer gt
 method gte composer gte
+method h control h
 method hard distort hard
 method harmonic control harmonic
 method hbrick control hbrick
@@ -1593,6 +1601,7 @@ method pwr control pwrate
 method pwrate control pwrate
 method pws control pwsweep
 method pwsweep control pwsweep
+method r control r
 method range registered range
 method range2 registered range2
 method rangex registered rangex
@@ -1739,6 +1748,7 @@ method voice control voice
 method voicing registered voicing
 method voicings registered voicings
 method vowel control vowel
+method w control w
 method warp control warp
 method warpatt control warpattack
 method warpattack control warpattack
@@ -1783,7 +1793,9 @@ method wtskew control wtskew
 method wtsus control wtsustain
 method wtsustain control wtsustain
 method wtsync control wtsync
+method x control x
 method xsdelay control xsdelay
+method y control y
 method zcrush control zcrush
 method zdelay control zdelay
 method zmod control zmod

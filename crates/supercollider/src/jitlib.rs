@@ -3,15 +3,16 @@
 //! `NetAddr`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::dsp::PersistentNodeSpec;
+use crate::event_tree::EventPattern;
 use crate::lexer::{Diagnostic, Span};
-use crate::pattern::{EventPatternSpec, MaterializedEvent};
 use crate::ugen::SynthGraph;
 
 /// Maximum distinct `Ndef` proxies tracked per `.scd` score.
 const MAX_NDEFS: usize = 64;
-/// Maximum `\filter` slots per `Ndef` proxy.
+/// Maximum `\filter` slots, and maximum `\set` slots, per `Ndef` proxy.
 const MAX_NDEF_FILTERS: usize = 16;
 /// Maximum stored parameters per `Ndef` proxy.
 const MAX_NDEF_PARAMS: usize = 128;
@@ -19,8 +20,6 @@ const MAX_NDEF_PARAMS: usize = 128;
 pub(crate) const MAX_JIT_ENTRIES: usize = 128;
 /// Maximum `MIDIdef` or `OSCdef` registrations tracked per score.
 pub(crate) const MAX_BRIDGE_DEFS: usize = 64;
-/// Base execution order for `Ndef` nodes so they never collide with `ServerState` tree orders.
-pub(crate) const NDEF_ORDER_BASE: i32 = 20_000;
 
 /// One `Ndef(\name)` proxy slot supporting live `fadeTime` crossfading,
 /// indexed `\filter -> { |in| ... }` chains, and `<>>` audio-bus routing.
@@ -30,6 +29,8 @@ pub struct NdefEntry {
     pub graph: Option<SynthGraph>,
     /// Ordered filter slots (`Ndef(\fx)[1] = \filter -> { |in| ... }`).
     pub filters: Vec<(usize, SynthGraph)>,
+    /// Patterns that set the controls (`Ndef(\x)[1] = \set -> Pbind(...)`), by slot.
+    pub patterns: Vec<(usize, Arc<EventPattern>)>,
     /// Live parameter overrides (`Ndef(\x).set(\freq, 220)` / `.xset(...)`).
     pub params: Vec<(String, f64)>,
     pub fade_time_secs: f64,
@@ -40,14 +41,17 @@ pub struct NdefEntry {
     /// Optional explicit input audio bus assigned when another proxy routes into this one.
     pub routed_in_bus: Option<usize>,
     pub order: i32,
+    /// The first statement that names the proxy.
+    pub span: Span,
 }
 
 impl NdefEntry {
-    pub fn new(name: String, order: i32) -> Self {
+    pub fn new(name: String, order: i32, span: Span) -> Self {
         Self {
             name,
             graph: None,
             filters: Vec::new(),
+            patterns: Vec::new(),
             params: Vec::new(),
             fade_time_secs: 0.02,
             gain: 1.0,
@@ -55,10 +59,12 @@ impl NdefEntry {
             routed_out_bus: None,
             routed_in_bus: None,
             order,
+            span,
         }
     }
 
     pub fn set_filter(&mut self, slot: usize, graph: SynthGraph) {
+        self.patterns.retain(|(s, _)| *s != slot);
         if let Some(existing) = self.filters.iter_mut().find(|(s, _)| *s == slot) {
             existing.1 = graph;
         } else if self.filters.len() < MAX_NDEF_FILTERS {
@@ -67,8 +73,17 @@ impl NdefEntry {
         }
     }
 
+    pub fn set_pattern(&mut self, slot: usize, pattern: Arc<EventPattern>) {
+        self.clear_filter(slot);
+        if self.patterns.len() < MAX_NDEF_FILTERS {
+            self.patterns.push((slot, pattern));
+        }
+    }
+
+    /// Empty a slot, whether it holds a filter or a pattern.
     pub fn clear_filter(&mut self, slot: usize) {
         self.filters.retain(|(s, _)| *s != slot);
+        self.patterns.retain(|(s, _)| *s != slot);
     }
 
     pub fn set_params(&mut self, updates: &[(String, f64)]) {
@@ -91,7 +106,7 @@ impl NdefEntry {
             params: self.params.clone(),
             gain: self.gain,
             fade_time_secs: self.fade_time_secs,
-            order: NDEF_ORDER_BASE.saturating_add(self.order),
+            order: self.order,
         })
     }
 }
@@ -151,9 +166,8 @@ pub struct MidiOutHandle {
 pub struct JitState {
     pub proxy_space_active: bool,
     pub ndefs: HashMap<String, NdefEntry>,
-    pub pdefs: HashMap<String, EventPatternSpec>,
+    pub pdefs: HashMap<String, Arc<EventPattern>>,
     pub pdef_quants: HashMap<String, f64>,
-    pub tdefs: HashMap<String, Vec<MaterializedEvent>>,
     pub midi_defs: Vec<MidiDefSpec>,
     pub osc_defs: Vec<OscDefSpec>,
     next_order: i32,
@@ -170,8 +184,10 @@ impl JitState {
             }
             let order = self.next_order;
             self.next_order = self.next_order.saturating_add(20);
-            self.ndefs
-                .insert(name.to_owned(), NdefEntry::new(name.to_owned(), order));
+            self.ndefs.insert(
+                name.to_owned(),
+                NdefEntry::new(name.to_owned(), order, span),
+            );
         }
         Ok(self
             .ndefs

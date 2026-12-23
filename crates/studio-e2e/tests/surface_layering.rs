@@ -48,7 +48,7 @@ fn sheets_take_one_anothers_place() {
     );
     assert_eq!(
         studio.status(),
-        "theme - type to search · ←/→/↑/↓ preview · Enter keep · Esc back"
+        "theme - type to search · ←/→/↑/↓ preview · Enter or Esc keep"
     );
 
     // Esc from the survivor hands the keys back; nothing resurfaces.

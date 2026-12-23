@@ -266,6 +266,19 @@ fn sliced_value(slices: &Value, index: &Value, value: &Value) -> Value {
 /// Cuts each `pattern` event into `slices` parts, or at the listed bounds, and
 /// plays the part each `indices` event names; steps are those of `indices`.
 pub fn slice<P: PatOps>(pattern: &P, slices: &P, indices: &P) -> P {
+    match (
+        pattern.as_pure_view(),
+        slices.as_pure_view(),
+        indices.as_pure_view(),
+    ) {
+        (Some(pattern), Some(slices), Some(indices)) => {
+            P::from_pure_view(slice_inner(&pattern, &slices, &indices))
+        }
+        _ => slice_inner(pattern, slices, indices),
+    }
+}
+
+fn slice_inner<P: PatOps>(pattern: &P, slices: &P, indices: &P) -> P {
     let pattern = pattern.clone();
     let indices = indices.clone();
     let steps = indices.pat_steps();
@@ -297,7 +310,7 @@ pub fn group_mod<P: PatOps>(pat: &P, modulator: &P) -> P {
     let voices = pat.map_haps_native_static(|hap| Some(hap.clone().without_outputs()));
     let groups = voices.fmap(|note| {
         let mut marks = vec![("dough".into(), Value::Str("update_group".into()))];
-        if let Value::Object(note) = note
+        if let Value::Object(note) = crate::materialize_js_value(note)
             && let Some(group) = note.get("group")
         {
             marks.push(("group".into(), group.clone()));
@@ -310,6 +323,13 @@ pub fn group_mod<P: PatOps>(pat: &P, modulator: &P) -> P {
 }
 
 pub fn scrub<P: PatOps>(pattern: &P, begins: &P) -> P {
+    match (pattern.as_pure_view(), begins.as_pure_view()) {
+        (Some(pattern), Some(begins)) => P::from_pure_view(scrub_inner(&pattern, &begins)),
+        _ => scrub_inner(pattern, begins),
+    }
+}
+
+fn scrub_inner<P: PatOps>(pattern: &P, begins: &P) -> P {
     let pattern = pattern.clone();
     begins.outer_bind(move |value| {
         let (begin, multiplier) = match value {
@@ -512,30 +532,37 @@ pub fn ribbon<P: PatOps>(pat: &P, offset: Fraction, cycles: Fraction) -> P {
 /// A window outside the native fraction range refuses as
 /// `NativeFraction { operation: "bite" }`.
 pub fn bite<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
+    match (pat.as_pure_view(), npat.as_pure_view(), ipat.as_pure_view()) {
+        (Some(pat), Some(npat), Some(ipat)) => P::from_pure_view(bite_inner(&pat, &npat, &ipat)),
+        _ => bite_inner(pat, npat, ipat),
+    }
+}
+
+fn bite_inner<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
     let pairs = ipat.app_left_with(npat.clone(), |i, n| Value::list(vec![i.clone(), n.clone()]));
     let pat = pat.clone();
     pairs.squeeze_bind(move |v| {
         let Value::List(items) = v else {
             return P::pat_silence();
         };
-        let (Some(i), Some(n)) = (
-            items.first().and_then(crate::register::value_to_fraction),
-            items.get(1).and_then(crate::register::value_to_fraction),
-        ) else {
-            return P::pat_silence();
-        };
-        if n <= Fraction::ZERO {
-            return P::pat_query_error("bite needs a slice count above 0".into());
-        }
-        let window = || {
-            let a = i.checked_div(n)?.checked_rem(Fraction::ONE)?;
-            let b = a.checked_add(Fraction::ONE.checked_div(n)?)?;
-            Some((a, b))
-        };
-        let Some((a, b)) = window() else {
-            return native_fraction_refusal("bite");
-        };
-        pat.zoom(a, b)
+        crate::register::timed("bite", || {
+            let i = crate::register::time(items.first())?;
+            let n = crate::register::time(items.get(1))?;
+            if n <= Fraction::ZERO {
+                return Ok(P::pat_query_error(
+                    "bite needs a slice count above 0".into(),
+                ));
+            }
+            let window = || {
+                let a = i.checked_div(n)?.checked_rem(Fraction::ONE)?;
+                let b = a.checked_add(Fraction::ONE.checked_div(n)?)?;
+                Some((a, b))
+            };
+            Ok(match window() {
+                Some((a, b)) => pat.zoom(a, b),
+                None => native_fraction_refusal("bite"),
+            })
+        })
     })
 }
 
@@ -545,6 +572,13 @@ pub fn bite<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
 /// cycles of `pat` in order, each squeezed into one onset. An onset is a hap
 /// with a value not loosely equal to 0.
 pub fn isobite<P: PatOps>(pat: &P, structure: &P) -> P {
+    match (pat.as_pure_view(), structure.as_pure_view()) {
+        (Some(pat), Some(structure)) => P::from_pure_view(isobite_inner(&pat, &structure)),
+        _ => isobite_inner(pat, structure),
+    }
+}
+
+fn isobite_inner<P: PatOps>(pat: &P, structure: &P) -> P {
     let count = structure.cycle_onset_count();
     let pat = pat.clone();
     let sped = count.inner_bind(move |n| match crate::register::value_to_fraction(n) {
@@ -2309,6 +2343,14 @@ pub fn superdirt<P: PatOps>(pat: &P, port: f64, bus_port: Option<f64>) -> P {
     compose(&routed, &P::pat_pure(marker), ComposeOp::Set, Alignment::In)
 }
 
+/// The controls of one event: its object, or `{ value }` for any other value.
+fn controls_of(value: &Value) -> crate::OrderedMap {
+    match crate::materialize_js_value(value) {
+        Value::Object(controls) => controls,
+        value => crate::OrderedMap::from_entries([("value".to_string(), value)]),
+    }
+}
+
 /// `.sdbus(busid, control_name, busval)` - bind a SuperDirt control to a
 /// SuperCollider control bus so it can change while a note is sounding.
 ///
@@ -2352,10 +2394,7 @@ pub fn sdbus<P: PatOps>(pat: &P, bus_id: &Value, control_name: &Value, bus_val: 
     let bus_key = format!("^{canonical}");
     let bus_pair = Value::list(vec![bus_id.clone(), bus_val.clone()]);
     pat.fmap(move |value| {
-        let mut controls = match value {
-            Value::Object(controls) => controls.clone(),
-            other => crate::OrderedMap::from_entries([("value".to_string(), other.clone())]),
-        };
+        let mut controls = controls_of(value);
         controls.insert(control_key.clone(), bus_ref.clone());
         controls.insert(bus_key.clone(), bus_pair.clone());
         Value::Object(controls)
@@ -2370,10 +2409,7 @@ pub fn csound<P: PatOps>(pat: &P, instrument: &Value, midi: bool) -> P {
         instrument.clone()
     };
     pat.fmap(move |value| {
-        let mut controls = match value {
-            Value::Object(controls) => controls.clone(),
-            value => crate::OrderedMap::from_entries([("value".to_string(), value.clone())]),
-        };
+        let mut controls = controls_of(value);
         let (route, previous) = if midi {
             ("csoundm", "csound")
         } else {
@@ -2393,10 +2429,7 @@ pub fn scsynth<P: PatOps>(pat: &P, instrument: &Value) -> P {
         instrument.clone()
     };
     pat.fmap(move |value| {
-        let mut controls = match value {
-            Value::Object(controls) => controls.clone(),
-            value => crate::OrderedMap::from_entries([("value".to_string(), value.clone())]),
-        };
+        let mut controls = controls_of(value);
         controls.insert("scsynth".to_string(), instrument.clone());
         Value::Object(controls)
     })
@@ -2666,7 +2699,9 @@ pub fn scale<P: PatOps>(pat: &P, scale_arg: Value) -> P {
             return pat.map_pitch_haps_native(move |_| {
                 let shown = shown.clone();
                 crate::signal_query_error(move || {
-                    format!("scaleName.replaceAll is not a function (scale: {shown})")
+                    format!(
+                        "scale() takes a name such as \"C:minor\", got {shown}. Write \":\" for each space in a name, as in \"C:minor:pentatonic\""
+                    )
                 });
                 None
             });
@@ -2772,7 +2807,9 @@ pub fn scale_owned<P: PatOps>(pat: P, scale_arg: Value) -> P {
             return pat.map_pitch_haps_native(move |_| {
                 let shown = shown.clone();
                 crate::signal_query_error(move || {
-                    format!("scaleName.replaceAll is not a function (scale: {shown})")
+                    format!(
+                        "scale() takes a name such as \"C:minor\", got {shown}. Write \":\" for each space in a name, as in \"C:minor:pentatonic\""
+                    )
                 });
                 None
             });

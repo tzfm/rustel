@@ -41,7 +41,7 @@ pub(super) const MIDIMAP: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "midimaps({ lead: { lpf: 74 } })\nnote(\"c3 e3 g3\").midi().midimap(\"lead\").lpf(\"400 800 1600 3200\")",
+            "midimaps({ lead: { lpf: 74 } })\nnote(\"c3 e3 g3 b3\").midi().midimap(\"lead\").lpf(\"400 800 1600 3200\")",
         ],
         tags: &["control", "midi"],
         no_autocomplete: false,

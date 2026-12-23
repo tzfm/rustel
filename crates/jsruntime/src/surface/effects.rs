@@ -178,7 +178,7 @@ fn primitive_or_pattern_text(value: &rquickjs::Value<'_>) -> Option<String> {
 /// exception would be reported as the next failure in a shared runtime. So
 /// the failure is discarded, and any exception it raised is fetched and
 /// dropped.
-fn quiet<'js, T>(ctx: &rquickjs::Ctx<'js>, result: rquickjs::Result<T>) -> Option<T> {
+pub(crate) fn quiet<'js, T>(ctx: &rquickjs::Ctx<'js>, result: rquickjs::Result<T>) -> Option<T> {
     match result {
         Ok(value) => Some(value),
         Err(_) => {

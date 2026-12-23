@@ -12,7 +12,7 @@ pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
     "Plays the pattern for one cycle, one time, on the next line of the grid. With a grid of 4, an update at cycle 37.3 plays cycle 40 and nothing after it. With no grid, the next cycle plays.\n\nEach update reads the cycle again, so the pattern plays once more after every update that keeps the call. Delete the call when it has played. After Play, a restart or a rewind, the count starts at cycle 0, so the pattern plays in the first cycle.",
     params: [ReferenceParam {
         name: "grid",
-        r#type: "number",
+        r#type: "number | Pattern",
         description: "the size of the grid in cycles. With 4, the pattern plays on the next multiple of 4. Defaults to 1, the next cycle.",
     }],
     examples: [
