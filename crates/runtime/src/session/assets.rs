@@ -190,6 +190,13 @@ impl Session {
     /// Checked form of [`Self::prefetch_sounds`] for clients that own their
     /// diagnostic surface and must not write behind a full-screen UI.
     pub fn prefetch_sounds_checked(&mut self, names: &[String]) -> Result<usize, RuntimeError> {
+        // A SynthDef is a sound with no file.
+        #[cfg(feature = "supercollider")]
+        let names = &{
+            let synths = self.supercollider_preset_names();
+            let sounds = names.iter().filter(|name| !synths.contains(name));
+            sounds.cloned().collect::<Vec<_>>()
+        };
         if names.is_empty() {
             return Ok(0);
         }
@@ -845,6 +852,21 @@ mod tests {
 
         use super::*;
         use crate::session::test_support::session_with_sample_origin;
+
+        #[cfg(feature = "supercollider")]
+        #[test]
+        fn a_synthdef_is_no_missing_sound() {
+            let mut session = session_with_sample_origin("http://127.0.0.1:9");
+            session.set_direct_diagnostic_logging(false);
+            session.samples = Some(Arc::new(crate::samples::SampleLibrary::empty()));
+            session
+                .evaluate("scd`SynthDef(\\bell, { SinOsc.ar(440) }).add;`; s('bell')")
+                .expect("the score installs");
+            session.prefetch_sounds(&["bell".to_owned(), "belll".to_owned()]);
+            let failures = session.take_sample_failures();
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert!(failures[0].message.contains("\"belll\""), "{failures:?}");
+        }
 
         /// Updates made while the loader is busy install at once and say nothing
         /// about the wait. Their `samples()` registrations, a warm-up and a blocking
