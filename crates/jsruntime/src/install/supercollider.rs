@@ -96,9 +96,9 @@ pub(super) fn install<'js>(
                     Ok(())
                 },
             )?;
-            let (promise, resolve, _) = rquickjs::Promise::new(&ctx)?;
-            resolve.call::<_, ()>(())?;
-            Ok(promise.into_value())
+            // The code compiles with the score, so there is nothing to wait
+            // for. Silence takes a label, as after `setcpm(30)`.
+            Ok(derive_wrapper(ctx, rustel_core::silence(), &[])?.into_value())
         }),
     )
     .map_err(|error| error.to_string())?;

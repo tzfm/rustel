@@ -47,10 +47,10 @@ fn supercollider_tagged_template_preserves_raw_backslashes_unescapes_backticks_a
     let source = r#"
         const cutoff = 1800;
         supercollider`SynthDef(\bell, { |out=0, freq=440| Out.ar(out, LPF.ar(SinOsc.ar(freq), ${cutoff}) * 0.2) }).add;`
-        scd`SynthDef(\res, { Out.ar(0, Klank.ar(\`[[440, 880], [1, 0.5], [1, 1]], Impulse.ar(1))) }).add;`
+        $: scd`SynthDef(\res, { Out.ar(0, Klank.ar(\`[[440, 880], [1, 0.5], [1, 1]], Impulse.ar(1))) }).add;`
         scd("SynthDef(\\bass, { SinOsc.ar(110) * 0.2 }).add;")
         loadSuperCollider("SynthDef(\\pad, { SinOsc.ar(220) * 0.1 }).add;")
-        note("c4 e4").scsynth("bell")
+        $: note("c4 e4").scsynth("bell")
     "#;
     let (_, effects) = runtime
         .evaluate_score_with_effects_cancellable(
