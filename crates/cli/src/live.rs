@@ -1821,7 +1821,7 @@ pub(super) fn play_live(
     // lanes that are commented out or muted. A query cannot see those lanes,
     // and their sounds would otherwise download when switched on mid-set. A
     // name in a text may be no sample at all, so a miss is not reported here.
-    let mut named: Vec<String> = rustel_runtime::sounds::to_warm(&loaded.score, false);
+    let mut named = rustel_runtime::sounds::to_warm(&language.as_strudel(&loaded.score), false);
     for name in extra_sounds {
         if !named.contains(&name) {
             named.push(name);

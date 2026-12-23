@@ -927,7 +927,7 @@ impl LiveFileProducer {
             // converts ready. An uncached file arrives later: the producer
             // never waits on a network.
             if let Some(source) = self.score_watch.take_changed_source() {
-                session.warm_sounds_in_source(&source);
+                session.warm_sounds_in_source(&self.score_watch.language().as_strudel(&source));
                 // A save back to the delivered text reaches no door of the
                 // session. The edit that waits for its plugin copies does not
                 // go in play, so its wait and its plan end here.

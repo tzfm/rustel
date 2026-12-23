@@ -1235,7 +1235,8 @@ impl App {
         let Some(library) = self.worker.library() else {
             return;
         };
-        let source = self.scenes.current().editor.source();
+        let scene = self.scenes.current();
+        let source = scene.language().as_strudel(&scene.editor.source());
         self.cache_score_imports(&source, &library);
     }
 

@@ -348,7 +348,7 @@ impl StudioEngine {
             return false;
         }
         self.look_up_imports_of(source);
-        self.warm_incoming(source);
+        self.warm_incoming(source, language);
         let followed = self.new_in_text(source, language);
         if !self.loading_among(&followed) {
             return false;
@@ -513,12 +513,13 @@ impl StudioEngine {
         }
     }
 
-    /// The text of an edit held for its sounds or its plugin copies.
-    pub(super) fn waiting_source(&self) -> Option<&str> {
+    /// The text of an edit held for its sounds or its plugin copies, and
+    /// its language.
+    pub(super) fn waiting_source(&self) -> Option<(&str, Language)> {
         self.load
             .held_edit
             .as_ref()
-            .map(|held| held.source.as_str())
+            .map(|held| (held.source.as_str(), held.language))
     }
 
     /// A start whose cycle zero waits for its first window's sounds.
@@ -697,7 +698,7 @@ impl StudioEngine {
         live.device.set_generation(generation, 0, TakeoverCut::None);
         live.initial_start_generation = Some(generation);
         live.audition_owned = false;
-        self.warm_source(source, STARTUP_SAMPLE_WARM_BUDGET)?;
+        self.warm_source(source, language, STARTUP_SAMPLE_WARM_BUDGET)?;
         self.note_install_for_played(generation, mark.preview, source);
         self.follow_start(source, language)?;
         #[cfg(feature = "vst")]

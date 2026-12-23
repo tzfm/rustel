@@ -18,7 +18,12 @@
 //! The text also says which of a sound's variants it can play (`bd:3`,
 //! `.n("<0 1>")`), and so which of a bank's files to load ahead and keep:
 //! see [`to_keep`].
+//!
+//! A scan reads a Strudel text. For a score in another language the caller
+//! gives [`rustel_transpiler::Language::as_strudel`] of it: the scans read
+//! the calls of a Mondo or a Tidal text inside a Strudel one.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 /// Sound names from `s("…")` / `sound("…")`, in first-seen order.
@@ -35,7 +40,7 @@ pub fn in_score(source: &str) -> Vec<String> {
 
 fn in_score_scan(source: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for pattern in sound_patterns(source) {
+    for pattern in sound_patterns(&with_calls(source)) {
         for token in pattern.split(|c: char| !name_char(c) && c != ':') {
             let token = token.trim_start_matches('^').trim_matches(':');
             // A token with no letters is an index or a number, not a
@@ -54,7 +59,7 @@ fn in_score_scan(source: &str) -> Vec<String> {
 
 /// The pattern text of every `s(…)` and `sound(…)` in a score: every `s(`
 /// first, then every `sound(`, each in the order written.
-fn sound_patterns(source: &str) -> Vec<std::borrow::Cow<'_, str>> {
+fn sound_patterns(source: &str) -> Vec<Cow<'_, str>> {
     let mut patterns = Vec::new();
     for call in ["s(", "sound("] {
         let mut from = 0usize;
@@ -78,6 +83,177 @@ fn sound_patterns(source: &str) -> Vec<std::borrow::Cow<'_, str>> {
         }
     }
     patterns
+}
+
+/// `source` with its Mondo and Tidal texts written the way a scan reads:
+/// each gives its words as a string, which ``s(mondi`bd sd`)`` takes, and
+/// its calls on lines at the end.
+pub(crate) fn with_calls(source: &str) -> Cow<'_, str> {
+    let tags = rustel_transpiler::BUILTIN_LANGUAGES;
+    if !tags.iter().any(|tag| source.contains(tag)) {
+        return Cow::Borrowed(source);
+    }
+    let mut out = String::new();
+    let mut calls = String::new();
+    let mut copied = 0;
+    for (at, tag) in identifiers(source) {
+        let after = at + tag.len();
+        if at < copied || !tags.contains(&tag) {
+            continue;
+        }
+        let Some((literal, text)) = tagged_text(&source[after..]) else {
+            continue;
+        };
+        out.push_str(&source[copied..at]);
+        out.push_str(&source[after..after + literal.start]);
+        out.push_str(&quoted(&text));
+        push_calls(&text, tag == "tidal", &mut calls);
+        copied = after + literal.end;
+    }
+    out.push_str(&source[copied..]);
+    out.push_str(&calls);
+    Cow::Owned(out)
+}
+
+/// The text a language tag takes, and where its literal stands in `after`,
+/// what follows the tag: ``mondo`…` `` or `mondo('…')`. One still open is
+/// read to the end of its line.
+fn tagged_text(after: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let rest = after.trim_start();
+    let (rest, quotes) = match rest.strip_prefix('(') {
+        Some(argument) => (argument.trim_start(), "\"'`"),
+        None => (rest, "`"),
+    };
+    let quote = rest.chars().next().filter(|c| quotes.contains(*c))?;
+    let body = &rest[1..];
+    let (end, raw) = if quote == '`' {
+        let mut escaped = false;
+        let closing = body.find(|c| {
+            let closes = !escaped && c == quote;
+            escaped = !escaped && c == '\\';
+            closes
+        });
+        let end = closing.or_else(|| body.find('\n')).unwrap_or(body.len());
+        (end, Cow::Owned(without_interpolations(&body[..end])))
+    } else {
+        let end = string_end(body, quote);
+        (end, Cow::Borrowed(&body[..end]))
+    };
+    let start = after.len() - rest.len();
+    let closed = usize::from(body[end..].starts_with(quote));
+    let text = js_string_value(&raw).unwrap_or_else(|| raw.into_owned());
+    Some((start..start + 1 + end + closed, text))
+}
+
+/// `text` as a string on one line, with a space for what could end it.
+fn quoted(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        text.replace(['"', '\'', '`', '\\', '\n', '\r'], " ")
+    )
+}
+
+/// Write the calls of a Mondo or a Tidal text as Strudel ones, a chain a
+/// line: `s [bd hh] # bank tr909` as `_.s("[bd hh]").bank("tr909")`. A word
+/// after a value is an argument, and any other word calls, but for the `s`
+/// of `it's`: comments are read too, as in a Strudel text.
+fn push_calls(text: &str, tidal: bool, out: &mut String) {
+    // The chain of each open bracket, the innermost last.
+    let mut chains = vec![String::new()];
+    let mut before = '\n';
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if c == '"' {
+            at += string_length(rest);
+            before = c;
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let (name, after) = rest.split_at(rest.find(|c| !word(c)).unwrap_or(rest.len()));
+            if !(word(before) || matches!(before, '\'' | '"' | ')' | ']' | '}')) {
+                let chain = chains.last_mut().expect("the outermost chain");
+                if before != '#' || chain.is_empty() {
+                    out.push_str(&std::mem::take(chain));
+                    chain.push_str("\n_");
+                }
+                let argument = if tidal {
+                    tidal_argument(after)
+                } else {
+                    quoted(mondo_arguments(after))
+                };
+                chain.push_str(&format!(".{name}({argument})"));
+            }
+            at += name.len();
+            before = 'a';
+            continue;
+        }
+        match c {
+            '(' | '[' | '{' => chains.push(String::new()),
+            ')' | ']' | '}' if chains.len() > 1 => out.extend(chains.pop()),
+            _ => {}
+        }
+        if c == '\n' || !c.is_whitespace() {
+            before = c;
+        }
+        at += c.len_utf8();
+    }
+    out.extend(chains);
+}
+
+/// How long the `"` string that opens `text` is, its quotes with it.
+fn string_length(text: &str) -> usize {
+    let end = 1 + string_end(&text[1..], '"');
+    end + usize::from(text[end..].starts_with('"'))
+}
+
+/// The argument a Tidal function takes from what follows it: a string or a
+/// number, or `_` for one that is computed.
+fn tidal_argument(after: &str) -> String {
+    let line = after.lines().next().unwrap_or_default().trim_start();
+    match string_argument(after) {
+        Some(words) => quoted(&words),
+        // Still being typed.
+        None if line.is_empty() => quoted(""),
+        None => leading_number(line)
+            .map_or("_", |(_, used)| &line[..used])
+            .into(),
+    }
+}
+
+/// The deepest nesting a Mondo call is read through.
+const MONDO_DEPTH: usize = 64;
+
+/// The words a Mondo function takes from what follows it: up to the next
+/// call, the end of the bracket it is in, a comment or the end of the line.
+/// A bracket still open is being typed, and its line is read alone.
+fn mondo_arguments(after: &str) -> &str {
+    let mut depth = 0;
+    let mut at = 0;
+    while let Some(c) = after[at..].chars().next() {
+        match c {
+            '"' => {
+                at += string_length(&after[at..]);
+                continue;
+            }
+            '(' | '[' | '{' | '<' if depth == MONDO_DEPTH => break,
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' if depth > 0 => depth -= 1,
+            ')' | ']' | '}' | '>' => return &after[..at],
+            // `c#3` is one word.
+            '#' if after[..at].ends_with(char::is_alphanumeric) => {}
+            '#' | '$' | ',' | '|' if depth == 0 => return &after[..at],
+            '\n' if depth == 0 && !after[..at].trim().is_empty() => return &after[..at],
+            '/' if depth == 0 && after[at..].starts_with("//") => return &after[..at],
+            _ => {}
+        }
+        at += c.len_utf8();
+    }
+    if depth == 0 {
+        return after;
+    }
+    &after[..after.find('\n').unwrap_or(after.len())]
 }
 
 /// Which of a sound's variants a text can play: the files of a bank that
@@ -159,6 +335,7 @@ pub fn variant_selection(source: &str) -> Option<Variants> {
 }
 
 fn variant_selection_scan(source: &str) -> Option<Variants> {
+    let source = &*with_calls(source);
     // One pass over the text's identifiers: the engine reads every tab
     // this way whenever the tabs change, on the thread that feeds the
     // output.
@@ -302,7 +479,7 @@ fn note_variants(source: &str, at: usize, arguments: &str) -> Option<Variants> {
 /// The string a method is called on, from the text before the method's
 /// name: `"c3:2".` gives `c3:2`. A plain string is looked for on its own
 /// line, as it cannot cross one.
-fn receiver_string(before: &str) -> Option<std::borrow::Cow<'_, str>> {
+fn receiver_string(before: &str) -> Option<Cow<'_, str>> {
     let before = before.trim_end().strip_suffix('.')?.trim_end();
     let quote = before
         .chars()
@@ -317,9 +494,9 @@ fn receiver_string(before: &str) -> Option<std::borrow::Cow<'_, str>> {
     let start = from + body[from..].rfind(quote)? + quote.len_utf8();
     let text = &body[start..];
     Some(if quote == '`' {
-        std::borrow::Cow::Owned(without_interpolations(text))
+        Cow::Owned(without_interpolations(text))
     } else {
-        std::borrow::Cow::Borrowed(text)
+        Cow::Borrowed(text)
     })
 }
 
@@ -418,7 +595,7 @@ fn variants_in_score_scan(source: &str) -> Vec<(String, Variants)> {
 /// [`variants_in_score`], with the plain indices each name is spelled with.
 fn sounds_in_score(source: &str) -> Named {
     let mut out = Named::default();
-    for pattern in sound_patterns(source) {
+    for pattern in sound_patterns(&with_calls(source)) {
         let mut here = Named::default();
         let loose = spelled_variants(&pattern, &mut here);
         for (name, mut variants) in here.list {
@@ -480,6 +657,7 @@ fn to_load_ahead_scan(source: &str, every_variant: bool) -> Vec<(String, Variant
 
 /// [`to_keep`], with the plain indices each name is spelled with.
 fn kept_in_score(source: &str) -> Named {
+    let source = &*with_calls(source);
     let selection = variant_selection(source);
     let banks = banks_in_score(source);
     let sounds = sounds_in_score(source);
@@ -729,8 +907,9 @@ pub fn banks_in_score(source: &str) -> Vec<String> {
 }
 
 fn banks_in_score_scan(source: &str) -> Vec<String> {
+    let source = with_calls(source);
     let mut patterns = Vec::new();
-    let mut rest = source;
+    let mut rest = &*source;
     while let Some(at) = rest.find("bank(") {
         rest = &rest[at + "bank(".len()..];
         // Read the way the sound names are: past a space, in any quote, and
@@ -1032,7 +1211,7 @@ fn follows_colon(text: &str) -> bool {
 /// template's `${...}` holds code, not names, and is left out. The studio's
 /// bank list reads a `.bank(...)` argument here too, so the bank it
 /// connects is the one preload reads.
-pub fn string_argument(rest: &str) -> Option<std::borrow::Cow<'_, str>> {
+pub fn string_argument(rest: &str) -> Option<Cow<'_, str>> {
     let trimmed = rest.trim_start();
     let quote = trimmed
         .chars()
@@ -1041,9 +1220,9 @@ pub fn string_argument(rest: &str) -> Option<std::borrow::Cow<'_, str>> {
     let body = &trimmed[quote.len_utf8()..];
     let text = &body[..string_end(body, quote)];
     Some(if quote == '`' {
-        std::borrow::Cow::Owned(without_interpolations(text))
+        Cow::Owned(without_interpolations(text))
     } else {
-        std::borrow::Cow::Borrowed(text)
+        Cow::Borrowed(text)
     })
 }
 
@@ -1364,6 +1543,70 @@ samples('local:\1')"#,
         // many times the score strikes it.
         assert_eq!(to_warm(r#"s("bd*4 hh"); s("bd")"#, false), ["bd:0", "hh:0"]);
         assert!(to_warm("// nothing here", false).is_empty());
+    }
+
+    /// A score in Mini, Mondo or Tidal names its sounds, banks and variants
+    /// as the Strudel score that plays the same, a commented lane with them,
+    /// and so does a text in one of these languages inside a Strudel score.
+    #[test]
+    fn a_score_in_another_language_names_what_its_strudel_twin_names() {
+        use rustel_transpiler::Language::{Mini, Mondo, Strudel, Tidal};
+
+        let asked = |language: rustel_transpiler::Language, source: &str| {
+            to_warm(&language.as_strudel(source), false)
+        };
+        let drums = "$: s(\"[bd <hh:2 oh>]*2\").bank(\"tr909\")\n// $: s(\"cp\")";
+        assert_eq!(asked(Mini, "[bd <hh:2 oh>]*2"), ["bd:0", "hh:2", "oh:0"]);
+        for (language, source) in [
+            (Mondo, "s [bd <hh:2 oh>]*2 # bank tr909 # dec .4\n// $ s cp"),
+            (
+                Mondo,
+                "$ stack\n  (s [bd\n    <hh:2 oh>]*2 // it's \"it\"\n  # bank tr909)\n  (s cp)",
+            ),
+            (
+                Tidal,
+                "d1 $ s \"[bd <hh:2 oh>]*2\" # bank \"tr909\"\r\n-- d2 $ s \"cp\"",
+            ),
+            (
+                Tidal,
+                "d1 $ stack [\n  s \"[bd <hh:2 oh>]*2\"\n    # bank \"tr909\",\n  sound \"cp\"]",
+            ),
+            (
+                Strudel,
+                "$: mondo`s [bd <hh:2 oh>]*2 # bank tr909`\n\n$: tidal`s \"cp\"`",
+            ),
+            (
+                Strudel,
+                "$: s(mondi`bd <hh:2 oh>`).bank(\"tr909\")\n$: s(`cp`)",
+            ),
+        ] {
+            assert_eq!(asked(language, source), asked(Strudel, drums), "{source}");
+        }
+
+        // A number picks its variant, a computed one any, and one still
+        // being typed none. A scale turns `n` into a note.
+        for (mondo, tidal, variants) in [
+            ("n <0 2>", "n \"<0 2>\"", only(&[0, 2])),
+            ("n 3", "n 3", only(&[3])),
+            ("n (irand 8)", "n (irand 8)", Some(Variants::All)),
+            ("n", "n", only(&[])),
+            (
+                "n <0 2> # scale C:minor",
+                "n \"<0 2>\" # scale \"C:minor\"",
+                None,
+            ),
+        ] {
+            for (language, source) in [
+                (Mondo, format!("$ {mondo}\n$ s bd")),
+                (Tidal, format!("d1 $ {tidal}\nd2 $ s \"bd\"")),
+            ] {
+                let selected = variant_selection(&language.as_strudel(&source));
+                assert_eq!(selected, variants, "{source}");
+            }
+        }
+
+        // A bracket still open reads no further than its line.
+        assert_eq!(asked(Mondo, "$ s [bd hh\n$ s cp"), ["bd:0", "hh:0", "cp:0"]);
     }
 
     /// A load-ahead asks for the same files as a warm of the same text.

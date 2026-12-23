@@ -652,9 +652,10 @@ pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
 
 /// Every sample the code names, in the order written: the sounds, and the
 /// impulse responses of `ir`, which no bank renames. A muted lane counts,
-/// and the rest is read as in [`live_sound_names`].
+/// and so do the calls of a Mondo or a Tidal text. The rest is read as in
+/// [`live_sound_names`].
 pub fn named_samples(source: &str) -> Vec<NamedSound> {
-    let words = sample_words(source).into_iter();
+    let words = sample_words(&crate::sounds::with_calls(source)).into_iter();
     words.map(|word| word.sound).collect()
 }
 

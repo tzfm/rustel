@@ -92,9 +92,10 @@ impl StudioEngine {
     pub(super) fn warm_source(
         &mut self,
         source: &str,
+        language: Language,
         query_budget: Duration,
     ) -> Result<(), RuntimeError> {
-        let window = self.warm_names(source, query_budget)?;
+        let window = self.warm_names(&language.as_strudel(source), query_budget)?;
         // A different score names different sounds, so what the last sweep
         // decided was still wanted has to be decided again.
         if self.current_score != source {
@@ -110,7 +111,7 @@ impl StudioEngine {
                 self.plugins_sweep_again_at = Some(Instant::now() + PLUGIN_SWEEP_AFTER_EDIT);
             }
             self.current_score = source.to_owned();
-            self.current_score_names = protected_names(source);
+            self.current_score_names = protected_names(source, language);
             self.protection_generation = self.protection_generation.wrapping_add(1);
         }
         if window != self.score_window_names {
@@ -165,8 +166,9 @@ impl StudioEngine {
     /// is not installed yet, so its names come from its text. They include
     /// the `<bank>_<name>` that a `.bank()` builds, which a plain scan
     /// misses.
-    pub(super) fn warm_incoming(&mut self, source: &str) {
-        let names = rustel_runtime::sounds::to_warm(source, self.every_variant());
+    pub(super) fn warm_incoming(&mut self, source: &str, language: Language) {
+        let source = language.as_strudel(source);
+        let names = rustel_runtime::sounds::to_warm(&source, self.every_variant());
         if names.is_empty() {
             return;
         }
@@ -462,7 +464,7 @@ impl StudioEngine {
             if self
                 .played_text
                 .as_deref()
-                .is_some_and(|played| !open.any(|text| **text == *played))
+                .is_some_and(|played| !open.any(|(text, _)| **text == *played))
             {
                 self.played_text = None;
                 if self.live.is_none() {
@@ -491,7 +493,10 @@ impl StudioEngine {
                 self.live_plugins_shown.clone_from(&material.plugins);
                 self.plugins_swept = false;
             }
-            let texts = || material.pinned.iter().chain(&material.recent);
+            let texts = || {
+                let texts = material.pinned.iter().chain(&material.recent);
+                texts.map(|(text, _)| text)
+            };
             self.live_plugins_named = texts()
                 .flat_map(|text| rustel_runtime::vst::names_in_source(text))
                 .collect();
@@ -501,8 +506,8 @@ impl StudioEngine {
         }
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut pinned: Vec<(String, Variants)> = Vec::new();
-        for text in &material.pinned {
-            for (name, variants) in protected_names(text) {
+        for (text, language) in &material.pinned {
+            for (name, variants) in protected_names(text, *language) {
                 match seen.get(&name) {
                     Some(&at) => pinned[at].1.merge(&variants),
                     None => {
@@ -515,7 +520,7 @@ impl StudioEngine {
         let recent: Vec<Vec<(String, Variants)>> = material
             .recent
             .iter()
-            .map(|text| protected_names(text))
+            .map(|(text, language)| protected_names(text, *language))
             .collect();
         if pinned == self.live_pinned
             && recent == self.live_recent
@@ -546,7 +551,7 @@ impl StudioEngine {
             pending.boundary_cycle.to_bits() ^ ((pending.source.len() as u64) << 1) | 1
         }) ^ self
             .waiting_source()
-            .map_or(0, |source| (source.len() as u64) << 32);
+            .map_or(0, |(source, _)| (source.len() as u64) << 32);
         let playing = u64::from(self.live.is_some());
         let every_variant = u64::from(self.every_variant());
         // A font's zones reach the queue, and so the retained set, a moment
@@ -617,10 +622,10 @@ impl StudioEngine {
         let launch = self
             .pending_launch
             .as_ref()
-            .map(|pending| pending.source.as_str())
+            .map(|pending| (pending.source.as_str(), pending.language))
             .into_iter()
             .chain(self.waiting_source())
-            .flat_map(protected_names)
+            .flat_map(|(source, language)| protected_names(source, language))
             .collect::<Vec<_>>();
         // A setup that picks variants can set `n` for any text: each name
         // then keeps every variant, whatever its own text says.
@@ -963,7 +968,8 @@ impl StudioEngine {
             .cloned()
             .collect();
         let mut strings = self.live_plugin_strings.clone();
-        for source in score.into_iter().chain(launch).chain(self.waiting_source()) {
+        let waiting = self.waiting_source().map(|(source, _)| source);
+        for source in score.into_iter().chain(launch).chain(waiting) {
             keep.extend(rustel_runtime::vst::names_in_source(source));
             strings.extend(rustel_runtime::vst::strings_in_source(source));
         }
@@ -1333,7 +1339,7 @@ mod tests {
             // Built in JavaScript, so only what it sounded keeps the pad.
             let second = "const name = 'p' + 'ad'; s(name)";
             engine.set_live_material(&LiveMaterial {
-                recent: vec![Arc::from(first), Arc::from(second)],
+                recent: vec![tab(first), tab(second)],
                 ..LiveMaterial::default()
             });
             requeue_retained_samples(
@@ -1354,7 +1360,7 @@ mod tests {
             assert!(!engine.played_by_score.contains(&kick));
             assert!(!engine.played_by_text.contains(&kick));
             engine.set_live_material(&LiveMaterial {
-                recent: vec![Arc::from(second)],
+                recent: vec![tab(second)],
                 tabs_closed: 1,
                 ..LiveMaterial::default()
             });
@@ -1552,7 +1558,7 @@ mod tests {
             let kick = SampleId(70);
             let playing = "const name = 'ki' + 'ck'; s(name)";
             engine.set_live_material(&LiveMaterial {
-                recent: vec![Arc::from("s('kick')")],
+                recent: vec![tab("s('kick')")],
                 ..LiveMaterial::default()
             });
             requeue_retained_samples(
@@ -1651,7 +1657,7 @@ mod tests {
         fn closing_a_tab_before_its_edit_is_confirmed_does_not_restore_its_stop_pins() {
             let mut engine = engine_with_five_sounds(0);
             engine.set_live_material(&LiveMaterial {
-                recent: vec![Arc::from("s('kick')"), Arc::from("s('pad')")],
+                recent: vec![tab("s('kick')"), tab("s('pad')")],
                 ..LiveMaterial::default()
             });
             requeue_retained_samples(
@@ -1852,26 +1858,27 @@ mod tests {
 
     /// A tab behind a pad, in a pane or last heard keeps every sound it
     /// names, commented-out lanes included, through the sweep and the
-    /// ceiling, whatever was evaluated last.
+    /// ceiling, whatever was evaluated last and whatever its language.
     #[test]
     fn an_always_kept_tab_keeps_its_sounds_whatever_was_evaluated_last() {
         let mut engine = engine_with_five_sounds(4 * 1024);
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from(
-                "$: s(\"kick\")\n// $: s(\"pad\")\n_$: s(\"hat\")",
-            )],
+            pinned: vec![
+                tab("$: s(\"kick\")\n// $: s(\"pad\")\n_$: s(\"hat\")"),
+                (Arc::from("d1 $ s \"snare\""), Language::Tidal),
+            ],
             recent: Vec::new(),
             tabs_closed: 0,
             setups_select_variants: false,
             ..LiveMaterial::default()
         });
         engine
-            .warm_source("silence", Duration::ZERO)
+            .warm_source("silence", Language::Strudel, Duration::ZERO)
             .expect("warm score");
 
         engine.force_sample_idle_for_test(Duration::from_secs(5));
 
-        assert_eq!(retained_names(&engine), ["kick", "pad", "hat"]);
+        assert_eq!(retained_names(&engine), ["kick", "pad", "snare", "hat"]);
     }
 
     /// Tabs neither pinned nor open are kept by their last visit, each
@@ -1882,14 +1889,14 @@ mod tests {
         let mut engine = engine_with_five_sounds(0);
         engine.recent_tabs_bytes = Some(8 * 1024);
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from("s(\"kick\")")],
+            pinned: vec![tab("s(\"kick\")")],
             recent: vec![
                 // Visited last: 4 KiB.
-                Arc::from("s(\"snare\")"),
+                tab("s(\"snare\")"),
                 // Then: the kick is the pinned tab's, so only the hat counts.
-                Arc::from("s(\"kick hat\")"),
+                tab("s(\"kick hat\")"),
                 // Longest ago, and over the size: let go.
-                Arc::from("s(\"bell\")"),
+                tab("s(\"bell\")"),
             ],
             tabs_closed: 0,
             setups_select_variants: false,
@@ -1910,7 +1917,7 @@ mod tests {
         // The score is kept for being the score only while it plays.
         play_silently(&mut engine);
         engine
-            .warm_source("$: s(\"kick pad\")", Duration::ZERO)
+            .warm_source("$: s(\"kick pad\")", Language::Strudel, Duration::ZERO)
             .expect("warm score");
         engine
             .evaluate_prebake_guarded(
@@ -1934,7 +1941,7 @@ mod tests {
         engine.session.evaluate(source).expect("score");
         play_silently(&mut engine);
         engine
-            .warm_source(source, Duration::from_secs(1))
+            .warm_source(source, Language::Strudel, Duration::from_secs(1))
             .expect("warm score");
         assert_eq!(
             engine.score_window_names,
@@ -1966,7 +1973,7 @@ mod tests {
         engine.session.evaluate(source).expect("score");
         play_silently(&mut engine);
         engine
-            .warm_source(source, Duration::from_secs(1))
+            .warm_source(source, Language::Strudel, Duration::from_secs(1))
             .expect("warm score");
         engine.install_ready_samples();
         assert_eq!(engine.retained_sample_count(), 5 + 2);
@@ -1995,7 +2002,7 @@ mod tests {
             DecodedSample::from_parts(48_000, 1, vec![0.0; 1024]).expect("pcm"),
         );
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from("$: s(\"mlkr-grsl:3\")")],
+            pinned: vec![tab("$: s(\"mlkr-grsl:3\")")],
             recent: Vec::new(),
             tabs_closed: 0,
             setups_select_variants: false,
@@ -2048,7 +2055,7 @@ mod tests {
         let mut engine = engine_with_five_sounds(0);
         play_silently(&mut engine);
         engine
-            .warm_source("$: s(\"kick\")", Duration::ZERO)
+            .warm_source("$ s kick", Language::Mondo, Duration::ZERO)
             .expect("warm score");
         engine.force_sample_idle_for_test(Duration::from_secs(5));
         assert_eq!(retained_names(&engine), ["kick"], "kept while it plays");
@@ -2072,8 +2079,8 @@ mod tests {
     fn sample_memory_splits_kept_recent_and_previews() {
         let mut engine = engine_with_five_sounds(0);
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from("s(\"kick pad\")")],
-            recent: vec![Arc::from("s(\"kick snare hat\")")],
+            pinned: vec![tab("s(\"kick pad\")")],
+            recent: vec![tab("s(\"kick snare hat\")")],
             tabs_closed: 0,
             setups_select_variants: false,
             ..LiveMaterial::default()
@@ -2097,12 +2104,8 @@ mod tests {
         let mut engine = engine_with_five_sounds(0);
         engine.recent_tabs_bytes = Some(8 * 1024);
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from("s(\"kick\")")],
-            recent: vec![
-                Arc::from("s(\"snare\")"),
-                Arc::from("s(\"hat\")"),
-                Arc::from("s(\"bell\")"),
-            ],
+            pinned: vec![tab("s(\"kick\")")],
+            recent: vec![tab("s(\"snare\")"), tab("s(\"hat\")"), tab("s(\"bell\")")],
             tabs_closed: 0,
             setups_select_variants: false,
             ..LiveMaterial::default()
@@ -2241,7 +2244,7 @@ mod tests {
         let mut engine = engine_with_four_takes();
         engine.recent_tabs_bytes = Some(4 * 1024);
         engine.set_live_material(&LiveMaterial {
-            recent: vec![Arc::from("s(\"recordings:2\")")],
+            recent: vec![tab("s(\"recordings:2\")")],
             ..LiveMaterial::default()
         });
 
@@ -2284,7 +2287,7 @@ mod tests {
             "kept after Stop"
         );
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from(score)],
+            pinned: vec![tab(score)],
             tabs_closed: 1,
             ..LiveMaterial::default()
         });
@@ -2405,7 +2408,7 @@ mod tests {
     fn protection_follows_sounds_that_land_after_their_tab() {
         let mut engine = engine_with_five_sounds(4 * 1024);
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from("s(\"kick\").n(\"<0 1>\")")],
+            pinned: vec![tab("s(\"kick\").n(\"<0 1>\")")],
             recent: Vec::new(),
             tabs_closed: 0,
             setups_select_variants: false,
@@ -2418,7 +2421,7 @@ mod tests {
         assert!(protected(&engine).contains(&SampleId(70)));
         let generation = engine.protection_generation;
         engine.set_live_material(&LiveMaterial {
-            pinned: vec![Arc::from("s(\"kick\").n(\"<0 1>\")")],
+            pinned: vec![tab("s(\"kick\").n(\"<0 1>\")")],
             recent: Vec::new(),
             tabs_closed: 0,
             setups_select_variants: false,

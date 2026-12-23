@@ -1072,7 +1072,7 @@ fn render(
         .evaluate_playable_cancellable(&score.source, score.language, finish)
         .map_err(|error| failed(error.to_string()))?;
     if audio {
-        session.warm_sounds_in_source(&score.source);
+        session.warm_sounds_in_source(&score.language.as_strudel(&score.source));
         // The export chord ends this wait. No frame exists yet, so the
         // export ends with no file.
         let _ = session.wait_for_sample_loads_until(SAMPLE_WAIT, || finish.load(Ordering::Relaxed));

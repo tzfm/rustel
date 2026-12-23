@@ -104,8 +104,8 @@ impl Readiness {
         }
     }
 
-    /// Look every sound of `source` up, which starts fetching the ones the
-    /// library has not got. Bank-prefixed and bare names are both tried;
+    /// Look every sound of a Strudel text up, which starts fetching the ones
+    /// the library has not got. Bank-prefixed and bare names are both tried;
     /// this scan cannot associate a bank or a separate `n`/pitch control
     /// with each voice, so its counts remain estimates.
     pub(super) fn of(source: &str, library: &rustel_runtime::samples::SampleLibrary) -> Self {
@@ -410,7 +410,7 @@ impl App {
         let Some(library) = self.worker.library() else {
             return;
         };
-        let source = scene.editor.source();
+        let source = scene.language().as_strudel(&scene.editor.source());
         let readiness = Readiness::of(&source, &library);
         if self.ui_settings.precache_sources {
             self.cache_score_imports(&source, &library);
@@ -1152,6 +1152,19 @@ mod tests {
                 matches!(app.go_state(), GoState::Loading { total: 1, .. }),
                 "the header says so without waiting for the checker"
             );
+
+            for (language, text) in [
+                (Language::Mondo, "$ s bd # bank tr909"),
+                (Language::Tidal, "d1 $ s \"bd\" # bank \"tr909"),
+            ] {
+                app.new_scene(false);
+                app.set_scene_language(language);
+                type_text(&mut app, text);
+                let (scene, due) = app.readiness_due.expect("a keystroke schedules the ask");
+                app.settle_readiness(due);
+                let readiness = app.readiness.get(&scene).expect("asked");
+                assert_eq!(readiness.loading, 1, "{text}: {readiness:?}");
+            }
         }
 
         /// An update the engine refused leaves its message in the footer while

@@ -255,7 +255,7 @@ impl App {
         let root = self.scenes.directory().to_path_buf();
         let mut wanted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for scene in self.scenes.scores() {
-            let source = scene.editor.source();
+            let source = scene.language().as_strudel(&scene.editor.source());
             let named = rustel_runtime::lint::named_samples(&source);
             let banks = rustel_runtime::sounds::banks_in_score(&source);
             for sound in rustel_runtime::sounds::in_score(&source) {
@@ -1102,8 +1102,9 @@ mod tests {
         }
 
         /// Copy samples into the set takes the banks its sounds and its
-        /// impulse responses play from: for a `.bank()` sound the banked
-        /// name, in each of its banks, and not a bank of the bare name.
+        /// impulse responses play from, in a score of any language: for a
+        /// sound with a bank the banked name, in each of its banks, and not
+        /// a bank of the bare name.
         #[test]
         fn copying_samples_takes_the_banks_the_scores_play_from() {
             let directory = tempfile::tempdir().expect("temp dir");
@@ -1112,6 +1113,8 @@ mod tests {
             for bank in [
                 "kitA_hit",
                 "kitB_hit",
+                "kitC_hit",
+                "kitD_hit",
                 "tap",
                 "hall",
                 "hit",
@@ -1131,6 +1134,15 @@ mod tests {
                  $: s(\"tap\")",
             )
             .expect("score");
+            for (language, source) in [
+                (Language::Mondo, "$ s hit # bank kitC"),
+                (Language::Tidal, "d1 $ s \"hit\" # bank \"kitD\""),
+            ] {
+                app.new_scene(false);
+                app.set_scene_language(language);
+                app.scenes.current_mut().editor =
+                    crate::editor::Editor::new(source).expect("score");
+            }
 
             app.consolidate_samples();
             let mut copied = std::fs::read_dir(directory.path())
@@ -1144,7 +1156,9 @@ mod tests {
             copied.sort();
             assert_eq!(
                 copied,
-                ["hall", "kitA_hit", "kitB_hit", "tap"],
+                [
+                    "hall", "kitA_hit", "kitB_hit", "kitC_hit", "kitD_hit", "tap"
+                ],
                 "{}",
                 app.status
             );

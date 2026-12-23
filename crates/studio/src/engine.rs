@@ -149,10 +149,10 @@ const PROTECTION_REFRESH: Duration = Duration::from_millis(250);
 pub struct LiveMaterial {
     /// Kept whatever the preview ceiling says: the tab playing, those open
     /// in a pane, those behind a learnt pad, the setup tabs.
-    pub pinned: Vec<Arc<str>>,
+    pub pinned: Vec<(Arc<str>, Language)>,
     /// Every other tab, the most recently visited first, each kept whole
     /// while their sounds together fit in [`RECENT_TABS_BYTES`].
-    pub recent: Vec<Arc<str>>,
+    pub recent: Vec<(Arc<str>, Language)>,
     /// How many tabs have left the studio: closed, deleted, or put down
     /// with their set. A tab that leaves takes its sounds out of both
     /// lists, and the idle sweep that already ran this quiet spell kept
@@ -2944,8 +2944,8 @@ impl Drop for StudioEngine {
 /// Each name has the variants the text can play of it, and no others: see
 /// [`rustel_runtime::sounds::to_keep`]. A tab naming `recordings:0` keeps
 /// take 0, not the take 3 the browser previewed.
-fn protected_names(source: &str) -> Vec<(String, Variants)> {
-    rustel_runtime::sounds::to_keep(source)
+fn protected_names(source: &str, language: Language) -> Vec<(String, Variants)> {
+    rustel_runtime::sounds::to_keep(&language.as_strudel(source))
 }
 
 /// Every variant of a name: every name once a setup picks variants.
@@ -3614,8 +3614,8 @@ pub(super) mod tests {
     /// by their last visit, and the given count of tabs let go.
     pub(in crate::engine) fn kick_kept_with(recent: &[&str], tabs_closed: u64) -> LiveMaterial {
         LiveMaterial {
-            pinned: vec![Arc::from("s(\"kick\")")],
-            recent: recent.iter().map(|text| Arc::from(*text)).collect(),
+            pinned: vec![tab("s(\"kick\")")],
+            recent: recent.iter().map(|text| tab(text)).collect(),
             tabs_closed,
             setups_select_variants: false,
             ..LiveMaterial::default()
@@ -3662,10 +3662,15 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// The text of a tab, in Strudel.
+    pub(in crate::engine) fn tab(text: &str) -> (Arc<str>, Language) {
+        (Arc::from(text), Language::Strudel)
+    }
+
     /// The live material with one always-kept tab.
     pub(in crate::engine) fn pinned_tab(text: &str) -> LiveMaterial {
         LiveMaterial {
-            pinned: vec![Arc::from(text)],
+            pinned: vec![tab(text)],
             ..LiveMaterial::default()
         }
     }

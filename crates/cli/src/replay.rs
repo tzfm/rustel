@@ -188,7 +188,7 @@ pub(super) fn run_replay(
     // including saves that did not parse.
     let mut sounds: Vec<String> = Vec::new();
     for save in &script.saves {
-        for name in rustel_runtime::sounds::to_warm(&save.source, false) {
+        for name in rustel_runtime::sounds::to_warm(&language.as_strudel(&save.source), false) {
             if !sounds.contains(&name) {
                 sounds.push(name);
             }

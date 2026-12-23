@@ -45,7 +45,7 @@ impl StudioEngine {
             self.restore_played_score(&source);
         }
         self.current_score = source;
-        self.current_score_names = protected_names(&self.current_score);
+        self.current_score_names = protected_names(&self.current_score, self.active_language());
         self.score_window_names.clear();
         self.protection_generation = self.protection_generation.wrapping_add(1);
         self.idle_swept = false;
