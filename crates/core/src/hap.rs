@@ -2689,6 +2689,13 @@ impl State {
         self.set_span(f(&self.span))
     }
 
+    /// The tempo this query carries, for a hap that depends on it. The read
+    /// is noted. See [`crate::tempo_reads`].
+    pub(crate) fn cps(&self) -> Option<&Value> {
+        crate::note_tempo_read();
+        self.controls.get("_cps")
+    }
+
     /// Shallow object spread: existing key order is retained when overwritten,
     /// and newly introduced controls append in source order.
     pub fn set_controls(&self, controls: &OrderedMap) -> Self {

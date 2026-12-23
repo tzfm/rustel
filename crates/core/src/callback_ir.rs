@@ -258,32 +258,41 @@ pub(crate) fn reads_hold(read: &[Arc<Standing>]) -> bool {
 
 /// What one answer that a result cache keeps has read: the standing of
 /// every program the answer applied, directly or through a kept construction
-/// or table.
+/// or table, and whether it read the tempo.
 ///
-/// A kept answer stands only while all of them hold, as a kept construction
-/// does. A cache outside this crate records the reads with each answer and
-/// reuses the answer only while they hold.
+/// A kept answer stands only while all standings hold, as a kept
+/// construction does. A cache outside this crate records the reads with each
+/// answer and reuses the answer only while they hold.
 #[derive(Clone, Debug, Default)]
-pub struct AnswerReads(Box<[Arc<Standing>]>);
+pub struct AnswerReads {
+    standings: Box<[Arc<Standing>]>,
+    /// The answer read the tempo of its query. See [`crate::tempo_reads`].
+    tempo: bool,
+}
 
 impl AnswerReads {
     /// Run `answer` and return what it answered with every standing it read.
     /// The construction, build or answer in progress around it reads them
     /// too.
     pub fn record<R>(answer: impl FnOnce() -> R) -> (R, Self) {
-        let (answered, read) = recording_reads(answer);
-        (answered, Self(read))
+        let tempo_reads = crate::tempo_reads();
+        let (answered, standings) = recording_reads(answer);
+        let tempo = crate::tempo_reads() != tempo_reads;
+        (answered, Self { standings, tempo })
     }
 
     /// Whether every standing the answer read still holds.
     pub fn hold(&self) -> bool {
-        reads_hold(&self.0)
+        reads_hold(&self.standings)
     }
 
     /// Note that the construction, build or answer in progress reuses the
     /// kept answer, so it reads what the answer read.
     pub fn reuse(&self) {
-        note_read(&self.0);
+        note_read(&self.standings);
+        if self.tempo {
+            crate::note_tempo_read();
+        }
     }
 }
 

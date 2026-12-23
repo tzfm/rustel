@@ -7695,8 +7695,7 @@ impl Pattern {
             Node::Cpm(boxed) => {
                 let (pat, rate) = (&boxed.0, &boxed.1);
                 let scheduler_cps = state
-                    .controls
-                    .get("_cps")
+                    .cps()
                     .and_then(Value::as_f64)
                     .filter(|cps| cps.is_finite() && *cps > 0.0)
                     .unwrap_or(0.5);
@@ -8388,11 +8387,7 @@ impl Pattern {
                 if factor.numer() == 0 {
                     return;
                 }
-                let cps = state
-                    .controls
-                    .get("_cps")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5);
+                let cps = state.cps().and_then(Value::as_f64).unwrap_or(0.5);
                 if factor > Fraction::ZERO && compose::default_alignment() == compose::Alignment::In
                 {
                     let Some(rate) = Fraction::ONE.checked_div(factor) else {

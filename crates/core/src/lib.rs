@@ -74,9 +74,10 @@ pub use host::{
     refuse_native_fraction, reset_haps_materialised, reset_stepwise_entries_materialised,
     reset_stepwise_segments_materialised, signal_callback_failure, signal_query_error,
     stepwise_entries_materialised, stepwise_segments_materialised, take_query_callback_failure,
-    take_query_contained_throw, take_query_error, uncacheable_touches, with_callback_host,
-    with_callback_query_metrics, with_cancellation, with_cancellation_and_query_budget,
-    with_query_budget, with_query_deadline, with_query_deadline_from,
+    take_query_contained_throw, take_query_error, tempo_reads, uncacheable_touches,
+    with_callback_host, with_callback_query_metrics, with_cancellation,
+    with_cancellation_and_query_budget, with_query_budget, with_query_deadline,
+    with_query_deadline_from,
 };
 pub(crate) use query::*;
 
@@ -7192,7 +7193,7 @@ impl Pattern {
                     .map(combinators::as_js_number)
                     .unwrap_or(fallback)
             };
-            let cps = truthy_number(state.controls.get("_cps"), 1.0);
+            let cps = truthy_number(state.cps(), 1.0);
             let slices =
                 combinators::as_js_number(value.get("_slices").unwrap_or(&Value::Undefined));
             let prior_speed = truthy_number(value.get("speed"), 1.0);
@@ -7230,8 +7231,7 @@ impl Pattern {
                 .map(combinators::as_js_number)
                 .unwrap_or(1.0);
             let cps = state
-                .controls
-                .get("_cps")
+                .cps()
                 .filter(|value| value.js_truthy())
                 .map(combinators::as_js_number)
                 .unwrap_or(1.0);

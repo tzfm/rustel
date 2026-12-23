@@ -836,6 +836,8 @@ pub(crate) fn host_call_bind(id: CallbackId, arg: BindArg<'_>) -> BindResult {
 }
 
 pub(crate) fn host_call_query(id: CallbackId, state: &State) -> Vec<Hap> {
+    // The callback gets the controls, and what it reads there is not seen.
+    note_tempo_read();
     CURRENT_HOST.with(|h| match h.get() {
         // SAFETY: as above.
         Some(p) => match measure_host_callback(CallbackQueryKind::Query, || {
@@ -1489,6 +1491,24 @@ pub(crate) fn note_uncacheable() {
 /// an evaluation keeps nothing from it.
 pub fn uncacheable_touches() -> u64 {
     UNCACHEABLE_TOUCHES.with(|touches| touches.get())
+}
+
+thread_local! {
+    /// How many times a query on this thread has read the tempo it carries.
+    /// Monotonic, so the scheduler reads it before and after its query.
+    static TEMPO_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Note that the query in progress read its tempo, or may have.
+pub(crate) fn note_tempo_read() {
+    TEMPO_READS.with(|reads| reads.set(reads.get().wrapping_add(1)));
+}
+
+/// How many times a query on this thread has so far read the tempo it
+/// carries, as `cpm` and `loopAt` do. When this moves during a query, the
+/// haps are right only at the tempo the query carried.
+pub fn tempo_reads() -> u64 {
+    TEMPO_READS.with(|reads| reads.get())
 }
 
 impl QueryErrors {

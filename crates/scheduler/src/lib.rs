@@ -2181,16 +2181,17 @@ impl Scheduler {
         profile: Option<&mut SchedulerTickProfile>,
     ) -> TickStatus {
         self.tempo.advance(clock.now());
-        let status = self.fill(clock, max_span_cycles, profile);
-        // A faster tempo leaves less time in the cycles a fill covered.
-        // Fill again until the horizon is covered.
+        let status = self.fill(clock, max_span_cycles, true, profile);
+        // A faster tempo leaves less time in the cycles a fill covered, and a
+        // fill can end at a tempo change. Fill again until the horizon is
+        // covered. The last fill takes each change left in its window.
         let mut fills = 1;
         while status == TickStatus::Filled
             && std::mem::take(&mut self.tempo_changed)
             && fills < MAX_FILLS_PER_TICK
         {
             fills += 1;
-            match self.fill(clock, max_span_cycles, None) {
+            match self.fill(clock, max_span_cycles, fills < MAX_FILLS_PER_TICK, None) {
                 TickStatus::Filled | TickStatus::HorizonFull => {}
                 other => return other,
             }
@@ -2200,11 +2201,13 @@ impl Scheduler {
     }
 
     /// Query the pattern once, from the cursor, for the time the horizon
-    /// lacks.
+    /// lacks. With `one_tempo`, a pattern that reads the tempo, such as
+    /// `cpm`, is queried only up to the next tempo change.
     fn fill(
         &mut self,
         clock: &dyn Clock,
         max_span_cycles: f64,
+        one_tempo: bool,
         mut profile: Option<&mut SchedulerTickProfile>,
     ) -> TickStatus {
         if self.transport.is_stopped() {
@@ -2247,8 +2250,8 @@ impl Scheduler {
         } else {
             MAX_TICK_SPAN_CYCLES
         };
-        // The query finds again each tempo change from the cursor on.
-        self.tempo.forget_from(self.queried_to);
+        // The query finds again each tempo change after the cursor.
+        self.tempo.forget_after(self.queried_to);
         let cycles_needed = ((target_time - self.scheduled_to())
             * self.tempo.cps_at_cycle(self.queried_to))
         .clamp(0.0, max_span_cycles);
@@ -2274,7 +2277,7 @@ impl Scheduler {
             return TickStatus::HorizonFull;
         }
         let begin = self.queried_to;
-        let end = begin.add(span_cycles);
+        let mut end = begin.add(span_cycles);
         if let Some(profile) = profile.as_deref_mut() {
             profile.query_span_millicycles =
                 (span_cycles.to_f64().max(0.0) * 1000.0).round() as u64;
@@ -2292,6 +2295,7 @@ impl Scheduler {
         let profiling = profile.is_some();
         let query_started = profiling.then(std::time::Instant::now);
         let mut callback = rustel_core::CallbackQueryMetrics::default();
+        let tempo_reads = rustel_core::tempo_reads();
         let mut haps = std::mem::take(&mut self.hap_scratch);
         haps.clear();
         let query = if profiling {
@@ -2322,7 +2326,7 @@ impl Scheduler {
                     let next_cycle = begin.next_sam();
                     let to_next = next_cycle.sub(begin).to_f64();
                     if end > next_cycle && to_next >= 0.001 {
-                        return self.fill(clock, to_next, profile);
+                        return self.fill(clock, to_next, one_tempo, profile);
                     }
                     self.queried_to = next_cycle;
                     self.last_fill_time = now;
@@ -2397,13 +2401,40 @@ impl Scheduler {
                 }
             }
         }
+        // A tempo that the pattern set at `begin` stays. This query runs at it,
+        // and a lane under `cpm` can now ask for another one there.
+        let is_set = self.tempo.is_set_at(begin);
+        let sets_tempo = |hap: &Hap| {
+            let sets = hap.has_onset() && !(is_set && hap.part().begin == begin);
+            sets.then(|| hap_tempo(&hap.value)).flatten()
+        };
         // A tempo change times the onsets after it, so they come in order.
-        let has_tempo = self.pattern_tempo
-            && haps
-                .iter()
-                .any(|hap| hap.has_onset() && hap_tempo(&hap.value).is_some());
+        let has_tempo = self.pattern_tempo && haps.iter().any(|hap| sets_tempo(hap).is_some());
         if has_tempo {
             sort_for_tempo(&mut haps);
+        }
+        // The query read the tempo at `begin`, so what it answered from the
+        // first change on is not right. The window ends there, and the next
+        // fill reads the new tempo.
+        if one_tempo && rustel_core::tempo_reads() != tempo_reads {
+            let change = if tempo_changed {
+                Some(begin)
+            } else if has_tempo {
+                haps.chunk_by(|a, b| a.part().begin == b.part().begin)
+                    .find_map(|together| {
+                        let onset = together[0].part().begin;
+                        // The last tempo on a cycle plays from there.
+                        let cps = together.iter().rev().find_map(sets_tempo)?;
+                        self.tempo.change_at(onset, cps).then_some(onset)
+                    })
+            } else {
+                None
+            };
+            if let Some(change) = change {
+                haps.retain(|hap| hap.part().begin < change);
+                end = change;
+                self.tempo_changed = true;
+            }
         }
         // Inside a continued replacement's takeover window: the changed or
         // moved haps the device's outgoing copies stand in for.
@@ -2448,10 +2479,7 @@ impl Scheduler {
                     unprocessed_begin = Some(event_begin);
                     break;
                 }
-                if !is_part_update
-                    && has_tempo
-                    && let Some(cps) = hap_tempo(&hap.value)
-                {
+                if has_tempo && let Some(cps) = sets_tempo(&hap) {
                     tempo_changed |= self.tempo.change_at(event_begin, cps);
                 }
                 show_scratch.clear();
