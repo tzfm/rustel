@@ -1205,9 +1205,13 @@ impl Session {
             }
             // Only the final value conversion has this exact message.
             // Exceptions inside the score carry their type and source location.
+            // The host calls a function that `new` accepts a constructor.
             Err(rustel_jsruntime::QueryError::Message(message))
-                if message
-                    == "Error converting from js 'function' into type 'NativePatternWrapper'" =>
+                if matches!(
+                    message.as_str(),
+                    "Error converting from js 'function' into type 'NativePatternWrapper'"
+                        | "Error converting from js 'constructor' into type 'NativePatternWrapper'"
+                ) =>
             {
                 if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(RuntimeError::Cancelled);
