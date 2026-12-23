@@ -88,8 +88,6 @@ impl JsRuntime {
     /// its baseline slider and voicing state still needs to be restorable.
     pub fn snapshot_active_as_last_good(&self) {
         self.keep_last_good_imports();
-        // The timeline offsets of this score are the offsets in play now.
-        *self.last_good_timeline.borrow_mut() = None;
         // A native graph in play is the last good score as it is. The realm
         // then holds no wrapper to keep.
         let native = self.native_active.borrow().clone();
@@ -135,12 +133,11 @@ impl JsRuntime {
     }
 
     /// Restore the last successfully installed active wrapper and its slider,
-    /// voicing, timeline and gain curve state. Clear the active wrapper if the snapshot
+    /// voicing and gain curve state. Clear the active wrapper if the snapshot
     /// predates the first successful install.
     pub fn restore_last_good_active(&self) -> Result<(), QueryError> {
         let _settings = self.core_settings.bind();
         self.show_last_good_imports();
-        self.restore_last_good_timeline();
         self.restore_last_good_gain_curve();
         let native = self.native_last_good.borrow().clone();
         self.set_native_active(native);
@@ -205,18 +202,6 @@ impl JsRuntime {
             }
             Ok(())
         })
-    }
-
-    /// Puts back the timeline offsets an evaluation took from the last good
-    /// score, when it took them.
-    pub(super) fn restore_last_good_timeline(&self) {
-        if let Some(offsets) = self.last_good_timeline.borrow_mut().take()
-            && !offsets.is_empty()
-        {
-            self.timeline_state
-                .get_or_init(rustel_core::TimelineState::default)
-                .restore(offsets);
-        }
     }
 
     /// Puts back the gain curve that a refused score found.

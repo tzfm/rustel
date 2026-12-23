@@ -8501,7 +8501,11 @@ impl Pattern {
 
             Node::Timeline(pair, timelines) => {
                 let PatternPair(time_pattern, pattern) = &**pair;
-                let scheduler = state.controls.get("cyclist").is_some_and(Value::js_truthy);
+                let lifetime = state.controls.get("cyclist").filter(|it| it.js_truthy());
+                let scheduler = lifetime.is_some();
+                if let Some(lifetime) = lifetime {
+                    timelines.follow(lifetime);
+                }
                 let from = out.len();
                 let ok = with_list(|time_haps| {
                     time_pattern.answer_child_onto(thread, state, time_haps);

@@ -484,10 +484,6 @@ pub struct JsRuntime {
     /// The score parts that play together in the active slot. See
     /// [`JsRuntime::stage_part`].
     parts: RefCell<parts::Parts>,
-    /// The timeline offsets of the last good score, from the first
-    /// evaluation after its snapshot. A score that does not go in play
-    /// gives them back: see [`JsRuntime::restore_last_good_active`].
-    pub(super) last_good_timeline: RefCell<Option<BTreeMap<String, Fraction>>>,
     /// The host's pointer that `mousex` and `mousey` read, if it has one.
     pub(super) pointer: Option<rustel_core::host_value::Pointer>,
     /// Shared slot for the host's WebSocket provider behind `websocket(url)`.

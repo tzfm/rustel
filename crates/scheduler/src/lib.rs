@@ -753,6 +753,8 @@ pub struct Scheduler {
     /// Explicit transport starts exclude earlier cycles, even if a control
     /// re-query occurs during preroll. Unset for an unrestricted timeline.
     query_start: Option<Fraction>,
+    /// The number of this transport lifetime, from 1.
+    lifetime: u64,
     queue: Vec<Event>,
     /// The message from the most recent query that threw, if any.
     ///
@@ -977,6 +979,7 @@ impl Scheduler {
             tempo_changed: false,
             queried_to: Fraction::ZERO,
             query_start: None,
+            lifetime: 1,
             queue: Vec::new(),
             refused: None,
             thrown: None,
@@ -1482,6 +1485,7 @@ impl Scheduler {
     /// an explicit outside-clock [`Self::retime`] releases it.
     pub fn rebase_start_anchor(&mut self, now: f64) {
         self.query_start = Some(Fraction::ZERO);
+        self.lifetime += 1;
         self.sync_covering_tempo = false;
         self.tempo.restore_session_cps();
         // No device holds an outgoing copy for a new lifetime. The marks and
@@ -1502,6 +1506,13 @@ impl Scheduler {
         self.clear_trace();
         self.refused = None;
         Some(generation)
+    }
+
+    /// The number of this transport lifetime. A query that plays carries it as
+    /// the `cyclist` control, so a `timeline` starts again when the music does:
+    /// see [`rustel_core::TimelineState`].
+    pub fn lifetime(&self) -> f64 {
+        self.lifetime as f64
     }
 
     fn at_or_after_start(&self, cycle: Fraction) -> Fraction {
@@ -2288,6 +2299,9 @@ impl Scheduler {
         state
             .controls
             .push(("_cps".into(), Value::F64(self.tempo.cps_at_cycle(begin))));
+        state
+            .controls
+            .push(("cyclist".into(), Value::F64(self.lifetime())));
         // Apply the top-level query error boundary: thrown queries produce
         // no onsets, while resource refusals remain distinct from silence so
         // callers can retry or report an incomplete render.
