@@ -360,9 +360,13 @@ fn the_reference_tab_loads_a_plugin_and_writes_its_call() {
         "$: s(\"bd\").vst(\"Rustel Fixture\").vsti(\"Rustel Fixture Tone\")\n"
     );
 
-    // The docked log has the rows for the whole breakdown.
+    // The docked log has the rows for the whole breakdown when it is tall
+    // enough for the plugins with no copy.
     studio.chord("f9");
     studio.chord("shift+f9");
+    for _ in 0..8 {
+        studio.press(KeyCode::Char('+'), KeyModifiers::SHIFT);
+    }
     studio.settle();
     let rows = studio.rows();
     assert!(rows[row_containing(&rows, "plugins")].contains("2 loaded in process"));
@@ -857,10 +861,8 @@ fn a_faulted_plugin_shows_on_its_row_and_an_update_tries_it() {
 fn a_closed_scene_gives_its_plugin_copies_back() {
     let mut studio = hermetic();
     let _folder = fixture_loaded();
-    // The column of the breakdown cuts the label of the row after the
-    // first letter of `running`.
     let wait_for_running = |studio: &mut Hermetic, count: usize| {
-        let row = format!("Rustel Fixture · effect · {count} r");
+        let row = format!("Rustel Fixture · {count} running");
         studio.pump_until(LOAD_BUDGET, &row, |studio| {
             studio.rows().iter().any(|line| line.contains(&row))
         });
