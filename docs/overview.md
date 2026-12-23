@@ -53,7 +53,8 @@ See [compatibility limits](compatibility.md) for missing or inactive features.
   or an index can still select a port.
 - **Soundfont names:** The GM map keeps corrected bass filenames and drops
   one empty filename from the `gm_gunshot` list.
-- **Registration:** Scores can replace extension names. Core names are reserved.
+- **Registration:** `register` can replace a built-in name. The log names it.
+  Remove the call to get the built-in name back.
 - **Resource limits:** Source complexity, copied values, and pattern arithmetic
   have bounds. Diagnostics identify refused operations.
 
