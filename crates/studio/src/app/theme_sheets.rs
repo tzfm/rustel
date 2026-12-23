@@ -176,7 +176,7 @@ impl App {
                 self.status = format!("theme - {name}");
             }
             Err(error) => {
-                self.status = format!("theme {name}: {error}");
+                self.refuse_theme(format!("theme {name}: {error}"));
                 if let Some(picker) = self.theme_picker.as_mut() {
                     picker.failed = Some(self.status.clone());
                 }
@@ -184,6 +184,12 @@ impl App {
         }
         self.invalidate_maps();
         self.dirty_frame = true;
+    }
+
+    /// The footer can cut the reason, so the Log has it too.
+    fn refuse_theme(&mut self, message: String) {
+        self.log.push(LogLevel::Error, "theme", message.clone());
+        self.status = message;
     }
 
     /// Follow a score's `theme(...)` request (live event `.theme(...)` or
@@ -221,7 +227,9 @@ impl App {
                         self.dirty_frame = true;
                     }
                     Err(error) => {
-                        self.set_notice(format!("score theme {name}: {error}"));
+                        let message = format!("score theme {name}: {error}");
+                        self.log.push(LogLevel::Error, "theme", message.clone());
+                        self.set_notice(message);
                     }
                 }
             }
@@ -1218,7 +1226,7 @@ impl App {
                         let keep = if built_in { String::new() } else { name };
                         self.open_theme_editor(&theme, keep, built_in);
                     }
-                    Err(error) => self.status = format!("theme {name}: {error}"),
+                    Err(error) => self.refuse_theme(format!("theme {name}: {error}")),
                 }
                 return true;
             }
@@ -1252,7 +1260,7 @@ impl App {
                             self.theme_picker = Some(ThemePicker::open(&self.theme));
                             self.preview_theme();
                         }
-                        Err(error) => self.status = format!("theme {name}: {error}"),
+                        Err(error) => self.refuse_theme(format!("theme {name}: {error}")),
                     }
                 } else {
                     picker.deleting = Some(name.clone());
@@ -2148,6 +2156,8 @@ mod tests {
                     "{}",
                     app.status
                 );
+                let logged = app.log.lines().back().expect("a line");
+                assert!(app.status.starts_with(&logged.text), "{}", logged.text);
             }
         }
 
