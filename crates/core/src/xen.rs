@@ -18,7 +18,7 @@ later version.
 //! context values stay string-typed, and `root` is a fixed-4 string.
 
 use crate::ops::PatOps;
-use crate::value::OrderedMap;
+use crate::value::{OrderedMap, SharedStr};
 use crate::{Hap, Value, signal_query_error};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -682,6 +682,63 @@ fn tune_note_nan_safe(engine: &crate::tune::Tune, step: f64) -> f64 {
 
 // -- edoScale ---------------------------------------------------------------
 
+/// A `[root, sequence, large, small]` scale definition, with the step sizes as
+/// bits. Equal definitions have equal pitch tables.
+#[derive(PartialEq, Eq, Hash)]
+struct EdoDefinition {
+    root: SharedStr,
+    sequence: SharedStr,
+    large: u64,
+    small: u64,
+}
+
+impl EdoDefinition {
+    /// Reads the definition that a score gave. The items of a nested array
+    /// count as its own.
+    fn read(definition: &Value) -> Result<Self, String> {
+        fn flatten<'a>(items: &'a [Value], out: &mut Vec<&'a Value>) {
+            for item in items {
+                match item {
+                    Value::List(inner) => flatten(inner, out),
+                    other => out.push(other),
+                }
+            }
+        }
+        // Arrays only. A string definition fails with the verbatim flat()
+        // TypeError rather than inventing string parsing that never existed.
+        let Value::List(items) = definition else {
+            return Err("scaleDefinition.flat is not a function".to_string());
+        };
+        let mut fields = Vec::with_capacity(4);
+        flatten(items, &mut fields);
+        let field = |index: usize, what: &str| {
+            fields.get(index).copied().ok_or_else(|| {
+                format!("Cannot destructure property '{what}' of 'undefined' as it is undefined.")
+            })
+        };
+        let root = field(0, "base_note")?;
+        let sequence = field(1, "sequence")?;
+        let large = js_number(field(2, "large")?);
+        let small = js_number(field(3, "small")?);
+        let Value::Str(sequence) = sequence else {
+            return Err("Cannot read properties of undefined (reading 'L')".to_string());
+        };
+        let Value::Str(root) = root else {
+            return Err("Cannot read properties of undefined (reading 'octave')".to_string());
+        };
+        Ok(Self {
+            root: root.clone(),
+            sequence: sequence.clone(),
+            large: large.to_bits(),
+            small: small.to_bits(),
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        self.root.len() + self.sequence.len() + size_of_val(&self.large) + size_of_val(&self.small)
+    }
+}
+
 /// The immutable pitch tables one scale definition compiles to.
 struct EdoPitches {
     /// Cumulative step counts per degree.
@@ -699,40 +756,37 @@ struct EdoPitches {
     base_freq: String,
 }
 
-/// The most definition text the edoScale cache keeps, in bytes. A key spells
+/// The most bytes of definitions the edoScale cache keeps. A definition spells
 /// out its whole sequence, so this bounds the steps cached as well.
-const MAX_CACHED_EDO_KEY_BYTES: usize = 65_536;
+const MAX_CACHED_EDO_BYTES: usize = 65_536;
 
-/// The pitch tables built so far, by flattened definition.
+/// The pitch tables built so far.
 #[derive(Default)]
 struct EdoPitchesCache {
-    tables: HashMap<String, Arc<EdoPitches>>,
-    /// Total length of the keys in `tables`.
-    key_bytes: usize,
+    tables: HashMap<EdoDefinition, Arc<EdoPitches>>,
+    /// Total size of the definitions in `tables`.
+    bytes: usize,
 }
 
 impl EdoPitchesCache {
-    /// The tables for `key`, built from `definition` on a miss. A key longer
-    /// than [`MAX_CACHED_EDO_KEY_BYTES`] is built but not kept, and the cache
-    /// empties itself before a new key would take it past that budget.
-    fn get_or_build(
-        &mut self,
-        key: String,
-        definition: &[Value],
-    ) -> Result<Arc<EdoPitches>, String> {
-        if let Some(pitches) = self.tables.get(&key) {
+    /// The tables for `definition`, built on a miss. A definition larger than
+    /// [`MAX_CACHED_EDO_BYTES`] is built but not kept, and the cache empties
+    /// itself before a new one would take it past that budget.
+    fn get_or_build(&mut self, definition: EdoDefinition) -> Result<Arc<EdoPitches>, String> {
+        if let Some(pitches) = self.tables.get(&definition) {
             return Ok(Arc::clone(pitches));
         }
-        let pitches = Arc::new(build_edo_pitches(&key, definition)?);
-        if key.len() > MAX_CACHED_EDO_KEY_BYTES {
+        let pitches = Arc::new(build_edo_pitches(&definition)?);
+        let bytes = definition.bytes();
+        if bytes > MAX_CACHED_EDO_BYTES {
             return Ok(pitches);
         }
-        if self.key_bytes + key.len() > MAX_CACHED_EDO_KEY_BYTES {
+        if self.bytes + bytes > MAX_CACHED_EDO_BYTES {
             self.tables.clear();
-            self.key_bytes = 0;
+            self.bytes = 0;
         }
-        self.key_bytes += key.len();
-        self.tables.insert(key, Arc::clone(&pitches));
+        self.bytes += bytes;
+        self.tables.insert(definition, Arc::clone(&pitches));
         Ok(pitches)
     }
 }
@@ -813,26 +867,10 @@ fn fixed(value: f64, places: usize) -> f64 {
     format!("{value:.places$}").parse().unwrap_or(value)
 }
 
-fn build_edo_pitches(definition_key: &str, definition: &[Value]) -> Result<EdoPitches, String> {
-    let field = |index: usize, what: &str| -> Result<Value, String> {
-        definition.get(index).cloned().ok_or_else(|| {
-            format!("Cannot destructure property '{what}' of 'undefined' as it is undefined.")
-        })
-    };
-    let base_note = field(0, "base_note")?;
-    let sequence = field(1, "sequence")?;
-    let large = field(2, "large")?;
-    let small = field(3, "small")?;
-
-    let Value::Str(sequence) = &sequence else {
-        return Err(format!(
-            "Cannot read properties of undefined (reading '{}')",
-            'L'
-        ));
-    };
-
-    let large_steps = js_number(&large);
-    let small_steps = js_number(&small);
+fn build_edo_pitches(definition: &EdoDefinition) -> Result<EdoPitches, String> {
+    let EdoDefinition { root, sequence, .. } = definition;
+    let large_steps = f64::from_bits(definition.large);
+    let small_steps = f64::from_bits(definition.small);
 
     let length = sequence.chars().count();
     if length > MAX_EDO_DIVISIONS {
@@ -874,13 +912,10 @@ fn build_edo_pitches(definition_key: &str, definition: &[Value]) -> Result<EdoPi
     }
 
     // Pitches over octaves 0..=8 from the definition's root note.
-    let Value::Str(base_note) = &base_note else {
-        return Err("Cannot read properties of undefined (reading 'octave')".to_string());
-    };
-    let token = crate::util::tokenize_note(base_note)
-        .ok_or_else(|| format!("not a note: \"{base_note}\""))?;
+    let token =
+        crate::util::tokenize_note(root).ok_or_else(|| format!("not a note: \"{root}\""))?;
     let root_octave = token.octave.unwrap_or(3.0);
-    let midi_start = crate::util::note_to_midi(base_note, 3)?;
+    let midi_start = crate::util::note_to_midi(root, 3)?;
     let tuning = 440.0f64;
     let midi_to_hz = |n: f64| tuning * 2f64.powf((n - 69.0) / 12.0);
     let hz_to_midi = |freq: f64| 12.0 * (freq / tuning).log2() + 69.0;
@@ -920,7 +955,6 @@ fn build_edo_pitches(definition_key: &str, definition: &[Value]) -> Result<EdoPi
         oct_deg_midis.push(midi_row);
     }
 
-    let _ = definition_key;
     Ok(EdoPitches {
         divisions,
         edivisions,
@@ -932,11 +966,11 @@ fn build_edo_pitches(definition_key: &str, definition: &[Value]) -> Result<EdoPi
     })
 }
 
-fn cached_pitches(key: String, definition: &[Value]) -> Result<Arc<EdoPitches>, String> {
+fn cached_pitches(definition: EdoDefinition) -> Result<Arc<EdoPitches>, String> {
     EDO_PITCHES_CACHE
         .lock()
         .expect("pitches cache")
-        .get_or_build(key, definition)
+        .get_or_build(definition)
 }
 
 /// Splits an arbitrary degree into octave + in-scale degree.
@@ -961,31 +995,7 @@ fn oct_deg(pitches: &EdoPitches, deg: f64) -> (f64, f64) {
 /// `[root, sequence, large, small]` scale definition.
 pub fn edo_scale<P: PatOps>(pat: &P, arg: Value) -> P {
     let arg = materialized_arg(arg);
-    // Arrays only. A string definition fails with the verbatim flat()
-    // TypeError rather than inventing string parsing that never existed.
-    let definition: Vec<Value> = match &arg {
-        Value::List(items) => items.to_vec(),
-        _ => {
-            return query_error_pattern::<P>(|| {
-                "scaleDefinition.flat is not a function".to_string()
-            });
-        }
-    };
-    // Cache key: the flattened definition joined with ':'.
-    let key = {
-        let mut parts: Vec<String> = Vec::new();
-        fn flatten(items: &[Value], out: &mut Vec<String>) {
-            for item in items {
-                match item {
-                    Value::List(inner) => flatten(inner, out),
-                    other => out.push(other.show()),
-                }
-            }
-        }
-        flatten(&definition, &mut parts);
-        parts.join(":")
-    };
-    let pitches = match cached_pitches(key, &definition) {
+    let pitches = match EdoDefinition::read(&arg).and_then(cached_pitches) {
         Ok(pitches) => pitches,
         Err(message) => return query_error_pattern::<P>(move || message),
     };
@@ -1191,28 +1201,37 @@ mod tests {
     /// one at the ceiling and an ordinary scale still build.
     #[test]
     fn an_absurd_edoscale_sequence_is_refused_rather_than_built() {
-        let definition = |sequence: String| {
-            vec![
-                Value::Str("C3".into()),
-                Value::Str(sequence.into()),
-                Value::F64(2.0),
-                Value::F64(1.0),
-            ]
+        let steps = |sequence: &str| {
+            let definition = EdoDefinition::read(&scale_definition("C3", sequence))?;
+            build_edo_pitches(&definition).map(|pitches| pitches.divisions.len())
         };
-        let over = build_edo_pitches("over", &definition("L".repeat(MAX_EDO_DIVISIONS + 1)));
+        let over = steps(&"L".repeat(MAX_EDO_DIVISIONS + 1));
         assert!(over.is_err(), "one past the ceiling was built");
+        assert_eq!(steps(&"L".repeat(MAX_EDO_DIVISIONS)), Ok(MAX_EDO_DIVISIONS));
+        assert_eq!(steps("LLsLLLs"), Ok(7));
+    }
 
-        assert_eq!(
-            build_edo_pitches("at", &definition("L".repeat(MAX_EDO_DIVISIONS)))
-                .unwrap()
-                .divisions
-                .len(),
-            MAX_EDO_DIVISIONS
-        );
-        assert_eq!(
-            build_edo_pitches_for_test("C:LLsLLLs:2:1").divisions.len(),
-            7
-        );
+    /// The tables that one lane built do not decide how another definition reads.
+    #[test]
+    fn an_edoscale_definition_reads_the_same_after_a_similar_one() {
+        let root_hz = |definition: Value| {
+            let pitches = EdoDefinition::read(&definition).and_then(cached_pitches)?;
+            Ok::<_, String>(pitches.base_freq.clone())
+        };
+        let plain = scale_definition("C3", "LLsLLLs");
+        assert_eq!(root_hz(plain.clone()).as_deref(), Ok("130.8128"));
+        assert!(root_hz(Value::list(vec![Value::Str("C3:LLsLLLs:2:1".into())])).is_err());
+        assert_eq!(root_hz(Value::list(vec![plain])).as_deref(), Ok("130.8128"));
+    }
+
+    /// A definition with large steps of 2 and small steps of 1.
+    fn scale_definition(root: &str, sequence: &str) -> Value {
+        Value::list(vec![
+            Value::Str(root.into()),
+            Value::Str(sequence.into()),
+            Value::F64(2.0),
+            Value::F64(1.0),
+        ])
     }
 
     /// `i("0 8 18").xen("31edo")`: base 220, ratios scaled by it
@@ -1360,17 +1379,6 @@ mod tests {
         }
     }
 
-    fn build_edo_pitches_for_test(definition: &str) -> EdoPitches {
-        let parts: Vec<&str> = definition.split(':').collect();
-        let values = vec![
-            Value::Str(parts[0].into()),
-            Value::Str(parts[1].into()),
-            Value::Str(parts[2].into()),
-            Value::Str(parts[3].into()),
-        ];
-        build_edo_pitches(definition, &values).unwrap()
-    }
-
     #[test]
     fn edoscale_end_to_end_matches_the_strudel_fixture() {
         let pat = crate::pure(Value::Object({
@@ -1378,13 +1386,7 @@ mod tests {
             m.insert("n".into(), Value::F64(2.0));
             m
         }));
-        let arg = Value::list(vec![
-            Value::Str("C".into()),
-            Value::Str("LLsLLLs".into()),
-            Value::F64(2.0),
-            Value::F64(1.0),
-        ]);
-        let out = edo_scale(&pat, arg);
+        let out = edo_scale(&pat, scale_definition("C", "LLsLLLs"));
         let state = crate::State::new(crate::TimeSpan::new(
             rustel_fraction::Fraction::new(0, 1),
             rustel_fraction::Fraction::new(1, 1),
