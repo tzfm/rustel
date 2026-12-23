@@ -48,8 +48,11 @@ impl App {
         // One replay tab: choosing another tape replaces what it shows,
         // the run of the old one stopping with it.
         let opened = match self.scenes.replay_scene() {
-            Some(id) => self.scenes.retarget_replay(id, path, &text).map(|()| id),
-            None => self.scenes.open_replay(path, &text),
+            Some(id) => self
+                .scenes
+                .retarget_replay(id, path, tab.language, &text)
+                .map(|()| id),
+            None => self.scenes.open_replay(path, tab.language, &text),
         };
         match opened {
             Ok(id) => {
@@ -350,7 +353,8 @@ impl App {
             return;
         };
         match super::super::editor::Editor::new(&source) {
-            Ok(editor) => {
+            Ok(mut editor) => {
+                editor.set_line_comment(crate::metadata::line_comment(scene.language()));
                 scene.editor = editor;
                 // The new document restarts at revision zero, the cache key.
                 scene.minimap = Default::default();
@@ -848,6 +852,27 @@ mod tests {
                     .any(|sent| sent.scene == id),
                 "the block's code went to the engine"
             );
+        }
+
+        /// The blocks of a tape are read in the language its header names,
+        /// also when the tab moves on to another tape.
+        #[test]
+        fn a_tape_is_read_in_the_language_of_its_header() {
+            use rustel_runtime::session_log::SessionMode;
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            for language in [Language::Tidal, Language::Strudel, Language::Mini] {
+                let tape = directory
+                    .path()
+                    .join(format!("{}.rustel-session", language.extension()));
+                SessionRecorder::create(tape.clone(), SessionMode::Normal, None, language)
+                    .expect("a tape")
+                    .record_save(0.0, SaveStatus::Installed, "bd", None);
+                app.open_replay_tab(&tape);
+                assert_eq!(app.scenes.current().path, tape);
+                assert_eq!(app.scenes.current().language(), language);
+            }
         }
 
         /// A replay tab open on the tape being written grows a block on every

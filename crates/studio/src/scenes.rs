@@ -124,8 +124,9 @@ pub enum SceneKind {
     /// Setup JavaScript, kept where its scope says and never as a score file.
     Prebake(PrebakeScope),
     /// A recorded set opened to replay: the tape's saves along the top, one
-    /// of them in the editor. Its path is the tape.
-    Replay,
+    /// of them in the editor. Its path is the tape, whose header names the
+    /// language of the saves.
+    Replay(Language),
 }
 
 pub struct Scene {
@@ -201,19 +202,25 @@ impl Scene {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            SceneKind::Replay => replay_name(&self.path),
+            SceneKind::Replay(_) => replay_name(&self.path),
         }
     }
 
     /// The language of the scene's text, from its file's extension. A file
-    /// with another extension, such as a prebake's, is Strudel.
+    /// with another extension, such as a prebake's, is Strudel. A replay is
+    /// in the language of its tape.
     pub fn language(&self) -> Language {
-        scene_language(&self.path).unwrap_or_default()
+        match self.kind {
+            SceneKind::Replay(language) => language,
+            SceneKind::Score | SceneKind::Prebake(_) => {
+                scene_language(&self.path).unwrap_or_default()
+            }
+        }
     }
 
     /// A tape opened to replay rather than a score.
     pub fn is_replay(&self) -> bool {
-        matches!(self.kind, SceneKind::Replay)
+        matches!(self.kind, SceneKind::Replay(_))
     }
 
     /// Music rather than setup: the question every file rule asks.
@@ -224,7 +231,7 @@ impl Scene {
     pub fn prebake(&self) -> Option<PrebakeScope> {
         match self.kind {
             SceneKind::Prebake(scope) => Some(scope),
-            SceneKind::Score | SceneKind::Replay => None,
+            SceneKind::Score | SceneKind::Replay(_) => None,
         }
     }
 
@@ -1278,12 +1285,13 @@ impl SceneSet {
             .map(|scene| scene.id)
     }
 
-    /// Point the open replay tab at another tape, with that tape's first
-    /// block as its text, and select it.
+    /// Point the open replay tab at another tape, with that tape's language
+    /// and its first block as its text, and select it.
     pub fn retarget_replay(
         &mut self,
         id: SceneId,
         path: &Path,
+        language: Language,
         text: &str,
     ) -> Result<(), SceneError> {
         let Some(index) = self.index_of(id) else {
@@ -1297,6 +1305,7 @@ impl SceneSet {
             return Err(SceneError::Prebake);
         }
         scene.editor = Editor::new(text)?;
+        scene.kind = SceneKind::Replay(language);
         scene.set_path(path.to_path_buf());
         // The new document restarts at revision zero, the cache key.
         scene.minimap = Minimap::default();
@@ -1309,7 +1318,12 @@ impl SceneSet {
     /// Show a tape as a replay tab at the end of the strip and select it;
     /// one already open is simply selected. Not a scene: no `MAX_SCENES`
     /// check, no file of the set's, no pad.
-    pub fn open_replay(&mut self, path: &Path, text: &str) -> Result<SceneId, SceneError> {
+    pub fn open_replay(
+        &mut self,
+        path: &Path,
+        language: Language,
+        text: &str,
+    ) -> Result<SceneId, SceneError> {
         if let Some(index) = self.replay_index(path) {
             self.current = index;
             return Ok(self.scenes[index].id);
@@ -1318,7 +1332,8 @@ impl SceneSet {
         self.next_id += 1;
         // Opened clean: the text is the tape's, and an untouched tab closes
         // without a word.
-        let scene = Scene::new(id, SceneKind::Replay, path.to_path_buf(), text, true)?;
+        let kind = SceneKind::Replay(language);
+        let scene = Scene::new(id, kind, path.to_path_buf(), text, true)?;
         self.scenes.push(scene);
         self.current = self.scenes.len() - 1;
         Ok(id)
