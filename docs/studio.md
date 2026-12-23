@@ -827,12 +827,12 @@ a plugin's options, such as the `0.111` of `vsti("Diva", { output: 0.111 })`.
 The first move installs the playing score again, unchanged, with that
 number live. Edits you have not evaluated stay out of the sound. After that
 each move sets the number, as a slider does. Any other number in an options
-object, a number in the other places of a plugin call, or a number of a
-function defined in the score sounds at once while the set plays and auto
-evaluate is on, with the next update. A stopped set, or auto evaluate off,
-keeps the typing pause. While the set plays, a plugin key that a rail
-turns on sounds at once, as an update of its own, when no other edit waits
-for an update.
+object, a number in the other places of a plugin call, a number of a
+KabelSalat graph, or a number of a function defined in the score sounds at
+once while the set plays and auto evaluate is on, with the next update. A
+stopped set, or auto evaluate off, keeps the typing pause. While the set
+plays, a plugin key that a rail turns on sounds at once, as an update of its
+own, when no other edit waits for an update.
 
 While the set plays and auto evaluate is off, a rail that the next update
 must carry is muted, on a dashed rail, with "not live" beside its value.

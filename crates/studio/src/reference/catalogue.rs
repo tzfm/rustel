@@ -101,6 +101,22 @@ impl Entry {
         )
     }
 
+    /// The parameter that the positional argument at `argument` fills. A
+    /// dotted row documents a key of an object argument and takes no place of
+    /// its own. A rest parameter takes every later place.
+    pub fn parameter_at(&self, argument: usize) -> Option<&Param> {
+        self.params
+            .iter()
+            .filter(|param| !param.name.trim_start_matches("...").contains('.'))
+            .enumerate()
+            .find_map(|(index, param)| {
+                (index == argument
+                    || (index < argument
+                        && (param.name.starts_with("...") || param.r#type.starts_with("..."))))
+                .then_some(param)
+            })
+    }
+
     /// The signature line: `lpf(frequency)` plus its other names.
     pub fn signature(&self) -> String {
         // Snippets, vocabulary words (sounds, scales, chords, values) and
