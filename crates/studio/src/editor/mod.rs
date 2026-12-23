@@ -1494,15 +1494,17 @@ impl Editor {
         self.history.close_group();
         self.drag = None;
         let selection = self.selections.primary();
+        // A step to the side ends at the near edge of the selection. Every other
+        // motion starts from the caret, as Home does.
         if !extend && !selection.is_empty() {
             match motion {
-                Motion::Left | Motion::GroupLeft | Motion::LineStart | Motion::DocumentStart => {
+                Motion::Left | Motion::GroupLeft => {
                     self.selections
                         .set_single(Selection::caret(selection.ordered().start));
                     self.ensure_primary_visible();
                     return Ok(());
                 }
-                Motion::Right | Motion::GroupRight | Motion::LineEnd | Motion::DocumentEnd => {
+                Motion::Right | Motion::GroupRight => {
                     self.selections
                         .set_single(Selection::caret(selection.ordered().end));
                     self.ensure_primary_visible();
@@ -2614,6 +2616,37 @@ mod tests {
             map.cell_for_offset(editor.primary_selection().head),
             Some(CellPoint::new(3, 0))
         );
+    }
+
+    #[test]
+    fn home_and_end_move_from_the_caret_of_a_selection() {
+        let mut editor = Editor::new("one two\nthree four").unwrap();
+        let (four, last) = (14, 18);
+        for (motion, caret) in [
+            (Motion::LineStart, 8),
+            (Motion::LineEnd, last),
+            (Motion::DocumentStart, 0),
+            (Motion::DocumentEnd, last),
+            (Motion::Left, four),
+            (Motion::Right, four + 2),
+        ] {
+            editor
+                .set_selection(Selection::range(ByteOffset(four), ByteOffset(four + 2)))
+                .unwrap();
+            dispatch(
+                &mut editor,
+                Command::Move {
+                    motion,
+                    extend: false,
+                },
+                0,
+            );
+            assert_eq!(
+                editor.primary_selection(),
+                Selection::caret(ByteOffset(caret)),
+                "{motion:?}"
+            );
+        }
     }
 
     #[test]
