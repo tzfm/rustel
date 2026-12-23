@@ -1719,12 +1719,12 @@ mod tests {
             compiled.post_lines
         );
         let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
-        let mut l = vec![0.0f32; 2048];
-        let mut r = vec![0.0f32; 2048];
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
         engine.process_block(&mut l, &mut r);
         let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(
-            peak.is_finite() && peak > 0.04,
+            peak.is_finite() && peak > 0.05,
             "ProxySpace ~mod.kr(2) patch must render audio, peak={peak}"
         );
     }
