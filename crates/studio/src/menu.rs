@@ -86,7 +86,7 @@ pub enum MenuAction {
     Paste,
     SelectAll,
     ToggleComment,
-    /// Format the selected line(s) or enclosing statement root.
+    /// Format the statements that the selection touches, or the whole score.
     Format,
     /// Search the focused score with a regular expression.
     Find,

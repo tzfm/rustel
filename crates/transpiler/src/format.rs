@@ -211,12 +211,13 @@ pub struct FormatEdit {
 /// when `selection` is empty).
 ///
 /// - When `selection` spans the entire non-empty document, formats the whole score.
-/// - Otherwise expands `selection` best-effort to the enclosing top-level
-///   statement/lane root(s) so untouched lanes elsewhere in the score stay
-///   unchanged.
+/// - Otherwise formats each top-level statement or lane that `selection`
+///   touches, with the indentation before it and the comment after it. All
+///   other lanes stay unchanged.
 /// - Returns an error when the score has a syntax error anywhere: the edited
 ///   score could not be compared with the original.
-/// - Returns `Ok(None)` when the selected line holds no formattable code.
+/// - Returns `Ok(None)` when the selection, or the line of an empty one, holds
+///   no formattable code.
 pub fn format_selection(
     source: &str,
     selection: std::ops::Range<usize>,
@@ -253,66 +254,20 @@ fn format_selection_here(
     options: FormatOptions,
 ) -> Result<Option<FormatEdit>, ParseDiagnostic> {
     let regexes_are_present = has_code_slash(source);
-    let roots = top_level_roots(source)?;
-    let (line_start, line_end) = selected_line_bounds(source, selection.clone());
-
-    // Find top-level code statement root(s) overlapped by the selection (or the
-    // caret's line when there is no selection).
-    let touched: Vec<(usize, usize)> = if selection.start < selection.end {
-        roots
-            .into_iter()
-            .filter(|&(start, end)| selection.start < end && start < selection.end)
-            .collect()
+    let selection = if selection.is_empty() {
+        line_around(source, selection.start)
     } else {
-        let caret = selection.start;
-        roots
-            .into_iter()
-            .filter(|&(start, end)| {
-                (start <= caret && caret <= end) || (line_start < end && start < line_end)
-            })
-            .collect()
+        selection
     };
-
-    if touched.is_empty() {
+    let touched: Vec<_> = top_level_roots(source)?
+        .into_iter()
+        .map(|root| (root.1, with_line_trivia(source, root, regexes_are_present)))
+        .filter(|(_, range)| selection.start < range.end && range.start < selection.end)
+        .collect();
+    let (Some((_, first)), Some((last_end, last))) = (touched.first(), touched.last()) else {
         return Ok(None);
-    }
-
-    let first_start = touched[0].0;
-    let last_end = touched[touched.len() - 1].1;
-    // Include leading horizontal whitespace on the root's starting line so
-    // stray indentation before a top-level statement is cleaned up too.
-    let root_line_start = source[..first_start].rfind('\n').map_or(0, |at| at + 1);
-    let range_start = if source[root_line_start..first_start]
-        .bytes()
-        .all(|b| b == b' ' || b == b'\t')
-    {
-        root_line_start
-    } else {
-        first_start
     };
-    // Extend across trailing horizontal whitespace and same-line comments on
-    // the last root's line when no other code follows on that line.
-    let mut range_end = last_end;
-    let tail_line_end = source[last_end..]
-        .find('\n')
-        .map_or(source.len(), |at| last_end + at);
-    let tail_line_end = if tail_line_end > last_end && source.as_bytes()[tail_line_end - 1] == b'\r'
-    {
-        tail_line_end - 1
-    } else {
-        tail_line_end
-    };
-    let tail = &source[last_end..tail_line_end];
-    if !tail.is_empty()
-        && !has_unclosed_block_comment(tail)
-        && split_trailing_trivia(tail, regexes_are_present)
-            .0
-            .trim()
-            .is_empty()
-    {
-        range_end = tail_line_end;
-    }
-
+    let (range_start, range_end, last_end) = (first.start, last.end, *last_end);
     let root_slice = &source[range_start..range_end];
 
     let keep_last_semicolon =
@@ -332,6 +287,30 @@ fn format_selection_here(
         range: range_start..range_end,
         replacement: formatted,
     }))
+}
+
+/// The top-level statement at `start..end` with what belongs to it on its
+/// lines: the indentation before it, and the space and comments after it.
+/// Neither counts where other code shares the line.
+fn with_line_trivia(
+    source: &str,
+    (start, end): (usize, usize),
+    regexes_are_present: bool,
+) -> std::ops::Range<usize> {
+    let line_start = line_around(source, start).start;
+    let indented = source[line_start..start]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t');
+    let tail = &source[end..line_around(source, end).end];
+    let tail = tail.strip_suffix('\r').unwrap_or(tail);
+    let owns_tail = !has_unclosed_block_comment(tail)
+        && split_trailing_trivia(tail, regexes_are_present)
+            .0
+            .trim()
+            .is_empty();
+    let from = if indented { line_start } else { start };
+    let to = if owns_tail { end + tail.len() } else { end };
+    from..to
 }
 
 fn top_level_roots(source: &str) -> Result<Vec<(usize, usize)>, ParseDiagnostic> {
@@ -404,19 +383,13 @@ fn clamp_range(source: &str, range: std::ops::Range<usize>) -> (usize, usize) {
     (start, end)
 }
 
-fn selected_line_bounds(source: &str, selection: std::ops::Range<usize>) -> (usize, usize) {
-    let start = source[..selection.start].rfind('\n').map_or(0, |at| at + 1);
-    let end_anchor = if selection.end > selection.start
-        && source.as_bytes().get(selection.end - 1) == Some(&b'\n')
-    {
-        selection.end - 1
-    } else {
-        selection.end
-    };
-    let end = source[end_anchor..]
+/// The line that holds the offset `at`, without its newline.
+fn line_around(source: &str, at: usize) -> std::ops::Range<usize> {
+    let start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let end = source[at..]
         .find('\n')
-        .map_or(source.len(), |at| end_anchor + at);
-    (start, end)
+        .map_or(source.len(), |newline| at + newline);
+    start..end
 }
 
 /// Format a Rustel/Strudel score according to `options`.
@@ -3979,5 +3952,18 @@ mod tests {
         let mut out = source.to_owned();
         out.replace_range(edit.range, &edit.replacement);
         assert_eq!(out, "const a = 1 + 2 // sum\n$: s(\"bd\").gain( .8 )\n");
+
+        // A lane owns the indentation before it and the comment after it.
+        let source = "    $: s(  \"bd\"  ) // groove\n$: s(  \"sd\"  )\n";
+        for part in ["    ", "groove"] {
+            let start = source.find(part).unwrap();
+            let edit =
+                format_selection(source, start..start + part.len(), &FormatOptions::default())
+                    .expect("formats the lane")
+                    .expect("edit");
+            let mut out = source.to_owned();
+            out.replace_range(edit.range, &edit.replacement);
+            assert_eq!(out, "$: s(\"bd\") // groove\n$: s(  \"sd\"  )\n");
+        }
     }
 }

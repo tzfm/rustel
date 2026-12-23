@@ -407,8 +407,8 @@ impl App {
         self.scenes.current().language() == Language::Strudel
     }
 
-    /// Format the selected line(s), expanded best-effort to their enclosing
-    /// statement root, or the whole text when nothing is selected.
+    /// Format the statements that the selection touches, or the whole text when
+    /// nothing is selected.
     ///
     /// Applies as one undoable edit that auto evaluate picks up, keeps the
     /// caret on its code and the page where it was, and refuses syntax errors
