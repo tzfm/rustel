@@ -223,6 +223,13 @@ impl LiveScalarBackend {
         self.scalar.set_max_polyphony(limit);
     }
 
+    /// Sets the frame of the clock that notes read as time 0: see
+    /// [`ScalarBackend::set_preroll`]. For a host whose clock starts before
+    /// its first note.
+    pub fn set_preroll(&mut self, frames: u64) {
+        self.scalar.set_preroll(frames);
+    }
+
     /// Set sample interpolation before the callback owns this backend.
     #[cfg(feature = "device-audio")]
     pub(crate) fn set_sample_resampling_mode(&mut self, mode: crate::SampleResamplingMode) {
