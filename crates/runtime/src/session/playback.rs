@@ -149,6 +149,8 @@ impl Session {
         let tick = |scheduler: &mut Scheduler,
                     clock: &VirtualClock|
          -> Result<rustel_scheduler::TickStatus, RuntimeError> {
+            // `getTime()` moves on with the window, as in a live one.
+            js.set_cycle_time(scheduler.cycle_at_time(clock.now()));
             js.with_runtime_settings(|| {
                 rustel_core::with_cancellation(cancellation, || {
                     if needs_host {
@@ -762,6 +764,12 @@ impl Session {
                 );
             }
             let first = !installed_any;
+            // A later save joins the running timeline, so `getTime()` reads
+            // the cycle at its instant, as it did live.
+            if !first {
+                let cycle = self.scheduler.cycle_at_time(*at);
+                self.newest_window = Some((cycle, self.transport.stops()));
+            }
             let generation_before = self.generation();
             match self.evaluate_at_cancellable(
                 source.as_ref(),
@@ -1732,6 +1740,24 @@ mod tests {
                 let report = bounce(&[(0.0, LOW), (at, HIGH)], 4.0);
                 assert_eq!(report.onset_count, 3, "save at {at}: {report:?}");
             }
+        }
+
+        /// `getTime()` moves on with the bounce, as live: a later save reads
+        /// the cycle at its instant, and a callback the cycle of its window.
+        #[test]
+        fn get_time_moves_on_through_a_bounce() {
+            const LATER: &str = r#"$: getTime() === 1 ? note("c5*3").s("sawtooth") : silence"#;
+            let report = bounce(&[(0.0, LOW), (2.0, LATER)], 4.0);
+            assert_eq!(report.onset_count, 5, "{report:?}");
+
+            let mut session = quiet_session("s('bd').filterValues(() => getTime() > 0)");
+            let report = session.play(4.0).expect("offline window");
+            let times: Vec<f64> = report
+                .onsets
+                .iter()
+                .map(|onset| onset.target_time)
+                .collect();
+            assert_eq!(times, [2.0, 4.0]);
         }
 
         /// An export holds the onsets that sound in it: none from before the
