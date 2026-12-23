@@ -234,7 +234,7 @@ impl ProgramCompiler {
                 }
                 eval_top_binary(*op, l, r, expr)
             }
-            ExprKind::Call { callee, args } => self.eval_top_call(callee, args, expr.span),
+            ExprKind::Call { callee, args } => self.eval_top_call(callee, args, expr),
             ExprKind::MethodCall {
                 receiver,
                 method,

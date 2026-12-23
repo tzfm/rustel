@@ -6,11 +6,12 @@ impl ProgramCompiler {
         &mut self,
         callee: &Expr,
         args: &[Arg],
-        span: Span,
+        call: &Expr,
     ) -> Result<TopVal, Diagnostic> {
         let Some(name) = ident_name(callee) else {
             return Ok(TopVal::Nil);
         };
+        let span = call.span;
         match name {
             "SynthDef" => {
                 if let Some(def) = self.compile_synthdef_args(args, span)? {
@@ -83,12 +84,12 @@ impl ProgramCompiler {
                     .clamp(1.0, 65535.0) as u16;
                 Ok(TopVal::NetAddr(NetAddrHandle { host, port }))
             }
-            "MIDIOut" => {
-                let port = self
-                    .named_arg_num(args, 0, "port")
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 255.0) as u8;
-                Ok(TopVal::MidiOut(MidiOutHandle { port, channel: 0 }))
+            "MIDIOut" => Ok(self.midi_out(args)),
+            "Dictionary" | "IdentityDictionary" | "Event" => Ok(TopVal::Event(HashMap::new())),
+            "List" | "Array" | "Set" | "IdentitySet" | "Order" => Ok(TopVal::Array(Vec::new())),
+            "ProxySpace" => {
+                self.jit.proxy_space_active = true;
+                Ok(TopVal::Nil)
             }
             "Rest" => Ok(TopVal::Rest(self.rest_beats(args))),
             "OSCdef" => {
@@ -293,14 +294,7 @@ impl ProgramCompiler {
             _ if is_event_class(name)
                 || is_list_class(name) && self.arg_plays_events(name, args, 0) =>
             {
-                let synthetic = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee.clone()),
-                        args: args.to_vec(),
-                    },
-                    span,
-                };
-                let pattern = self.compile_event_pattern(&synthetic, 0)?;
+                let pattern = self.compile_event_pattern(call, 0)?;
                 Ok(TopVal::EventPattern(pattern))
             }
             "Prout" | "Pseq" | "Pn" | "Pfin" | "Pser" | "Prand" | "Pxrand" | "Pwrand" | "Pshuf"
@@ -310,18 +304,22 @@ impl ProgramCompiler {
             | "Pswitch1" | "Ppatlace" | "Pplace" | "Pindex" | "Pfunc" | "Pfuncn" | "Pkey"
             | "Pcollect" | "Pselect" | "Preject" | "Pdiff" | "Pwrap" | "Ptime" | "Plazy"
             | "Ptuple" | "Pconst" | "Prorate" | "Pdrop" | "Pfinval" | "Pif" | "Pgate" => {
-                let synthetic = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee.clone()),
-                        args: args.to_vec(),
-                    },
-                    span,
-                };
-                let stream = self.compile_value_stream(&synthetic, 0)?;
+                let stream = self.compile_value_stream(call, 0)?;
                 Ok(TopVal::ValueStream(Box::new(stream)))
             }
+            // What plays the object names the class that it does not know.
+            _ if is_class_name(name) => Ok(TopVal::Expr(call.clone())),
             _ => Ok(TopVal::Nil),
         }
+    }
+
+    /// `MIDIOut(port)`
+    pub(super) fn midi_out(&mut self, args: &[Arg]) -> TopVal {
+        let port = self.named_arg_num(args, 0, "port").unwrap_or(0.0);
+        TopVal::MidiOut(MidiOutHandle {
+            port: port.clamp(0.0, 255.0) as u8,
+            channel: 0,
+        })
     }
 
     /// The beats of `Rest(dur)`.

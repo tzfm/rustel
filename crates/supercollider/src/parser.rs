@@ -2,6 +2,7 @@
 
 use crate::ast::{
     Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Program, Stmt, UnaryOp,
+    is_class_name,
 };
 use crate::lexer::{Diagnostic, Span, Token, TokenKind, tokenize};
 
@@ -741,14 +742,22 @@ impl Parser<'_> {
                         start: expr.span.start,
                         end,
                     };
-                    expr = Expr {
-                        kind: ExprKind::MethodCall {
-                            receiver: Box::new(expr),
+                    let makes_object = method == "new"
+                        && matches!(&expr.kind, ExprKind::Ident(name) if is_class_name(name));
+                    let receiver = Box::new(expr);
+                    let kind = if makes_object {
+                        ExprKind::Call {
+                            callee: receiver,
+                            args,
+                        }
+                    } else {
+                        ExprKind::MethodCall {
+                            receiver,
                             method,
                             args,
-                        },
-                        span,
+                        }
                     };
+                    expr = Expr { kind, span };
                 }
                 TokenKind::LParen if matches!(expr.kind, ExprKind::Ident(_)) => {
                     self.count_node(self.peek().span.start)?;

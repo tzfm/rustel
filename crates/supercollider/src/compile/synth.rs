@@ -42,7 +42,7 @@ impl ProgramCompiler {
         (target.and_then(|e| self.extract_node_id(e)), action)
     }
 
-    /// `Group(target, addAction)`, `Group.new`, `.head`, `.tail`, `.before` and `.after`.
+    /// `Group(target, addAction)`, `Group.head`, `.tail`, `.before` and `.after`.
     pub(super) fn eval_group_ctor(&mut self, method: &str, args: &[Arg]) -> TopVal {
         let (target_id, action) = self.node_place(method, args, 0, 1);
         TopVal::Group(self.server.create_group(target_id, action))
@@ -74,7 +74,7 @@ impl ProgramCompiler {
         }
     }
 
-    /// `Synth(defName, args, target, addAction)` and `Synth.new`, or
+    /// `Synth(defName, args, target, addAction)`, or
     /// `Synth.head(aGroup, defName, args)`, `.tail`, `.before` and `.after`.
     pub(super) fn eval_synth_ctor(
         &mut self,
@@ -308,13 +308,6 @@ impl ProgramCompiler {
     ) -> Result<Option<SynthDef>, Diagnostic> {
         match &expr.kind {
             ExprKind::Call { callee, args } if ident_name(callee) == Some("SynthDef") => {
-                self.compile_synthdef_args(args, expr.span)
-            }
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } if ident_name(receiver) == Some("SynthDef") && method == "new" => {
                 self.compile_synthdef_args(args, expr.span)
             }
             _ => Ok(None),

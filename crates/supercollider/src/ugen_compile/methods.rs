@@ -132,16 +132,13 @@ impl<'r> GraphBuilder<'r> {
 
         // Class helpers inside UGen graphs: `Env.*`, `Done.*`, `Mix.fill`, `Array.fill/series/geom`.
         if let Some(class_name) = ident_name(receiver)
-            && class_name
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_uppercase())
+            && is_class_name(class_name)
         {
             match (class_name, method) {
                 (
                     "Env",
-                    "new" | "perc" | "adsr" | "asr" | "linen" | "triangle" | "sine" | "newClear"
-                    | "xyc" | "pairs" | "dadsr" | "circle" | "step" | "cutoff",
+                    "perc" | "adsr" | "asr" | "linen" | "triangle" | "sine" | "newClear" | "xyc"
+                    | "pairs" | "dadsr" | "circle" | "step" | "cutoff",
                 ) => {
                     let env_expr = Expr {
                         kind: ExprKind::MethodCall {
@@ -309,7 +306,7 @@ impl<'r> GraphBuilder<'r> {
                     }
                     return Ok(GraphVal::List(out));
                 }
-                ("Mix", "new" | "ar" | "kr") => {
+                ("Mix", "ar" | "kr") => {
                     let rate = if method == "kr" {
                         Rate::Control
                     } else {
@@ -394,7 +391,7 @@ impl<'r> GraphBuilder<'r> {
             let rate = match method {
                 "ar" => Rate::Audio,
                 "kr" => Rate::Control,
-                "ir" | "new" => Rate::Scalar,
+                "ir" => Rate::Scalar,
                 _ => {
                     return Err(Diagnostic {
                         message: format!(

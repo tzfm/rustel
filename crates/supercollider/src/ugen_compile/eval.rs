@@ -683,7 +683,8 @@ impl<'r> GraphBuilder<'r> {
                     }
                     return self.eval_val(&branch_arg.value);
                 }
-                "Rand" | "rrand" | "ExpRand" | "exprand" | "IRand" | "LocalBuf" | "Mix" | "sum" => {
+                "Rand" | "rrand" | "ExpRand" | "exprand" | "IRand" | "LinRand" | "LocalBuf"
+                | "Mix" | "sum" => {
                     let (class, rate) = match name {
                         "rrand" => ("Rand", Rate::Scalar),
                         "exprand" => ("ExpRand", Rate::Scalar),
@@ -833,6 +834,14 @@ impl<'r> GraphBuilder<'r> {
                 pv if pv.starts_with("PV_") => {
                     let chain = self.arg_or_const(args, 0, "buffer", 0.0, span)?;
                     return Ok(GraphVal::Sig(chain));
+                }
+                class if is_class_name(class) => {
+                    return Err(Diagnostic {
+                        message: format!(
+                            "supercollider: unsupported UGen `{class}` without a rate, such as `.ar`"
+                        ),
+                        offset: Some(span.start),
+                    });
                 }
                 _ => {}
             }

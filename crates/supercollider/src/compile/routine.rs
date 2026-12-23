@@ -567,7 +567,7 @@ impl ProgramCompiler {
                                 }
                             }
                         }
-                        "new" | "head" | "tail" | "before" | "after"
+                        "head" | "tail" | "before" | "after"
                             if ident_name(receiver) == Some("Synth") =>
                         {
                             let ev = self.routine_synth_event(method, args, *beat)?;
@@ -625,10 +625,7 @@ impl ProgramCompiler {
                 method,
                 args,
             } if ident_name(receiver) == Some("Synth")
-                && matches!(
-                    method.as_str(),
-                    "new" | "head" | "tail" | "before" | "after"
-                ) =>
+                && matches!(method.as_str(), "head" | "tail" | "before" | "after") =>
             {
                 Some((method, args))
             }

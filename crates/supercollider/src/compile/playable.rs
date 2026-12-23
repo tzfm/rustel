@@ -156,12 +156,6 @@ impl ProgramCompiler {
 
     /// What `play` can start: a proxy, a lane, an event or an event pattern.
     fn eval_playable(&mut self, expr: &Expr) -> Result<TopVal, Diagnostic> {
-        let is_task = |class: &Expr| {
-            matches!(
-                ident_name(class),
-                Some("Ndef" | "Tdef" | "Routine" | "Task")
-            )
-        };
         let gives_value = match &expr.kind {
             ExprKind::Group(stmts) if let [Stmt::Expr(inner)] = &stmts[..] => {
                 return self.eval_playable(inner);
@@ -170,12 +164,11 @@ impl ProgramCompiler {
             | ExprKind::Ident(_)
             | ExprKind::EnvVar(_)
             | ExprKind::Index { .. } => true,
-            ExprKind::Call { callee, .. } => is_task(callee),
-            ExprKind::MethodCall {
-                receiver, method, ..
-            } => {
-                is_player_method(method) || method == "play" || method == "new" && is_task(receiver)
-            }
+            ExprKind::Call { callee, .. } => matches!(
+                ident_name(callee),
+                Some("Ndef" | "Tdef" | "Routine" | "Task")
+            ),
+            ExprKind::MethodCall { method, .. } => is_player_method(method) || method == "play",
             _ => false,
         };
         if gives_value {

@@ -9,6 +9,7 @@ use rustel_core::{OrderedMap, Pattern, Value};
 
 use crate::ast::{
     Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Program, Stmt, UnaryOp,
+    is_class_name,
 };
 use crate::dsp::{PersistentNodeSpec, ScProgramSpec};
 use crate::event_tree::{EventPattern, KeyOp, MAX_PATTERN_LANES, Parts, unroll};

@@ -151,11 +151,6 @@ impl ProgramCompiler {
                 method,
                 args,
             } => {
-                // `Pbind.new(...)` / `Pdef(\x).quant_(4)`
-                if method == "new" {
-                    let class = ident_name(receiver).unwrap_or("");
-                    return self.compile_event_class(class, args, expr, depth);
-                }
                 if gives_another_value(method) {
                     return self.evaluated_event_pattern(expr, depth);
                 }

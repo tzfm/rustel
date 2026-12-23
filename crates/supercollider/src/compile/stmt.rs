@@ -72,7 +72,7 @@ impl ProgramCompiler {
             // Standalone `Ndef(\x, { ... })`, `Pdef(\p, ...)`, `Pbindef(\p, ...)`, `Tdef(\t, ...)`
             // or `Synth(\name, [...])` or `MIDIdef.*` / `OSCdef(...)`
             ExprKind::Call { callee, args } => {
-                self.eval_top_call(callee, args, expr.span)?;
+                self.eval_top_call(callee, args, expr)?;
                 Ok(())
             }
             ExprKind::MethodCall {
@@ -351,7 +351,7 @@ impl ProgramCompiler {
         }
 
         // `ProxySpace.push(s)`
-        if ident_name(receiver) == Some("ProxySpace") && matches!(method, "push" | "new") {
+        if ident_name(receiver) == Some("ProxySpace") && method == "push" {
             self.jit.proxy_space_active = true;
             return Ok(());
         }
@@ -469,12 +469,6 @@ impl ProgramCompiler {
                 self.jit.midi_defs.push(spec);
             }
             self.post(format!("-> MIDIdef('{name}', {method})"));
-            return Ok(());
-        }
-
-        // `OSCdef.new(...)`, `OSCFunc.new(...)`
-        if matches!(ident_name(receiver), Some("OSCdef") | Some("OSCFunc")) && method == "new" {
-            let _ = self.eval_top_call(receiver, args, orig.span)?;
             return Ok(());
         }
 

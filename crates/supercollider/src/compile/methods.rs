@@ -71,16 +71,18 @@ impl ProgramCompiler {
         let is_known_class_method = matches!(
             (class, method),
             (
-                "Dictionary" | "IdentityDictionary" | "Event",
-                "new" | "newFrom"
-            ) | ("Set" | "IdentitySet", "new" | "newFrom")
-                | ("List" | "Array" | "Order", "new" | "newFrom")
-                | ("ProxySpace", "push" | "new")
+                "Dictionary"
+                    | "IdentityDictionary"
+                    | "Event"
+                    | "Set"
+                    | "IdentitySet"
+                    | "List"
+                    | "Array"
+                    | "Order",
+                "newFrom"
+            ) | ("ProxySpace", "push")
                 | ("Bus", "audio" | "control")
-                | (
-                    "Group" | "Synth",
-                    "new" | "head" | "tail" | "before" | "after"
-                )
+                | ("Group" | "Synth", "head" | "tail" | "before" | "after")
                 | (
                     "Buffer",
                     "read"
@@ -94,8 +96,7 @@ impl ProgramCompiler {
                         | "allocConsecutive"
                 )
                 | ("Scale" | "Tuning", _)
-                | ("NetAddr" | "Routine" | "Task", "new")
-                | ("MIDIOut", "new" | "newByName")
+                | ("MIDIOut", "newByName")
                 | (
                     "Array",
                     "fill"
@@ -111,22 +112,17 @@ impl ProgramCompiler {
         if !is_known_class_method {
             return Ok(None);
         }
-        self.eval_class_method(class, receiver, method, args, orig)
-            .map(Some)
+        self.eval_class_method(class, method, args, orig).map(Some)
     }
 
     fn eval_class_method(
         &mut self,
         class: &str,
-        receiver: &Expr,
         method: &str,
         args: &[Arg],
         orig: &Expr,
     ) -> Result<TopVal, Diagnostic> {
         match (class, method) {
-            ("Dictionary" | "IdentityDictionary" | "Event", "new") => {
-                Ok(TopVal::Event(HashMap::new()))
-            }
             ("Dictionary" | "IdentityDictionary" | "Event", "newFrom") => {
                 let mut map = HashMap::new();
                 let mut weight = 1usize;
@@ -171,10 +167,7 @@ impl ProgramCompiler {
                 }
                 Ok(TopVal::Array(Vec::new()))
             }
-            ("List" | "Array" | "Set" | "IdentitySet" | "Order", "new") => {
-                Ok(TopVal::Array(Vec::new()))
-            }
-            ("ProxySpace", "push" | "new") => {
+            ("ProxySpace", "push") => {
                 self.jit.proxy_space_active = true;
                 Ok(TopVal::Nil)
             }
@@ -186,10 +179,10 @@ impl ProgramCompiler {
                 let ch = self.named_arg_num(args, 1, "numChannels").unwrap_or(1.0) as usize;
                 Ok(TopVal::Bus(self.server.alloc_control_bus(ch)))
             }
-            ("Group", "new" | "head" | "tail" | "before" | "after") => {
+            ("Group", "head" | "tail" | "before" | "after") => {
                 Ok(self.eval_group_ctor(method, args))
             }
-            ("Synth", "new" | "head" | "tail" | "before" | "after") => {
+            ("Synth", "head" | "tail" | "before" | "after") => {
                 self.eval_synth_ctor(method, args, orig.span)
             }
             ("Buffer", "read" | "readChannel") => {
@@ -281,9 +274,7 @@ impl ProgramCompiler {
                 }
                 Ok(TopVal::Array(bufs))
             }
-            ("Scale", "new") => self.eval_scale_new(args),
             ("Scale", scale_name) => self.eval_scale_tuning(ScScale::from_name(scale_name), args),
-            ("Tuning", "new") => self.eval_tuning_new(args),
             ("Tuning", "et") => {
                 let n = self
                     .eval_arg_num(args, 0)
@@ -293,9 +284,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Tuning(ScTuning::et(n)))
             }
             ("Tuning", tuning_name) => Ok(TopVal::Tuning(ScTuning::from_name(tuning_name))),
-            ("NetAddr", "new") => self.eval_top_call(receiver, args, orig.span),
-            ("MIDIOut", "new" | "newByName") => self.eval_top_call(receiver, args, orig.span),
-            ("Routine", "new") | ("Task", "new") => self.eval_top_call(receiver, args, orig.span),
+            ("MIDIOut", "newByName") => Ok(self.midi_out(args)),
             ("Array", "fill") => {
                 let n = self.array_size_arg(args);
                 let mut out = Vec::with_capacity(n);

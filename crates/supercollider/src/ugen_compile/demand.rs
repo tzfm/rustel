@@ -102,7 +102,6 @@ impl<'r> GraphBuilder<'r> {
         if let ExprKind::MethodCall {
             receiver, method, ..
         } = &expr.kind
-            && method != "new"
         {
             match method.as_str() {
                 "midicps" => {
@@ -129,11 +128,6 @@ impl<'r> GraphBuilder<'r> {
         }
         let (class, args) = match &expr.kind {
             ExprKind::Call { callee, args } => (ident_name(callee).unwrap_or(""), args.as_slice()),
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } if method == "new" => (ident_name(receiver).unwrap_or(""), args.as_slice()),
             _ => ("", &[][..]),
         };
         let spec = match class {

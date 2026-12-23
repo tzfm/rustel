@@ -76,6 +76,32 @@ fn compiles_rich_ugens_and_renders_native_audio() {
 }
 
 #[test]
+fn class_new_makes_what_the_class_alone_makes() {
+    for score in [
+        r"Routine@({ (midinote: 60).play; 1.wait; (midinote: 62).play }).play;",
+        r"Task@({ (midinote: 60).play; 1.wait; (midinote: 62).play }).play;",
+        r"Tdef@(\t, { (midinote: 60).play; 1.wait; (midinote: 62).play }).play;",
+        r"Pdef@(\p, Pbind(\midinote, Pseq([60, 62]))); Pdef@(\p).play;",
+        r"Ndef@(\n, { |freq = 220| SinOsc.ar(freq) }); Ndef@(\n).set(\freq, 330); Ndef@(\n).play;",
+        r"d = Dictionary@(); d[\a] = 60; Pbind(\midinote, d[\a]).play;",
+        r"a = List@(); a.add(60); Pbind(\midinote, Pseq(a, 2)).play;",
+    ] {
+        let [long, short] = [".new", ""].map(|form| {
+            let score = score.replace('@', form);
+            compile(&score)
+                .unwrap_or_else(|e| panic!("{score}: {}", e.message))
+                .pattern
+                .query_arc(Fraction::new(0, 1), Fraction::new(2, 1))
+                .into_iter()
+                .map(|hap| (hap.part(), hap.value))
+                .collect::<Vec<_>>()
+        });
+        assert!(!short.is_empty(), "{score}");
+        assert_eq!(long, short, "{score}");
+    }
+}
+
+#[test]
 fn compiles_pchain_pmono_pbindef_and_pkey() {
     let src = r#"
         SynthDef(\mono_bass, { |freq = 110, amp = 0.25, cutoff = 800|

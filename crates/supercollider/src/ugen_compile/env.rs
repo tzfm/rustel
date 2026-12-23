@@ -270,7 +270,6 @@ impl<'r> GraphBuilder<'r> {
                 .unwrap_or(EnvParam::Const(default))
         };
         match method.as_str() {
-            "new" => Ok(self.parse_env_segments_args(args)),
             "newClear" => {
                 let num_segs = clamp_count(num(self, 0, "numSegments", 8.0), 1, 64, 8);
                 Ok(EnvShape::Segments {

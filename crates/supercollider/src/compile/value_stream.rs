@@ -7,12 +7,10 @@ impl ProgramCompiler {
         depth: usize,
     ) -> Result<ValueStream, Diagnostic> {
         let mut stream = self.compile_value_stream_inner(expr, depth)?;
-        let is_operation = match &expr.kind {
-            ExprKind::Unary { .. } | ExprKind::Binary { .. } => true,
-            ExprKind::MethodCall { method, .. } => method != "new",
-            _ => false,
-        };
-        if is_operation {
+        if matches!(
+            &expr.kind,
+            ExprKind::Unary { .. } | ExprKind::Binary { .. } | ExprKind::MethodCall { .. }
+        ) {
             stream = stream.folded();
         }
         Self::ensure_stream(&stream, expr.span)?;
@@ -154,11 +152,6 @@ impl ProgramCompiler {
                 method,
                 args,
             } => {
-                if method == "new"
-                    && let Some(class) = ident_name(receiver)
-                {
-                    return self.compile_pattern_class(class, args, depth, expr);
-                }
                 // `Scale.minor`, `Scale.bhairav.tuning_(Tuning.just)`, `Tuning.just`, `Tuning.et(19)`
                 if matches!(ident_name(receiver), Some("Scale" | "Tuning")) || method == "tuning_" {
                     let val = self.eval_top_value(expr)?;
@@ -466,9 +459,7 @@ impl ProgramCompiler {
         };
 
         match class {
-            "Rest" => {
-                Ok(ValueStream::Const(PatVal::Rest(self.rest_beats(args))))
-            }
+            "Rest" => Ok(ValueStream::Const(PatVal::Rest(self.rest_beats(args)))),
             "Pseq" => {
                 let items = parse_list(self, 0)?;
                 Ok(ValueStream::Seq {
@@ -1136,11 +1127,6 @@ impl ProgramCompiler {
     pub(super) fn extract_tempo_clock_bps(&mut self, expr: &Expr) -> Option<f64> {
         let args = match &expr.kind {
             ExprKind::Call { callee, args } if ident_name(callee) == Some("TempoClock") => args,
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } if ident_name(receiver) == Some("TempoClock") && method == "new" => args,
             _ => return None,
         };
         let first = args.first()?;

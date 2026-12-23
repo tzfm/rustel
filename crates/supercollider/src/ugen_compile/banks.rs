@@ -6,13 +6,6 @@ impl<'r> GraphBuilder<'r> {
             ExprKind::Call { callee, args } if ident_name(callee) == Some("Ref") => {
                 args.first().map(|a| &a.value).unwrap_or(expr)
             }
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } if ident_name(receiver) == Some("Ref") && method == "new" => {
-                args.first().map(|a| &a.value).unwrap_or(expr)
-            }
             _ => expr,
         }
     }
