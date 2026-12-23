@@ -97,6 +97,22 @@ pub fn register_partials(requested: usize, real: &[f32], imag: &[f32]) -> Partia
     }
 }
 
+/// The list of `partials` as [`register_partials`] takes it, for a renderer
+/// in another module. `None` when the list is forgotten.
+pub fn partials_list(partials: &PartialsControls) -> Option<(usize, Vec<f32>, Vec<f32>)> {
+    let registry = registry();
+    let key = &registry.entries.get(&partials.id)?.key;
+    let played = key.real.len();
+    // Only a list past the last partial it plays takes the larger table.
+    let requested = if CustomWave::table_size(played) == key.table_size {
+        played
+    } else {
+        played + 1
+    };
+    let (real, imag) = key.terms();
+    Some((requested, real, imag))
+}
+
 /// Point `partials` at its wave and return the wave for the caller to hold
 /// until the note's last frame. `None` when the list is forgotten: the note
 /// then plays silence.
@@ -109,12 +125,8 @@ pub(crate) fn lease(partials: &mut PartialsControls) -> Option<Arc<CustomWave>> 
         // Build outside the lock: a long list takes milliseconds, and
         // another producer may be registering meanwhile.
         Err(key) => {
-            let terms = |bits: &[u32]| {
-                bits.iter()
-                    .map(|bits| f32::from_bits(*bits))
-                    .collect::<Vec<_>>()
-            };
-            let wave = CustomWave::new(key.table_size, &terms(&key.real), &terms(&key.imag));
+            let (real, imag) = key.terms();
+            let wave = CustomWave::new(key.table_size, &real, &imag);
             registry().store(partials.id, Arc::new(wave))
         }
     };
@@ -192,6 +204,12 @@ struct WaveKey {
 }
 
 impl WaveKey {
+    /// The cosine and sine terms of partials 1, 2, ...
+    fn terms(&self) -> (Vec<f32>, Vec<f32>) {
+        let terms = |bits: &[u32]| bits.iter().map(|bits| f32::from_bits(*bits)).collect();
+        (terms(&self.real), terms(&self.imag))
+    }
+
     fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + std::mem::size_of_val(&*self.real)

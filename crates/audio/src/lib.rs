@@ -101,7 +101,7 @@ pub use meter::{
     linear_to_db,
 };
 pub use output_options::LiveOutputOptions;
-pub use partials::{played_partials, register_partials};
+pub use partials::{partials_list, played_partials, register_partials};
 #[cfg(any(test, feature = "test-support"))]
 pub use pool::set_plugin_pool_for_test;
 pub use pressure::{RealtimePool, RealtimePressureSnapshot};

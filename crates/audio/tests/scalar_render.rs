@@ -127,6 +127,21 @@ fn a_custom_wave_plays_every_partial_of_a_long_list() {
     );
 }
 
+/// A host with its renderer in another module sends a list there, and the
+/// renderer registers it again.
+#[test]
+fn a_list_of_partials_registers_as_the_same_wave_again() {
+    for requested in [1, 2047, 3000, 4096, 5000] {
+        let terms = vec![0.5; rustel_audio::played_partials(requested)];
+        let partials = rustel_audio::register_partials(requested, &terms, &terms);
+        let (requested, real, imag) = rustel_audio::partials_list(&partials).unwrap();
+        assert_eq!(
+            rustel_audio::register_partials(requested, &real, &imag),
+            partials
+        );
+    }
+}
+
 /// `postgain` is the post GainNode. strudel.cc builds it after the whole
 /// chain. `distort(2)` is non-linear, so it shows whether postgain scales
 /// the output or the drive.
