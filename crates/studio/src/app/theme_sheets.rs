@@ -90,9 +90,9 @@ impl App {
         self.theme_picker = Some(ThemePicker::open(&self.theme));
         self.focus_panel(PanelKind::Theme);
         self.status = if super::vim::enabled(self) {
-            "theme - j/k browse · i types · Enter keep · Esc back".into()
+            "theme - j/k browse · i types · Enter or Esc keep".into()
         } else {
-            "theme - type to search · ←/→/↑/↓ preview · Enter keep · Esc back".into()
+            "theme - type to search · ←/→/↑/↓ preview · Enter or Esc keep".into()
         };
         self.dirty_frame = true;
     }
@@ -552,7 +552,7 @@ impl App {
                 return true;
             }
             self.close_theme_editor(editor, false);
-            self.status = "theme - type to search · ←/→/↑/↓ preview · Enter keep · Esc back".into();
+            self.status = "theme - type to search · ←/→/↑/↓ preview · Enter or Esc keep".into();
             return true;
         }
         let consumed = match editor.tab {

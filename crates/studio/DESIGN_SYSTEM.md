@@ -891,7 +891,7 @@ Owners: `theme::ThemePickerView`, `theme_editor::ThemeEditorView`,
 │   rustel-drift                 │
 │                                │
 │ ↑/↓ browse                     │
-│ Enter keep · Esc back          │
+│ Enter or Esc keep              │
 │ ^N new · ^E edit · ^D delete   │
 ╰────────────────────────────────╯
 ```

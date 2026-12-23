@@ -2206,10 +2206,10 @@ impl ratatui::widgets::Widget for ThemePickerView<'_> {
                 (["VIM INSERT · Esc for Command", "Enter keep"], theme.muted)
             }
             None if self.vim => (
-                ["VIM NORMAL · j/k browse", "Enter keep · Esc back"],
+                ["VIM NORMAL · j/k browse", "Enter or Esc keep"],
                 theme.muted,
             ),
-            None => (["↑/↓ browse", "Enter keep · Esc back"], theme.muted),
+            None => (["↑/↓ browse", "Enter or Esc keep"], theme.muted),
         };
         for (offset, line) in lines.into_iter().enumerate() {
             buffer.set_stringn(

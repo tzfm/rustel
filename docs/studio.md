@@ -994,9 +994,10 @@ backgrounds. Visuals stop advancing when playback stops.
 
 ## Themes
 
-Press Ctrl+T to choose a theme. Type to search, use arrows to select, and press
-Enter to keep the selection. Ctrl+N creates a user theme. Ctrl+E edits one; an
-edit to a built-in theme creates a user copy. Ctrl+D asks to delete a user theme.
+Press Ctrl+T to choose a theme. Type to search, and use arrows to select. The
+theme you select shows at once, and it stays when you close the list with
+Enter, Esc or Ctrl+T. Ctrl+N creates a user theme. Ctrl+E edits one; an edit
+to a built-in theme creates a user copy. Ctrl+D asks to delete a user theme.
 
 The theme documents, except rustel-dark, and the Rust that draws them, live in
 [rustel-studio-themes](https://github.com/tzfm/rustel-studio-themes).
