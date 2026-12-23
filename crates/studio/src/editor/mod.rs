@@ -16,7 +16,7 @@ mod selection;
 mod vim;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::{Range, RangeInclusive};
 
@@ -47,17 +47,14 @@ pub use vim::{EditorKeybindings, VimRequest};
 pub(crate) use find::FindDirection;
 
 use document::EditShape;
-use history::{History, HistoryEntry};
+use history::{History, HistoryChange, HistoryEntry};
 use layout::{
     HorizontalLayoutCache, VirtualRows, display_column_of_offset_cached,
     offset_at_display_column_cached,
 };
-use selection::{map_offset, map_offset_shapes};
+use selection::{map_offset, map_offset_shapes, replacement_of};
 
 pub const DEFAULT_MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
-/// Edit groups retained for mapping evaluated source ranges forward. Past
-/// this a highlight from a very old revision is simply dropped, which is what
-/// the renderer already does for an unknown generation.
 pub const DEFAULT_WHEEL_ROWS: usize = 3;
 const MULTI_CLICK_WINDOW_MS: u64 = 500;
 
@@ -204,69 +201,108 @@ impl From<VirtualRowError> for EditorError {
     }
 }
 
-/// Contiguous record of the edits applied since each retained revision.
+/// The way from each earlier text of the document to its text now.
 ///
-/// Entries are kept in application order and are contiguous: each one's
-/// `after` is the next one's `before`. That is what makes replaying a suffix
-/// of the trail equivalent to replaying every edit since a given revision.
+/// A text goes by the revision that first held it. An undo and a redo bring
+/// a text back, and the edits made after it are then no longer on the way of
+/// anything: a range one of them deleted stands where it stood.
 #[derive(Clone, Debug, Default)]
 struct EditTrail {
-    entries: VecDeque<TrailEntry>,
+    /// One for each earlier text, sorted by the text it starts from.
+    changes: Vec<TextChange>,
+    /// Each revision that an undo or a redo made, with its text, oldest first.
+    returns: Vec<(Revision, Revision)>,
+    /// The text now.
+    now: Revision,
     /// Revisions a reader still maps from - the evaluated score's, whose
     /// coordinates every layout anchor and sounding-event mark arrives in.
-    /// The trail never merges a boundary away while it is pinned.
+    /// The trail never merges their texts away while they are pinned.
     pinned: Vec<Revision>,
 }
 
-/// Past this many entries the trail folds its oldest neighbours together
-/// (an entry can hold several steps) rather than forgetting the oldest;
-/// only a pinned boundary is kept apart, so mapping from the evaluated
-/// revision survives a held slider key indefinitely.
-const MAX_EDIT_TRAIL_ENTRIES: usize = 256;
+/// Past this many changes the trail joins the oldest neighbours (a change
+/// can hold several steps) rather than forgetting them; only a pinned text
+/// is kept apart, so mapping from the evaluated revision survives a held
+/// slider key indefinitely.
+const MAX_EDIT_TRAIL_CHANGES: usize = 256;
 /// The hard ceiling on retained steps, beyond which the oldest really are
-/// forgotten: a boundary pinned that long ago has been mapped from for
+/// forgotten: a text pinned that long ago has been mapped from for
 /// ten minutes of continuous editing.
 const MAX_EDIT_TRAIL_STEPS_TOTAL: usize = 16_384;
 
+/// The edits that made one text into another.
 #[derive(Clone, Debug)]
-struct TrailEntry {
-    before: Revision,
-    after: Revision,
+struct TextChange {
+    from: Revision,
+    to: Revision,
+    /// A control wrote the edits, or an undo or a redo of its edits did.
+    control: bool,
     steps: Vec<Vec<EditShape>>,
 }
 
 impl EditTrail {
-    fn record(&mut self, before: Revision, after: Revision, steps: &[Vec<EditShape>]) {
+    /// Follow the document from one revision to the next, which holds `text`.
+    fn record(
+        &mut self,
+        before: Revision,
+        after: Revision,
+        text: Revision,
+        control: bool,
+        steps: &[Vec<EditShape>],
+    ) {
         if after == before || steps.iter().all(Vec::is_empty) {
             return;
         }
-        self.entries.push_back(TrailEntry {
-            before,
-            after,
+        let change = TextChange {
+            from: self.text_at(before),
+            to: text,
+            control,
             steps: steps.to_vec(),
-        });
-        while self.entries.len() > MAX_EDIT_TRAIL_ENTRIES {
-            // Fold the oldest pair whose shared boundary nobody maps from.
-            // The steps stay in order, so replaying the folded entry is
-            // replaying both; only the boundary between them is gone.
-            let foldable = (0..self.entries.len().saturating_sub(1))
-                .find(|&index| !self.pinned.contains(&self.entries[index].after));
-            match foldable {
-                Some(index) => {
-                    let next = self.entries.remove(index + 1).expect("pair");
-                    let entry = &mut self.entries[index];
-                    entry.after = next.after;
-                    entry.steps.extend(next.steps);
-                }
-                None => break,
+        };
+        if text != after {
+            self.returns.push((after, text));
+            if let Ok(index) = self.find(text) {
+                self.changes.remove(index);
             }
         }
-        let mut total: usize = self.entries.iter().map(|entry| entry.steps.len()).sum();
-        while total > MAX_EDIT_TRAIL_STEPS_TOTAL {
-            let Some(oldest) = self.entries.pop_front() else {
+        self.now = text;
+        match self.find(change.from) {
+            Ok(index) => self.changes[index] = change,
+            Err(index) => self.changes.insert(index, change),
+        }
+        self.enforce_bounds();
+    }
+
+    fn enforce_bounds(&mut self) {
+        while self.changes.len() > MAX_EDIT_TRAIL_CHANGES {
+            // Join the oldest change nobody maps from to those that lead to
+            // it. The steps stay in order, so replaying the joined change is
+            // replaying both; only the text between them is gone.
+            let Some(index) =
+                (1..self.changes.len()).find(|&index| !self.is_pinned(self.changes[index].from))
+            else {
                 break;
             };
-            total -= oldest.steps.len();
+            let joined = self.changes.remove(index);
+            for change in &mut self.changes {
+                if change.to == joined.from {
+                    change.to = joined.to;
+                    change.control &= joined.control;
+                    change.steps.extend_from_slice(&joined.steps);
+                }
+            }
+        }
+        let mut total: usize = self.changes.iter().map(|change| change.steps.len()).sum();
+        while total > MAX_EDIT_TRAIL_STEPS_TOTAL {
+            total -= self.changes.remove(0).steps.len();
+        }
+        while self.returns.len() > MAX_EDIT_TRAIL_CHANGES {
+            let Some(index) = (0..self.returns.len())
+                .find(|&index| !self.pinned.contains(&self.returns[index].0))
+            else {
+                break;
+            };
+            self.returns.remove(index);
         }
     }
 
@@ -287,27 +323,52 @@ impl EditTrail {
         }
     }
 
-    /// Index of the first retained entry applied after `revision`, or the
-    /// entry count when `revision` is already the newest recorded state.
-    /// `None` when that revision has aged out of the trail.
-    fn suffix_since(&self, revision: Revision) -> Option<usize> {
-        if self
-            .entries
-            .back()
-            .is_some_and(|entry| entry.after == revision)
-        {
-            return Some(self.entries.len());
-        }
-        self.entries
+    fn is_pinned(&self, text: Revision) -> bool {
+        self.pinned
             .iter()
-            .position(|entry| entry.before == revision)
+            .any(|&revision| self.text_at(revision) == text)
     }
 
-    /// Edit steps from `index` onward, oldest first.
-    fn steps_from(&self, index: usize) -> impl Iterator<Item = &Vec<EditShape>> {
-        self.entries
-            .range(index.min(self.entries.len())..)
-            .flat_map(|entry| entry.steps.iter())
+    /// The text that `revision` held.
+    fn text_at(&self, revision: Revision) -> Revision {
+        self.returns
+            .binary_search_by_key(&revision, |&(after, _)| after)
+            .map_or(revision, |index| self.returns[index].1)
+    }
+
+    /// The place of the change that starts from `text`.
+    fn find(&self, text: Revision) -> Result<usize, usize> {
+        self.changes
+            .binary_search_by_key(&text, |change| change.from)
+    }
+
+    /// Fold every edit step from the text of `revision` to the text now,
+    /// oldest first, each with whether a control wrote it. `None` when that
+    /// text has aged out of the trail.
+    fn replay<T>(
+        &self,
+        revision: Revision,
+        mut value: T,
+        mut step: impl FnMut(T, bool, &[EditShape]) -> T,
+    ) -> Option<T> {
+        let mut text = self.text_at(revision);
+        let mut next = 0;
+        while text != self.now {
+            // Typing leaves each change right after the one that leads to it.
+            let follows = self.changes.get(next);
+            let index = if follows.is_some_and(|change| change.from == text) {
+                next
+            } else {
+                self.find(text).ok()?
+            };
+            let change = &self.changes[index];
+            for shapes in &change.steps {
+                value = step(value, change.control, shapes);
+            }
+            text = change.to;
+            next = index + 1;
+        }
+        Some(value)
     }
 }
 
@@ -356,9 +417,9 @@ pub struct Editor {
     /// Undo and redo asked of a shared text, for its owner to carry out:
     /// `None` while the editor keeps its own history.
     shared_steps: Option<Vec<SharedStep>>,
-    /// An undo since the last [`Self::take_undid_external`] took back text
-    /// another program saved.
-    undid_external: bool,
+    /// What the undo and redo since the last
+    /// [`Self::take_undid_external`] did to text another program saved.
+    undid_external: Option<bool>,
     /// The text went back or forward in the history since the last
     /// [`Self::take_history_step`].
     history_step: bool,
@@ -382,6 +443,7 @@ impl Editor {
 
     pub fn with_config(text: &str, config: EditorConfig) -> Result<Self, EditorError> {
         let document = Document::new(text, config.maximum_document_bytes)?;
+        let revision = document.revision();
         let viewport = Viewport {
             tab_width: config.tab_width.max(1),
             ..Viewport::default()
@@ -389,7 +451,7 @@ impl Editor {
         Ok(Self {
             document,
             selections: SelectionSet::single(ByteOffset::ZERO),
-            history: History::new(config.history),
+            history: History::new(config.history, revision),
             viewport,
             virtual_rows: VirtualRows::default(),
             horizontal_layout: RefCell::new(HorizontalLayoutCache::default()),
@@ -403,7 +465,7 @@ impl Editor {
             vim_remap: vim::remap::RemapState::default(),
             find: find::FindState::default(),
             shared_steps: None,
-            undid_external: false,
+            undid_external: None,
             history_step: false,
         })
     }
@@ -414,7 +476,7 @@ impl Editor {
     /// before it.
     pub fn share_history(&mut self, shared: bool) {
         self.shared_steps = shared.then(Vec::new);
-        self.history = History::new(self.config.history);
+        self.history = History::new(self.config.history, self.history.text());
     }
 
     pub fn history_is_shared(&self) -> bool {
@@ -596,10 +658,10 @@ impl Editor {
         self.history.retained_bytes()
     }
 
-    /// Whether an undo since the last call took back text another program
-    /// saved. The answer is read once.
-    pub(crate) fn take_undid_external(&mut self) -> bool {
-        std::mem::take(&mut self.undid_external)
+    /// Whether the last undo or redo over text another program saved took it
+    /// back (`true`) or put it back (`false`). The answer is read once.
+    pub(crate) fn take_undid_external(&mut self) -> Option<bool> {
+        self.undid_external.take()
     }
 
     /// Whether an undo or a redo changed the text since the last call. The
@@ -730,23 +792,49 @@ impl Editor {
         revision: Revision,
         range: std::ops::Range<usize>,
     ) -> Option<std::ops::Range<usize>> {
+        self.follow_range(revision, range, false)
+    }
+
+    /// [`Self::map_range_since`] for the number of a control. A control
+    /// writes its number whole, and so does an undo or a redo of that, so
+    /// the number is then the text in its place. Text typed over it ends it.
+    pub(crate) fn map_number_since(
+        &self,
+        revision: Revision,
+        range: std::ops::Range<usize>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.follow_range(revision, range, true)
+    }
+
+    fn follow_range(
+        &self,
+        revision: Revision,
+        range: std::ops::Range<usize>,
+        number: bool,
+    ) -> Option<std::ops::Range<usize>> {
         if range.start >= range.end {
             return None;
         }
-        let mut start = ByteOffset(range.start);
-        let mut end = ByteOffset(range.end);
+        let mut range = ByteOffset(range.start)..ByteOffset(range.end);
         if revision != self.document.revision() {
-            let index = self.edits_since.suffix_since(revision)?;
-            for shapes in self.edits_since.steps_from(index) {
-                // Text typed at either edge of a mark stays outside it, so a
-                // highlight does not creep over characters it never covered.
-                start = map_offset_shapes(start, shapes, true);
-                end = map_offset_shapes(end, shapes, false);
-            }
+            range = self
+                .edits_since
+                .replay(revision, range, |range, control, shapes| {
+                    if number
+                        && control
+                        && let Some(written) = replacement_of(&range, shapes)
+                    {
+                        return written;
+                    }
+                    // Text typed at either edge of a mark stays outside it, so a
+                    // highlight does not creep over characters it never covered.
+                    map_offset_shapes(range.start, shapes, true)
+                        ..map_offset_shapes(range.end, shapes, false)
+                })?;
         }
         let limit = self.document.len_bytes();
-        let start = start.0.min(limit);
-        let end = end.0.min(limit);
+        let start = range.start.0.min(limit);
+        let end = range.end.0.min(limit);
         (start < end).then_some(start..end)
     }
 
@@ -761,7 +849,7 @@ impl Editor {
         self.edits_since.unpin(revision);
     }
 
-    /// Replace the full set of pinned edit-trail boundaries for this editor.
+    /// Replace the full set of pinned revisions for this editor.
     pub fn set_pinned_revisions(&mut self, revisions: &[Revision]) {
         self.edits_since.set_pins(revisions);
     }
@@ -774,11 +862,11 @@ impl Editor {
         if revision == self.document.revision() {
             return Some(offset.min(limit));
         }
-        let index = self.edits_since.suffix_since(revision)?;
-        let mut at = ByteOffset(offset);
-        for shapes in self.edits_since.steps_from(index) {
-            at = map_offset_shapes(at, shapes, false);
-        }
+        let at = self
+            .edits_since
+            .replay(revision, ByteOffset(offset), |at, _, shapes| {
+                map_offset_shapes(at, shapes, false)
+            })?;
         Some(at.0.min(limit))
     }
 
@@ -958,6 +1046,7 @@ impl Editor {
         // text. An edit that places its own selection ends Visual instead.
         let visual = self.vim_visual_through(&transaction);
         let find_anchor = self.find_anchor_through(&transaction.edits);
+        let control = transaction.origin == EditOrigin::Control;
         // Rope clones share storage. Applying to a candidate gives a public
         // malformed transaction a true all-or-nothing boundary.
         let mut candidate = self.document.clone();
@@ -978,9 +1067,12 @@ impl Editor {
         );
         let before_revision = self.document.revision();
         self.document = candidate;
+        let revision = self.document.revision();
         self.edits_since.record(
             before_revision,
-            self.document.revision(),
+            revision,
+            revision,
+            control,
             std::slice::from_ref(&edit_shapes),
         );
         self.selections = after;
@@ -1008,18 +1100,7 @@ impl Editor {
         let Some(change) = self.history.undo(&mut self.document)? else {
             return Ok(false);
         };
-        self.undid_external |= change.external;
-        self.history_step = true;
-        self.edits_since
-            .record(before, self.document.revision(), &change.edit_steps);
-        self.selections = change.selection;
-        self.virtual_rows
-            .map_through_steps(self.document.revision(), &change.edit_steps);
-        self.horizontal_layout
-            .borrow_mut()
-            .invalidate(self.document.revision());
-        self.drag = None;
-        self.ensure_primary_visible();
+        self.follow_history(before, change, true);
         Ok(true)
     }
 
@@ -1032,18 +1113,31 @@ impl Editor {
         let Some(change) = self.history.redo(&mut self.document)? else {
             return Ok(false);
         };
+        self.follow_history(before, change, false);
+        Ok(true)
+    }
+
+    /// Bring everything that stands beside the text to where an undo or a
+    /// redo from `before` left it.
+    fn follow_history(&mut self, before: Revision, change: HistoryChange, undone: bool) {
+        let revision = self.document.revision();
+        if change.external {
+            self.undid_external = Some(undone);
+        }
         self.history_step = true;
-        self.edits_since
-            .record(before, self.document.revision(), &change.edit_steps);
+        self.edits_since.record(
+            before,
+            revision,
+            change.text,
+            change.control,
+            &change.edit_steps,
+        );
         self.selections = change.selection;
         self.virtual_rows
-            .map_through_steps(self.document.revision(), &change.edit_steps);
-        self.horizontal_layout
-            .borrow_mut()
-            .invalidate(self.document.revision());
+            .map_through_steps(revision, &change.edit_steps);
+        self.horizontal_layout.borrow_mut().invalidate(revision);
         self.drag = None;
         self.ensure_primary_visible();
-        Ok(true)
     }
 
     fn replace_selections(
@@ -3301,6 +3395,43 @@ mod tests {
         assert_eq!(editor.map_range_since(evaluated, 6..8), None);
     }
 
+    /// An undo puts deleted text back where it stood, and the mark on it
+    /// with it, whatever was typed elsewhere before and after.
+    #[test]
+    fn undoing_a_deletion_brings_its_mark_back() {
+        let mut editor = Editor::new("s(\"bd\")").unwrap();
+        let evaluated = editor.revision();
+        let type_at = |editor: &mut Editor, at: usize, text: &str, moment: u64| {
+            editor
+                .set_selection(Selection::caret(ByteOffset(at)))
+                .unwrap();
+            dispatch(editor, Command::InsertText(text.into()), moment);
+        };
+        type_at(&mut editor, 0, "// ", 0);
+        editor
+            .set_selection(Selection::range(ByteOffset(6), ByteOffset(8)))
+            .unwrap();
+        dispatch(&mut editor, Command::DeleteForward, 1_000);
+        assert_eq!(editor.map_range_since(evaluated, 3..5), None);
+        let deleted = editor.revision();
+
+        dispatch(&mut editor, Command::Undo, 2_000);
+        assert_eq!(editor.map_range_since(evaluated, 3..5), Some(6..8));
+        assert_eq!(editor.map_offset_since(deleted, 6), Some(6));
+        dispatch(&mut editor, Command::Redo, 3_000);
+        assert_eq!(editor.map_range_since(evaluated, 3..5), None);
+        dispatch(&mut editor, Command::Undo, 4_000);
+        // Far more edits than the trail keeps apart.
+        for step in 0..MAX_EDIT_TRAIL_CHANGES as u64 * 2 {
+            type_at(&mut editor, 0, " ", 5_000 + step * 1_000);
+        }
+        let moved = 6 + MAX_EDIT_TRAIL_CHANGES * 2;
+        assert_eq!(
+            editor.map_range_since(evaluated, 3..5),
+            Some(moved..moved + 2)
+        );
+    }
+
     #[test]
     fn undo_and_redo_are_recorded_in_the_trail_too() {
         let mut editor = Editor::new("s(\"bd\")").unwrap();
@@ -3323,7 +3454,7 @@ mod tests {
 
     /// A held slider key is an edit per repeat. The evaluated revision is
     /// pinned, so the widgets and marks expressed in its coordinates keep
-    /// their anchors through thousands of them; the trail folds the rest.
+    /// their anchors through thousands of them; the trail joins the rest.
     #[test]
     fn a_pinned_revision_keeps_mapping_through_a_long_trail() {
         let mut editor = Editor::new("abc").unwrap();
@@ -3332,7 +3463,7 @@ mod tests {
         editor
             .set_selection(Selection::caret(ByteOffset(0)))
             .unwrap();
-        for step in 0..MAX_EDIT_TRAIL_ENTRIES * 4 {
+        for step in 0..MAX_EDIT_TRAIL_CHANGES * 4 {
             editor.close_history_group();
             dispatch(
                 &mut editor,
@@ -3340,7 +3471,7 @@ mod tests {
                 step as u64 * 1_000,
             );
         }
-        let inserted = MAX_EDIT_TRAIL_ENTRIES * 4;
+        let inserted = MAX_EDIT_TRAIL_CHANGES * 4;
         assert_eq!(
             editor.map_range_since(evaluated, 0..3),
             Some(inserted..inserted + 3),
@@ -3349,18 +3480,18 @@ mod tests {
         assert_eq!(editor.map_offset_since(evaluated, 3), Some(inserted + 3));
     }
 
-    /// The trail folds rather than forgets: the oldest boundary survives
-    /// any number of edits, an unpinned boundary in the middle is folded
+    /// The trail joins rather than forgets: the oldest text survives
+    /// any number of edits, an unpinned one in the middle is joined
     /// away once the trail is full, and the newest always maps.
     #[test]
-    fn an_unpinned_middle_revision_folds_away_but_the_ends_map() {
+    fn an_unpinned_middle_revision_is_joined_away_but_the_ends_map() {
         let mut editor = Editor::new("abc").unwrap();
         let ancient = editor.revision();
         editor
             .set_selection(Selection::caret(ByteOffset(0)))
             .unwrap();
         let mut middle = None;
-        let total = MAX_EDIT_TRAIL_ENTRIES * 2;
+        let total = MAX_EDIT_TRAIL_CHANGES * 2;
         for step in 0..total {
             editor.close_history_group();
             dispatch(
@@ -3375,12 +3506,12 @@ mod tests {
         assert_eq!(
             editor.map_range_since(ancient, 0..3),
             Some(total..total + 3),
-            "the oldest boundary is kept by folding"
+            "the oldest text is kept by joining"
         );
         assert_eq!(
             editor.map_range_since(middle.expect("middle"), 0..3),
             None,
-            "an unpinned boundary in the middle is folded away"
+            "an unpinned text in the middle is joined away"
         );
         let recent = editor.revision();
         assert_eq!(editor.map_range_since(recent, 0..3), Some(0..3));

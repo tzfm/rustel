@@ -1,4 +1,4 @@
-use super::document::{ByteOffset, Document, DocumentError, Edit, EditShape};
+use super::document::{ByteOffset, Document, DocumentError, Edit, EditShape, Revision};
 use super::selection::SelectionSet;
 
 pub const DEFAULT_HISTORY_GROUP_DELAY_MS: u64 = 500;
@@ -92,6 +92,8 @@ pub(crate) struct HistoryEntry {
     redo: Vec<Edit>,
     before: SelectionSet,
     after: SelectionSet,
+    /// The revision this entry first left its text at.
+    text: Revision,
     origin: EditOrigin,
     moment: HistoryMoment,
     retained_bytes: usize,
@@ -128,6 +130,7 @@ impl HistoryEntry {
             redo: edits,
             before,
             after,
+            text: document.revision(),
             origin: transaction.origin,
             moment,
             retained_bytes,
@@ -165,12 +168,22 @@ impl HistoryGroup {
     fn last(&self) -> &HistoryEntry {
         self.entries.last().expect("history group is never empty")
     }
+
+    fn holds(&self, origin: EditOrigin) -> bool {
+        self.entries.iter().any(|entry| entry.origin == origin)
+    }
+
+    fn is_of(&self, origin: EditOrigin) -> bool {
+        self.entries.iter().all(|entry| entry.origin == origin)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct History {
     undo: Vec<HistoryGroup>,
     redo: Vec<HistoryGroup>,
+    /// The revision that first held the text under the oldest undo step.
+    base: Revision,
     retained_bytes: usize,
     force_new_group: bool,
     config: HistoryConfig,
@@ -179,15 +192,21 @@ pub(crate) struct History {
 pub(crate) struct HistoryChange {
     pub selection: SelectionSet,
     pub edit_steps: Vec<Vec<EditShape>>,
+    /// The revision that first held the text the step leads to.
+    pub text: Revision,
     /// The step holds text another program saved.
     pub external: bool,
+    /// The step holds edits of a control and nothing else.
+    pub control: bool,
 }
 
 impl History {
-    pub(crate) fn new(config: HistoryConfig) -> Self {
+    /// An empty history of a text that `base` held first.
+    pub(crate) fn new(config: HistoryConfig, base: Revision) -> Self {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
+            base,
             retained_bytes: 0,
             force_new_group: true,
             config,
@@ -196,6 +215,13 @@ impl History {
 
     pub(crate) fn close_group(&mut self) {
         self.force_new_group = true;
+    }
+
+    /// The revision that first held the text as it is now.
+    pub(crate) fn text(&self) -> Revision {
+        self.undo
+            .last()
+            .map_or(self.base, |group| group.last().text)
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -264,10 +290,8 @@ impl History {
             candidate.apply_edits(&entry.undo)?;
         }
         let selection = group.first().before.clone();
-        let external = group
-            .entries
-            .iter()
-            .any(|entry| entry.origin == EditOrigin::External);
+        let external = group.holds(EditOrigin::External);
+        let control = group.is_of(EditOrigin::Control);
         let group = self.undo.pop().expect("group was inspected above");
         *document = candidate;
         self.redo.push(group);
@@ -275,7 +299,9 @@ impl History {
         Ok(Some(HistoryChange {
             selection,
             edit_steps,
+            text: self.text(),
             external,
+            control,
         }))
     }
 
@@ -296,6 +322,8 @@ impl History {
             candidate.apply_edits(&entry.redo)?;
         }
         let selection = group.last().after.clone();
+        let external = group.holds(EditOrigin::External);
+        let control = group.is_of(EditOrigin::Control);
         let group = self.redo.pop().expect("group was inspected above");
         *document = candidate;
         self.undo.push(group);
@@ -303,7 +331,9 @@ impl History {
         Ok(Some(HistoryChange {
             selection,
             edit_steps,
-            external: false,
+            text: self.text(),
+            external,
+            control,
         }))
     }
 
@@ -334,6 +364,7 @@ impl History {
             || (self.retained_bytes > self.config.maximum_retained_bytes && self.undo.len() > 1)
         {
             let removed = self.undo.remove(0);
+            self.base = removed.last().text;
             self.retained_bytes = self.retained_bytes.saturating_sub(removed.retained_bytes);
         }
     }
@@ -368,7 +399,7 @@ mod tests {
     #[test]
     fn adjacent_typing_coalesces_but_a_pause_does_not() {
         let mut document = Document::new("", 1024).unwrap();
-        let mut history = History::new(HistoryConfig::default());
+        let mut history = History::new(HistoryConfig::default(), document.revision());
         let first = entry(&mut document, 0, "a", EditOrigin::Typing, 0);
         history.record(first);
         let second = entry(&mut document, 1, "b", EditOrigin::Typing, 100);
@@ -388,7 +419,7 @@ mod tests {
     #[test]
     fn a_new_edit_after_undo_discards_redo() {
         let mut document = Document::new("", 1024).unwrap();
-        let mut history = History::new(HistoryConfig::default());
+        let mut history = History::new(HistoryConfig::default(), document.revision());
         history.record(entry(&mut document, 0, "a", EditOrigin::Typing, 0));
         history.undo(&mut document).unwrap();
         assert!(history.can_redo());

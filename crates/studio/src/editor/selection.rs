@@ -220,6 +220,21 @@ pub(crate) fn map_offset_shapes(
     ByteOffset(add_delta(offset.0, delta))
 }
 
+/// The text that one of `edits` wrote in place of `range`, when it replaced
+/// the range whole.
+pub(crate) fn replacement_of(
+    range: &Range<ByteOffset>,
+    edits: &[EditShape],
+) -> Option<Range<ByteOffset>> {
+    let at = edits.iter().position(|edit| edit.range == *range)?;
+    let delta = edits[..at].iter().fold(0, |delta: i64, edit| {
+        delta + edit.inserted_bytes as i64
+            - (edit.range.end.0.saturating_sub(edit.range.start.0)) as i64
+    });
+    let start = add_delta(range.start.0, delta);
+    Some(ByteOffset(start)..ByteOffset(start + edits[at].inserted_bytes))
+}
+
 fn add_delta(value: usize, delta: i64) -> usize {
     if delta >= 0 {
         value.saturating_add(delta as usize)

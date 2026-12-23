@@ -7,6 +7,9 @@
 use super::*;
 use rustel_transpiler::Language;
 
+/// The notice after an undo took back text another program saved.
+const UNDID_OUTSIDE_SAVE: &str = "undo: older text than the last outside save";
+
 impl App {
     pub(super) fn sync_editor_keybindings(&mut self) {
         self.keybinds
@@ -231,9 +234,14 @@ impl App {
         {
             self.install_virtual_rows(revision);
         }
-        // The next save writes this text over the one another program saved.
-        if undid_external {
-            self.set_notice("undo: older text than the last outside save".into());
+        match undid_external {
+            // The next save writes this text over the one another program saved.
+            Some(true) => self.set_notice(UNDID_OUTSIDE_SAVE.into()),
+            Some(false) if self.status == UNDID_OUTSIDE_SAVE => {
+                self.status.clear();
+                self.dirty_frame = true;
+            }
+            _ => {}
         }
     }
 

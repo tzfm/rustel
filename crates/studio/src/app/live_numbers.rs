@@ -152,7 +152,7 @@ struct LiveNumber {
 
 impl App {
     /// The revision `scene`'s live numbers are currently pinned to, for
-    /// keeping that boundary reachable in the editor's edit trail.
+    /// keeping that revision reachable in the editor's edit trail.
     pub(super) fn live_numbers_revision(&self, scene: SceneId) -> Option<Revision> {
         self.live_numbers.get(&scene).map(|set| set.revision)
     }
@@ -242,11 +242,11 @@ impl App {
         let Some(layout) = self.visual.layout() else {
             return;
         };
-        let landed_live: Vec<(String, Range<usize>)> = layout
+        let landed_live: Vec<(String, Range<usize>, f64)> = layout
             .sliders
             .iter()
             .filter(|slider| live_number_range(&slider.id).is_some())
-            .map(|slider| (slider.id.clone(), slider.from..slider.to))
+            .map(|slider| (slider.id.clone(), slider.from..slider.to, slider.value))
             .collect();
         let still_pending = self.reinstall_on_its_way();
         let active_hashes: Vec<String> = self
@@ -259,13 +259,14 @@ impl App {
         let Some(editor) = self.scenes.get(scene).map(|entry| &entry.editor) else {
             return;
         };
+        let source = editor.source();
         let mut updated = Vec::with_capacity(numbers.len());
         for mut number in numbers {
             let matched = landed_live
                 .iter()
-                .find(|(id, _)| *id == number.id)
+                .find(|(id, ..)| *id == number.id)
                 .or_else(|| {
-                    landed_live.iter().find(|(id, _)| {
+                    landed_live.iter().find(|(id, ..)| {
                         number.pending_ids.iter().any(|(pending_hash, pending_id)| {
                             pending_hash == hash && pending_id == id
                         })
@@ -273,20 +274,25 @@ impl App {
                 })
                 .or_else(|| {
                     let rev = evaluated_revision?;
-                    landed_live.iter().find(|(_, range)| {
+                    landed_live.iter().find(|(_, range, _)| {
                         editor.map_range_since(rev, range.clone()).as_ref() == Some(&number.range)
                     })
                 });
             number.pending_ids.retain(|(pending_hash, _)| {
                 pending_hash != hash && active_hashes.contains(pending_hash)
             });
-            if let Some((slider_id, slider_range)) = matched {
+            if let Some((slider_id, slider_range, plays)) = matched {
                 number.id = slider_id.clone();
                 let untouched_since_eval = evaluated_revision.is_some_and(|rev| {
                     editor.map_range_since(rev, slider_range.clone()).as_ref()
                         == Some(&number.range)
                 });
-                if untouched_since_eval {
+                // An undo can take back the move that this layout still plays.
+                let plays_the_text = source
+                    .get(number.range.clone())
+                    .and_then(|text| text.parse::<f64>().ok())
+                    == Some(*plays);
+                if untouched_since_eval && plays_the_text {
                     number.moved = None;
                     number.written = None;
                 }
@@ -296,6 +302,45 @@ impl App {
             }
         }
         self.place_live_numbers(scene, updated);
+    }
+
+    /// Keep a number live through an undo or a redo of its rail's move: its
+    /// value is the one the text holds now, for [`Self::sync_live_numbers`]
+    /// to hand to the running score.
+    pub(super) fn refresh_live_numbers_after_history(&mut self, scene: SceneId) {
+        let (Some(set), Some(entry)) = (self.live_numbers.get(&scene), self.scenes.get(scene))
+        else {
+            return;
+        };
+        let (editor, at) = (&entry.editor, set.revision);
+        let mut numbers = Vec::with_capacity(set.numbers.len());
+        let mut rewritten = false;
+        for number in &set.numbers {
+            if let Some(range) = editor.map_range_since(at, number.range.clone()) {
+                numbers.push(LiveNumber {
+                    range,
+                    ..number.clone()
+                });
+            } else if let Some(range) = editor.map_number_since(at, number.range.clone())
+                && let Ok(text) = editor
+                    .document()
+                    .slice(ByteOffset(range.start)..ByteOffset(range.end))
+                && let Ok(value) = text.parse::<f64>()
+            {
+                rewritten = true;
+                numbers.push(LiveNumber {
+                    range,
+                    moved: Some(value),
+                    written: Some(text),
+                    ..number.clone()
+                });
+            }
+        }
+        // Unmoved, the set stays where it is: the next step can still bring
+        // back a number that this one took out of the text.
+        if rewritten {
+            self.place_live_numbers(scene, numbers);
+        }
     }
 
     /// Move a number of the current score to `value`, written as `text`, as
@@ -1474,10 +1519,10 @@ mod tests {
         );
     }
 
-    /// Undoing a moved live number back to the evaluated text is not redundant:
+    /// Typing a moved live number back to the evaluated text is not redundant:
     /// the engine still plays the moved cell value until re-evaluated.
     #[test]
-    fn undoing_a_moved_live_number_is_not_redundant_on_evaluate() {
+    fn typing_a_moved_live_number_back_is_not_redundant_on_evaluate() {
         let directory = tempfile::tempdir().expect("tempdir");
         let (mut app, scene, _) =
             build_app(directory.path(), "$: s(\"sawtooth\").lpf(4000)\n", None);
@@ -1514,19 +1559,131 @@ mod tests {
         .expect("layout");
         app.handle_control(StudioControlEvent::local_layout(layout));
 
-        // Undo returns the buffer to `lpf(4000)` while the engine plays the moved value.
-        app.editor_mut()
-            .dispatch(
-                Command::Undo,
-                HistoryMoment(2),
-                &mut MemoryClipboard::default(),
-            )
-            .expect("undo");
+        // The text reads `lpf(4000)` again while the engine plays the moved value.
+        let end = start + app.editor().source()[start..].find(')').expect("paren");
+        app.dispatch_editor(Command::ReplaceRange {
+            from: ByteOffset(start),
+            to: ByteOffset(end),
+            text: "4000".into(),
+        })
+        .expect("the number typed back");
         let reverted = app.editor().source();
         assert_eq!(reverted, installed);
         assert!(
             !app.install_would_be_redundant(scene, &reverted),
-            "re-evaluating after undoing a moved live number must not be skipped"
+            "re-evaluating after typing a moved live number back must not be skipped"
+        );
+    }
+
+    /// An undo and a redo of a rail's move sound at once, as the move did,
+    /// and the rail moves the number live after them.
+    #[test]
+    fn undoing_a_live_move_plays_the_number_the_text_holds() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), CUTOFF, "4000");
+        let cutoff = CUTOFF.find("4000").expect("the cutoff");
+        let cell = cutoff..cutoff + "4000".len();
+        let land = |app: &mut App, plays: Option<f64>| {
+            app.worker.wait_until_taken();
+            let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+                CUTOFF,
+                Language::Strudel,
+                2,
+                &[EngineLiveNumber {
+                    literal: cell.clone(),
+                    value: plays,
+                }],
+            )
+            .expect("layout");
+            app.handle_control(StudioControlEvent::local_layout(layout));
+        };
+        let written = |app: &App| -> f64 {
+            let source = app.editor().source();
+            let start = source.find("lpf(").expect("the call") + 4;
+            let end = start + source[start..].find(')').expect("the paren");
+            source[start..end].parse().expect("a number")
+        };
+        let id = live_number_id(cell.clone());
+        let plays = |app: &App| app.moved_slider_values.get(&id).copied();
+        let rail = Rect::new(0, 0, 24, 1);
+
+        app.drag_knob(0, rail, 4);
+        let first = written(&app);
+        land(&mut app, Some(first));
+        app.editor_mut().close_history_group();
+        app.drag_knob(0, rail, 20);
+        let second = written(&app);
+        let reinstalls = sent(&app).len();
+
+        let steps = [
+            (Command::Undo, first),
+            (Command::Undo, 4000.0),
+            (Command::Redo, first),
+            (Command::Redo, second),
+            (Command::Undo, first),
+            (Command::Undo, 4000.0),
+        ];
+        for (command, expected) in steps {
+            app.dispatch_editor(command.clone()).expect("the step");
+            assert_eq!(written(&app), expected, "the text after {command:?}");
+            assert_eq!(plays(&app), Some(expected), "the sound after {command:?}");
+        }
+        app.refresh_knobs(Rect::default());
+        app.drag_knob(0, rail, 12);
+        assert_eq!(plays(&app), Some(written(&app)), "the rail is live still");
+        assert_eq!(sent(&app).len(), reinstalls, "nothing is installed again");
+        assert!(app.editor().source().contains("seg(16)"));
+    }
+
+    /// An undo can take a rail's first move back before the playing score
+    /// has its cell. The layout then says what the rail wrote, not the text.
+    #[test]
+    fn an_undo_before_the_cell_lands_reaches_the_cell() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), CUTOFF, "4000");
+        let cutoff = CUTOFF.find("4000").expect("the cutoff");
+        let cell = cutoff..cutoff + "4000".len();
+        app.drag_knob(0, Rect::new(0, 0, 24, 1), 4);
+        let sent = app
+            .inflight
+            .values()
+            .chain(app.pending_evaluation.as_ref())
+            .find_map(|pending| pending.live_numbers.clone())
+            .expect("the reinstall");
+        app.dispatch_editor(Command::Undo).expect("undo");
+        app.worker.wait_until_taken();
+        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            CUTOFF,
+            Language::Strudel,
+            2,
+            &sent,
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::local_layout(layout));
+        assert_eq!(
+            app.moved_slider_values.get(&live_number_id(cell)).copied(),
+            Some(4000.0)
+        );
+    }
+
+    /// A number deleted and undone is the playing score's number again, so
+    /// its rail moves it live, with other edits still waiting.
+    #[test]
+    fn a_number_an_undo_brings_back_moves_live() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), CUTOFF, "4000");
+        app.dispatch_editor(Command::DeleteForward)
+            .expect("the deletion");
+        app.dispatch_editor(Command::Undo).expect("undo");
+        app.refresh_knobs(Rect::default());
+        app.drag_knob(0, Rect::new(0, 0, 24, 1), 4);
+        assert_eq!(
+            sent(&app)
+                .iter()
+                .map(|text| text.as_ref())
+                .collect::<Vec<_>>(),
+            [CUTOFF],
+            "the playing score is installed again, with the cutoff live"
         );
     }
 

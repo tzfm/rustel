@@ -73,7 +73,7 @@ fn sync_reloads_the_open_score() {
 }
 
 /// Undo can take back an outside save, and says so: the next save writes
-/// the older text over the file.
+/// the older text over the file. Redo puts it back and takes the line away.
 #[test]
 fn undo_over_an_outside_save_says_so() {
     let mut studio = hermetic();
@@ -90,6 +90,10 @@ fn undo_over_an_outside_save_says_so() {
         studio.status(),
         "undo: older text than the last outside save"
     );
+    studio.chord("ctrl+y");
+    studio.settle();
+    assert!(studio.score().contains("from notepad"));
+    assert_eq!(studio.status(), "");
 }
 
 #[test]
