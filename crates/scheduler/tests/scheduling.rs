@@ -1679,6 +1679,18 @@ fn a_sub_millicycle_deficit_queries_cycle_zero_rather_than_reporting_full() {
     );
 }
 
+/// The clock can run for a time before the first score. That gap holds no
+/// music, and the first score starts at the clock.
+#[test]
+fn a_gap_with_no_pattern_drops_nothing() {
+    let clock = VirtualClock::new(0.0);
+    let mut scheduler = Scheduler::new(Arc::new(Transport::default()), CPS, HORIZON);
+    clock.advance(10.0);
+    assert_eq!(scheduler.skip_past_gap(clock.now(), HORIZON), None);
+    scheduler.set_pattern(atom("bd"), clock.now());
+    assert_eq!(scheduler.skip_past_gap(clock.now(), HORIZON), None);
+}
+
 /// A caller cap below the span quantum admits no representable span. The tick
 /// reports `HorizonFull` and does not query past the cap.
 #[test]
