@@ -474,6 +474,8 @@ fn playing(source: &str, events: Vec<UiScheduledEvent>, cycle: f64) -> VisualSta
     state.start();
     let batch = UiEventBatch::new(10.0, cycle, 1.0, 1, revision, events, 0).expect("batch");
     assert!(state.install_batch(batch));
+    // The picture stays at `cycle`, however long the other tests hold this one.
+    state.frozen_at = Some(Instant::now());
     state
 }
 
