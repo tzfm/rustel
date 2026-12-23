@@ -140,6 +140,13 @@ fn drain_mappings(app: &mut App, force: bool) -> Result<(), RuntimeError> {
 }
 
 fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> {
+    // A key that comes up, and Shift or Ctrl on its own, are Vim's and
+    // command nothing. An armed slider and an error both stay.
+    if app.editor().uses_modal_keys()
+        && (key.kind == KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)))
+    {
+        return Ok(true);
+    }
     let kind = key.kind;
     let mut key = crate::vim_config::canonical_key(key);
     key.kind = kind;
