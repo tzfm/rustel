@@ -154,17 +154,26 @@ pub(super) fn duck_controls(
     }
     // `[x].flat()` - every duck field may be a scalar or the mini `:` list;
     // index i falls back to index 0.
-    fn list(value: Option<&serde_json::Value>) -> Vec<Option<f64>> {
-        match value {
-            None | Some(serde_json::Value::Null) => vec![None],
-            Some(serde_json::Value::Array(items)) => items.iter().map(coerce).collect(),
-            Some(other) => vec![coerce(other)],
+    let orbits = match target {
+        serde_json::Value::Array(items) => items.iter().map(coerce).collect(),
+        orbit => vec![coerce(orbit)],
+    };
+    let numbers = |name: &str| -> Result<Vec<Option<f64>>, String> {
+        let number = |value: &serde_json::Value| match value {
+            serde_json::Value::Null => Ok(None),
+            value => coerce(value)
+                .map(Some)
+                .ok_or_else(|| format!("{name} must be a finite number")),
+        };
+        match object.get(name) {
+            None => Ok(vec![None]),
+            Some(serde_json::Value::Array(items)) => items.iter().map(number).collect(),
+            Some(value) => Ok(vec![number(value)?]),
         }
-    }
-    let orbits = list(Some(target));
-    let onsets = list(object.get("duckonset"));
-    let attacks = list(object.get("duckattack"));
-    let depths = list(object.get("duckdepth"));
+    };
+    let onsets = numbers("duckonset")?;
+    let attacks = numbers("duckattack")?;
+    let depths = numbers("duckdepth")?;
     let at = |values: &[Option<f64>], idx: usize, fallback: f64| -> f64 {
         values
             .get(idx)

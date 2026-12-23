@@ -306,6 +306,35 @@ mod classification_tests {
         }
     }
 
+    #[test]
+    fn a_word_in_a_filter_lfo_or_a_duck_is_refused() {
+        let filter = json!({ "s": "saw", "cutoff": 800, "lpshape": "sine" });
+        let duck = json!({ "s": "saw", "duckorbit": 2 });
+        for (value, names) in [
+            (
+                filter,
+                &[
+                    "lprate",
+                    "lpsync",
+                    "lpdepth",
+                    "lpdepthfrequency",
+                    "lpskew",
+                    "lpdc",
+                ][..],
+            ),
+            (duck, &["duckonset", "duckattack", "duckdepth"]),
+        ] {
+            for name in names {
+                let mut value = value.clone();
+                value[name] = json!("bogus");
+                assert_eq!(
+                    refusal(&value, &BundledOnly),
+                    VoiceError::InvalidControl(format!("{name} must be a finite number"))
+                );
+            }
+        }
+    }
+
     /// A control that a SynthDef applies itself is checked as on a synth.
     #[test]
     fn a_synthdef_takes_checked_controls() {

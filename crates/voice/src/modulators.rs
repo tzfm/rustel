@@ -46,24 +46,26 @@ struct FilterLfoSettings {
     depth_frequency: Option<f64>,
     skew: Option<f64>,
     shape: Option<u8>,
+    dc: f64,
 }
 
 impl FilterLfoSettings {
     /// The settings of `object`, or `None` when it sets none of them. The
-    /// filter then has no LFO.
+    /// filter then has no LFO, and its `dc` alone makes none.
     fn read(
         object: &serde_json::Map<String, serde_json::Value>,
         kind: rustel_audio::FilterLfoKind,
     ) -> Result<Option<Self>, String> {
         let keys = filter_lfo_keys(kind);
-        let field = |key: &str| object.get(key).and_then(serde_json::Value::as_f64);
-        let settings = Self {
-            rate: field(keys.rate),
-            sync: field(keys.sync),
-            depth: field(keys.depth),
-            depth_frequency: field(keys.depth_frequency),
-            skew: field(keys.skew),
+        let field = |key: &str| optional_f64(object.get(key), key);
+        let mut settings = Self {
+            rate: field(keys.rate)?,
+            sync: field(keys.sync)?,
+            depth: field(keys.depth)?,
+            depth_frequency: field(keys.depth_frequency)?,
+            skew: field(keys.skew)?,
             shape: lfo_shape_index(object.get(keys.shape), keys.shape)?,
+            dc: -0.5,
         };
         let set = settings.shape.is_some()
             || [
@@ -75,7 +77,11 @@ impl FilterLfoSettings {
             ]
             .iter()
             .any(Option::is_some);
-        Ok(set.then_some(settings))
+        if !set {
+            return Ok(None);
+        }
+        settings.dc = field(keys.dc)?.unwrap_or(settings.dc);
+        Ok(Some(settings))
     }
 
     /// The depth in Hz around a filter at `frequency`.
@@ -696,10 +702,7 @@ pub(super) fn modulator_controls_with_samples(
                 let lfo = FilterLfoSettings::read(object, kind).ok().flatten()?;
                 let base = match param {
                     FilterLfoParam::Depth => lfo.depth_hz(frequency),
-                    FilterLfoParam::Dc => object
-                        .get(filter_lfo_keys(kind).dc)
-                        .and_then(serde_json::Value::as_f64)
-                        .unwrap_or(-0.5),
+                    FilterLfoParam::Dc => lfo.dc,
                     // The skew default comes from the LFO itself, not the
                     // filter - the filter passes `skew` straight through.
                     FilterLfoParam::Skew => lfo.skew.unwrap_or(0.5),
@@ -1071,10 +1074,6 @@ pub(super) fn modulator_controls_with_samples(
             None => lfo.rate.unwrap_or(cps),
         };
         let mod_depth = lfo.depth_hz(frequency);
-        let dcoffset = object
-            .get(filter_lfo_keys(kind).dc)
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(-0.5);
         // The LFO adds to the filter frequency, so its range is expressed
         // relative to that: the absolute cutoff stays within 30..20000.
         let min = -frequency + 30.0;
@@ -1086,7 +1085,7 @@ pub(super) fn modulator_controls_with_samples(
             frequency_hz: checked_f32(frequency_hz, "filter lfo rate")?,
             phase0: checked_f32(phase0, "filter lfo phase")?,
             depth: checked_f32(mod_depth, "filter lfo depth")?,
-            dcoffset: checked_f32(dcoffset, "filter lfo dcoffset")?,
+            dcoffset: checked_f32(lfo.dc, "filter lfo dcoffset")?,
             skew: checked_f32(lfo.skew.unwrap_or(0.5), "filter lfo skew")?,
             curve: 1.0,
             shape: lfo.shape.unwrap_or(0),
