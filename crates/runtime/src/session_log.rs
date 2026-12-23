@@ -526,22 +526,26 @@ impl SessionScript {
             };
             match record.get("kind").and_then(|kind| kind.as_str()) {
                 Some("save") => {
-                    let source = if let Some(reference) =
-                        record.get("ref").and_then(|reference| reference.as_u64())
-                    {
+                    let source = if let Some(reference) = record.get("ref") {
                         // A reference names an earlier save by position on
-                        // the tape and shares its body; a dangling one is a
-                        // corrupt line.
-                        let Some(earlier) = saves.get(reference as usize) else {
+                        // the tape and shares its body. One that names none
+                        // is a corrupt line.
+                        let earlier: Option<&SessionSave> = reference
+                            .as_u64()
+                            .and_then(|at| saves.get(usize::try_from(at).ok()?));
+                        let Some(earlier) = earlier else {
                             return Err(no_tape(format!(
-                                "line {line_number}: ref {reference} points past the saves before it"
+                                "line {line_number}: ref {reference} names no save before it"
                             )));
                         };
-                        let earlier: &SessionSave = earlier;
                         Arc::clone(&earlier.source)
                     } else {
+                        // Without its place, the references after it would
+                        // name other saves.
                         let Some(source) = record.get("source").and_then(|s| s.as_str()) else {
-                            continue;
+                            return Err(no_tape(format!(
+                                "line {line_number}: the save holds no score"
+                            )));
                         };
                         let decoded = decode_base64(source)
                             .map_err(|error| no_tape(format!("line {line_number}: {error}")))?;
@@ -1299,6 +1303,33 @@ mod tests {
             .is_err()
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
+    }
+
+    /// A save that cannot be read stops the load: dropped, it would shift
+    /// every reference after it to another score.
+    #[test]
+    fn a_save_with_no_score_stops_the_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("corrupt.rustel-session");
+        let score = encode_base64(b"s('bd')");
+        for corrupt in [
+            r#""ref":99"#,
+            r#""ref":-1"#,
+            r#""ref":0.5"#,
+            r#""ref":"0""#,
+            r#""ref":true"#,
+            r#""source":1"#,
+            r#""status":"installed""#,
+        ] {
+            let tape = format!(
+                "{{\"version\":2}}\n\
+                 {{\"t\":0,\"kind\":\"save\",\"source\":\"{score}\"}}\n\
+                 {{\"t\":1,\"kind\":\"save\",{corrupt}}}\n"
+            );
+            std::fs::write(&path, tape).unwrap();
+            let error = SessionScript::load(&path).expect_err(corrupt).to_string();
+            assert!(error.contains("line 3: "), "{corrupt}: {error}");
+        }
     }
 
     #[test]

@@ -131,4 +131,5 @@ master limiter, so it does not clip where the take did not.
 
 Each line is limited to 32 MiB, excluding LF or CRLF. Blank event lines and
 an incomplete final JSON record are ignored within that limit, so a truncated
-file can replay its complete records.
+file can replay its complete records. A save with no score, or with a `ref`
+that names no earlier save, is an error with its line.
