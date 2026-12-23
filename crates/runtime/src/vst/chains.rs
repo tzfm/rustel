@@ -29,6 +29,7 @@ mod registry;
 mod render;
 mod wants;
 
+pub(crate) use registry::called_plugins;
 use registry::*;
 #[cfg(test)]
 use render::*;

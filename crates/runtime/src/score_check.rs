@@ -159,12 +159,11 @@ pub fn check_score_with(
             cancellation.load(Ordering::Relaxed)
         });
     }
-    // The lint reads plugin calls in a score of JavaScript only.
     #[cfg(feature = "vst")]
-    let refused = if language == Language::Strudel && !cancellation.load(Ordering::Relaxed) {
-        refused_plugins(source, cancellation)
-    } else {
+    let refused = if cancellation.load(Ordering::Relaxed) {
         Vec::new()
+    } else {
+        refused_plugins(source, language, first_cycle.as_ref(), cancellation)
     };
     // The session holds the SynthDefs of the score and of what ran before it.
     #[cfg(feature = "supercollider")]
@@ -508,21 +507,44 @@ fn refused_midi_controls(
 /// The plugin calls of the live code that the plugin host refuses for
 /// their name or their kind, as a render skips them. The host loads each
 /// plugin the code names, as an export does, so the lint then judges the
-/// keys and the preset of each call.
+/// keys and the preset of each call. The lint reads the calls of JavaScript
+/// only. The host also loads each plugin the notes name, so the voice stage
+/// can judge the calls of another language and a name in a variable.
 #[cfg(feature = "vst")]
-fn refused_plugins(source: &str, cancellation: &AtomicBool) -> Vec<Diagnostic> {
-    let plugins = lint::live_plugins(source);
-    let calls: Vec<_> = plugins
+fn refused_plugins(
+    source: &str,
+    language: Language,
+    first_cycle: Option<&crate::hap_json::QueryReport>,
+    cancellation: &AtomicBool,
+) -> Vec<Diagnostic> {
+    let plugins = match language {
+        Language::Strudel => lint::live_plugins(source),
+        _ => Vec::new(),
+    };
+    let mut calls: Vec<_> = plugins
         .iter()
         .map(|plugin| (plugin.name.as_str(), plugin.instrument))
         .collect();
+    let notes = first_cycle.into_iter().flat_map(|report| &report.haps);
+    for hap in notes.filter(|hap| hap.has_onset) {
+        if let crate::hap_json::ValueJson::Raw(value) = &hap.value {
+            for call in crate::vst::called_plugins(value) {
+                if !calls.contains(&call) {
+                    calls.push(call);
+                }
+            }
+        }
+    }
     crate::vst::refused_calls(&calls, || cancellation.load(Ordering::Relaxed))
         .into_iter()
-        .map(|(at, message)| Diagnostic {
-            level: Level::Value,
-            message,
-            from: plugins[at].name_at.start,
-            to: plugins[at].name_at.end,
+        .filter_map(|(at, message)| {
+            let name_at = &plugins.get(at)?.name_at;
+            Some(Diagnostic {
+                level: Level::Value,
+                message,
+                from: name_at.start,
+                to: name_at.end,
+            })
         })
         .collect()
 }

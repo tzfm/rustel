@@ -456,6 +456,38 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         let (passed, report) = check(call);
         assert!(!passed && report.contains(line), "{call}: {report}");
     }
+    // The check reads the calls of another language, and a name the text
+    // does not give, off the notes. It says each fault one time.
+    for (name, score, line) in [
+        (
+            "name.mondo",
+            r#"note [c3 e3] # vsti "nope verb""#,
+            "has the name 'nope verb'",
+        ),
+        (
+            "preset.mondo",
+            r#"note [c3 e3] # s sine # vst "rustel fixture" preset "Nowhere""#,
+            "Rustel Fixture has no preset with the name 'Nowhere'",
+        ),
+        (
+            "value.tidal",
+            r#"d1 $ note "c3 e3" # s "sine" # vst "rustel fixture" "mix" 0.9"#,
+            "Rustel Fixture has no parameter with the name 'mix'",
+        ),
+        (
+            "variable.strudel",
+            r#"const name = 'nope verb'; note("c3 e3").s("sine").vst(name)"#,
+            "has the name 'nope verb'",
+        ),
+    ] {
+        let path = directory.path().join(name);
+        std::fs::write(&path, score).expect("the score is written");
+        let output = run(&["check", path.to_str().expect("utf-8 path")]);
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{score}: {report}");
+        assert_eq!(report.matches(line).count(), 1, "{score}: {report}");
+        assert!(report.contains("1 issue(s) found"), "{score}: {report}");
+    }
 
     let listed = invoke(&["vst"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains(rustel_vst3_fixture::NAME));
