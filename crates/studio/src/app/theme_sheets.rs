@@ -81,9 +81,8 @@ impl App {
             self.focus_panel(PanelKind::Theme);
             return;
         }
-        if self.theme_picker.take().is_some() {
+        if self.theme_picker.is_some() {
             self.keep_theme();
-            self.settle_focus();
             return;
         }
         self.dismiss_dialogs(Some(PanelKind::Theme));
@@ -437,10 +436,13 @@ impl App {
                     editor.picker = None;
                     apply = true;
                 }
-                KeyCode::Enter => {
-                    apply = editor.paint();
-                    editor.picker = None;
-                }
+                KeyCode::Enter => match editor.paint() {
+                    Ok(()) => {
+                        editor.picker = None;
+                        apply = true;
+                    }
+                    Err(why) => self.status = why,
+                },
                 KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
                     if let Some(picker) = editor.picker.as_mut() {
                         let (dx, dy) = match code {
@@ -451,28 +453,22 @@ impl App {
                         };
                         picker.step(dx, dy);
                     }
-                    apply = editor.paint();
+                    apply = editor.paint().is_ok();
                 }
                 KeyCode::Backspace => {
                     if let Some(picker) = editor.picker.as_mut() {
-                        picker.hex.pop();
+                        picker.erase();
                     }
-                    apply = editor.paint();
+                    apply = editor.paint().is_ok();
                 }
                 // The line takes any colour a theme file takes: a hex, a
                 // CSS name, `ansiN`, `reset`, or `none` where a colour is
                 // optional.
                 KeyCode::Char(character) if !primary && !alt && !character.is_control() => {
                     if let Some(picker) = editor.picker.as_mut() {
-                        if character.is_ascii_hexdigit()
-                            && picker.hex.len() >= 6
-                            && picker.hex.chars().all(|digit| digit.is_ascii_hexdigit())
-                        {
-                            picker.hex.clear();
-                        }
-                        picker.hex.push(character);
+                        picker.write(character);
                     }
-                    apply = editor.paint();
+                    apply = editor.paint().is_ok();
                 }
                 _ => {}
             }
@@ -843,12 +839,9 @@ impl App {
                     && let Some(editor) = self.theme_editor.as_mut()
                 {
                     if let Some(picker) = editor.picker.as_mut() {
-                        picker.column = column;
-                        picker.row = row;
-                        picker.hex =
-                            super::super::theme_editor::ColorPicker::hex_of(picker.current());
+                        picker.pick(column, row);
                     }
-                    if editor.paint() {
+                    if editor.paint().is_ok() {
                         editor.rebuild_code();
                         let draft = editor.draft.clone();
                         self.apply_theme_draft(&draft);
@@ -2045,6 +2038,19 @@ mod tests {
             }
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert_eq!(background(&app), ratatui::style::Color::Indexed(3));
+
+            // Typed over the colour that is there, with no Backspace first.
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            type_text(&mut app, "reset");
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(background(&app), ratatui::style::Color::Reset);
+
+            // A word that is no colour changes nothing, and says so.
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            type_text(&mut app, "rest");
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(background(&app), ratatui::style::Color::Reset);
+            assert!(app.status.contains("not a colour"), "{}", app.status);
         }
 
         /// The editor's Esc lands on the theme that was applied when it opened.
@@ -2129,19 +2135,20 @@ mod tests {
             let _scoped = ScopedThemeDir::set(&themes);
             let mut app = app_over(directory.path());
             let kept = app.theme.name.clone();
-            app.toggle_theme_picker();
-            for letter in "badcol".chars() {
-                press(&mut app, KeyCode::Char(letter), KeyModifiers::NONE);
+            let enter = |app: &mut App| press(app, KeyCode::Enter, KeyModifiers::NONE);
+            for close in [enter, App::toggle_theme_picker] {
+                app.toggle_theme_picker();
+                type_text(&mut app, "badcol");
+                close(&mut app);
+                assert!(app.theme_picker.is_none());
+                assert_eq!(app.theme.name, kept);
+                assert!(
+                    app.status.starts_with("theme badcol: ")
+                        && app.status.ends_with(&format!(" - kept {kept}")),
+                    "{}",
+                    app.status
+                );
             }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-            assert!(app.theme_picker.is_none());
-            assert_eq!(app.theme.name, kept);
-            assert!(
-                app.status.starts_with("theme badcol: ")
-                    && app.status.ends_with(&format!(" - kept {kept}")),
-                "{}",
-                app.status
-            );
         }
 
         /// The wheel over the picker walks its list, like the arrows.

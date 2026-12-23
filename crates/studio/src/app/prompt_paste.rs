@@ -306,18 +306,11 @@ impl App {
             saving.name.push_str(&single_line_paste(text));
             saving.note = None;
         } else if let Some(picker) = editor.picker.as_mut() {
-            let hex = text.trim();
-            if !hex.is_empty()
-                && hex
-                    .chars()
-                    .all(|character| character.is_ascii_hexdigit() || character == '#')
-            {
-                picker.hex = hex.to_owned();
-                if editor.paint() {
-                    editor.rebuild_code();
-                    let draft = editor.draft.clone();
-                    self.apply_theme_draft(&draft);
-                }
+            picker.paste(&single_line_paste(text));
+            if editor.paint().is_ok() {
+                editor.rebuild_code();
+                let draft = editor.draft.clone();
+                self.apply_theme_draft(&draft);
             }
         } else if let Some(entry) = editor.entry.as_mut() {
             entry.push_str(&single_line_paste(text));

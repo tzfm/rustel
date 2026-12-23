@@ -222,8 +222,11 @@ pub struct ColorPicker {
     pub previous: Option<Color>,
     pub column: i32,
     pub row: i32,
-    /// The hex line, editable; kept in step with the grid cursor.
-    pub hex: String,
+    /// The colour as text, editable; kept in step with the grid cursor.
+    pub line: String,
+    /// Whether the player writes the line. Until then it holds the colour of
+    /// the field or of the grid, which the first letter replaces.
+    typed: bool,
 }
 
 /// The picker grid: hue across, lightness down, and a grey ramp on the
@@ -238,7 +241,10 @@ impl ColorPicker {
             previous,
             column: 0,
             row: 3,
-            hex: String::new(),
+            // The line holds the colour as written, so Enter on it changes
+            // nothing: a terminal colour has no cell on the grid.
+            line: previous.map_or_else(|| "none".to_owned(), super::theme::write_color),
+            typed: false,
         };
         // Start the cursor near the colour that is already there, so a
         // nudge is a variation rather than a jump to red.
@@ -264,9 +270,6 @@ impl ColorPicker {
             picker.column = best.0;
             picker.row = best.1;
         }
-        // The line holds the colour as written, so Enter on it changes
-        // nothing: a terminal colour has no cell on the grid.
-        picker.hex = previous.map_or_else(|| "none".to_owned(), super::theme::write_color);
         picker
     }
 
@@ -293,11 +296,41 @@ impl ColorPicker {
         }
     }
 
-    /// Move the cursor and refresh the hex line to match.
+    /// Move the cursor and refresh the line to match.
     pub fn step(&mut self, delta_column: i32, delta_row: i32) {
-        self.column = (self.column + delta_column).rem_euclid(PICKER_COLUMNS);
-        self.row = (self.row + delta_row).rem_euclid(PICKER_ROWS);
-        self.hex = Self::hex_of(self.current());
+        self.pick(
+            (self.column + delta_column).rem_euclid(PICKER_COLUMNS),
+            (self.row + delta_row).rem_euclid(PICKER_ROWS),
+        );
+    }
+
+    /// Take the colour of one cell of the grid.
+    pub fn pick(&mut self, column: i32, row: i32) {
+        self.column = column;
+        self.row = row;
+        self.line = Self::hex_of(self.current());
+        self.typed = false;
+    }
+
+    /// Write one letter on the line.
+    pub fn write(&mut self, character: char) {
+        if !self.typed {
+            self.line.clear();
+        }
+        self.line.push(character);
+        self.typed = true;
+    }
+
+    /// Take the last letter off the line.
+    pub fn erase(&mut self) {
+        self.line.pop();
+        self.typed = true;
+    }
+
+    /// Put `text` in the place of the line.
+    pub fn paste(&mut self, text: &str) {
+        self.line = text.trim().to_owned();
+        self.typed = true;
     }
 }
 
@@ -373,21 +406,15 @@ impl ThemeEditor {
         Self::color_field_of(row).and_then(|index| (COLORS[index].get)(&self.draft))
     }
 
-    /// Apply the picker's colour into the draft, live.
-    pub fn paint(&mut self) -> bool {
-        let Some(picker) = &self.picker else {
-            return false;
-        };
-        let Some(field) = COLORS.get(picker.field) else {
-            return false;
-        };
-        // A line that reads as a colour wins over the grid cursor, so a
-        // pasted `#ff8800` is exactly that, and `reset` stays `reset`.
-        let color = field
-            .value_of(&picker.hex)
-            .unwrap_or(Some(picker.current()));
-        (field.set)(&mut self.draft, color);
-        true
+    /// Apply the picker's line into the draft, live. A line that is no
+    /// colour, as one half typed, leaves the draft and says why.
+    pub fn paint(&mut self) -> Result<(), String> {
+        if let Some(picker) = &self.picker
+            && let Some(field) = COLORS.get(picker.field)
+        {
+            (field.set)(&mut self.draft, field.value_of(&picker.line)?);
+        }
+        Ok(())
     }
 
     /// Put the colour from before the picker opened back.
@@ -1153,7 +1180,7 @@ fn render_picker(editor: &ThemeEditor, area: Rect, buffer: &mut Buffer, theme: &
     buffer.set_stringn(
         sheet.x + 2,
         sheet.y + 1 + PICKER_ROWS as u16,
-        format!("colour {}{}", picker.hex, super::terminal::symbol("▏")),
+        format!("colour {}{}", picker.line, super::terminal::symbol("▏")),
         usize::from(sheet.width.saturating_sub(4)),
         Style::default().fg(theme.foreground),
     );
