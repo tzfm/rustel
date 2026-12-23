@@ -3411,18 +3411,16 @@ impl<'a> ValueSide<'a> {
             let mut heap_meeting = Vec::new();
             let values_sorted = n_vals <= 1
                 || (1..n_vals).all(|i| values[i - 1].part().begin <= values[i].part().begin);
+            let earlier = |a: &usize, b: &usize| {
+                let begin = |index: usize| values[index].part().begin;
+                begin(*a).cmp(&begin(*b)).then_with(|| a.cmp(b))
+            };
             let (by_begin, latest_end): (&[usize], &[Fraction]) = if n_vals <= SMALL_VALS {
                 for (i, slot) in small_by_begin[..n_vals].iter_mut().enumerate() {
                     *slot = i;
                 }
                 if !values_sorted {
-                    small_by_begin[..n_vals].sort_unstable_by(|a, b| {
-                        values[*a]
-                            .part()
-                            .begin
-                            .cmp(&values[*b].part().begin)
-                            .then_with(|| a.cmp(b))
-                    });
+                    small_by_begin[..n_vals].sort_unstable_by(earlier);
                 }
                 let mut latest = Fraction::ZERO;
                 for (i, &index) in small_by_begin[..n_vals].iter().enumerate() {
@@ -3434,13 +3432,7 @@ impl<'a> ValueSide<'a> {
             } else {
                 let mut indices: Vec<usize> = (0..n_vals).collect();
                 if !values_sorted {
-                    indices.sort_unstable_by(|a, b| {
-                        values[*a]
-                            .part()
-                            .begin
-                            .cmp(&values[*b].part().begin)
-                            .then_with(|| a.cmp(b))
-                    });
+                    indices.sort_unstable_by(earlier);
                 }
                 heap_by_begin = indices;
                 heap_latest_end.reserve(n_vals);
@@ -6272,12 +6264,13 @@ impl Pattern {
             let heap_by_begin;
             let mut heap_latest_end = Vec::new();
             let mut heap_meeting = Vec::new();
+            let earlier =
+                |a: &usize, b: &usize| functions[*a].part().begin.cmp(&functions[*b].part().begin);
             let (by_begin, latest_end): (&[usize], &[Fraction]) = if n_funcs <= 128 {
                 for (i, slot) in small_by_begin[..n_funcs].iter_mut().enumerate() {
                     *slot = i;
                 }
-                small_by_begin[..n_funcs]
-                    .sort_by(|a, b| functions[*a].part().begin.cmp(&functions[*b].part().begin));
+                small_by_begin[..n_funcs].sort_by(earlier);
                 let mut latest = Fraction::ZERO;
                 for (i, &index) in small_by_begin[..n_funcs].iter().enumerate() {
                     let end = functions[index].part().end;
@@ -6287,7 +6280,7 @@ impl Pattern {
                 (&small_by_begin[..n_funcs], &small_latest_end[..n_funcs])
             } else {
                 let mut indices: Vec<usize> = (0..n_funcs).collect();
-                indices.sort_by(|a, b| functions[*a].part().begin.cmp(&functions[*b].part().begin));
+                indices.sort_by(earlier);
                 heap_by_begin = indices;
                 heap_latest_end.reserve(n_funcs);
                 for &index in &heap_by_begin {
