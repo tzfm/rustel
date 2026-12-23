@@ -1431,6 +1431,39 @@ pub struct WidgetRecord {
     pub frequency: bool,
 }
 
+impl WidgetRecord {
+    /// Why the numbers of a slider cannot make a control: the check marks it,
+    /// and no evaluation of a score plays it. Only an all-literal slider is
+    /// judged. One with an expression in it keeps its runtime meaning and is
+    /// never a control.
+    pub fn slider_fault(&self) -> Option<String> {
+        if self.widget_type != "slider" {
+            return None;
+        }
+        let value: f64 = self.value.as_deref()?.parse().ok()?;
+        let (true, Some(min), Some(max)) = (value.is_finite(), self.min, self.max) else {
+            return None;
+        };
+        let infinite = [("min", Some(min)), ("max", Some(max)), ("step", self.step)]
+            .into_iter()
+            .find(|(_, number)| number.is_some_and(f64::is_infinite));
+        let fault = if let Some((name, _)) = infinite {
+            format!("{name} is not a finite number")
+        } else if min >= max {
+            format!("min {min} is not below max {max}")
+        } else if value < min || value > max {
+            format!("value {value} is outside {min} to {max}")
+        } else {
+            let step = self.step.filter(|step| *step <= 0.0)?;
+            format!("step {step} is not above zero")
+        };
+        Some(format!(
+            "this slider cannot be a control: {fault} - the order is \
+             slider(value, min?, max?, step?)"
+        ))
+    }
+}
+
 /// Pattern methods whose call sites form the native visual layout.
 ///
 /// Both page-level and underscore-prefixed inline spellings are retained.

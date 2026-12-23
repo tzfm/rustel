@@ -347,55 +347,15 @@ fn lint_with_scan(
         }
     }
 
-    // A slider whose numbers cannot be a control is refused here, where the
-    // score is checked, rather than silently dropped when the layout is
-    // built. Only an all-literal slider is judged: one with an expression in
-    // it keeps its runtime semantics and is simply never a native control.
     for widget in &output.widgets {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
             return diagnostics;
         }
-        if widget.widget_type != "slider" {
-            continue;
-        }
-        let Some(value) = widget
-            .value
-            .as_deref()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite())
-        else {
-            continue;
-        };
-        let (Some(min), Some(max)) = (widget.min, widget.max) else {
-            continue;
-        };
-        let infinite = [
-            ("min", Some(min)),
-            ("max", Some(max)),
-            ("step", widget.step),
-        ]
-        .into_iter()
-        .find(|(_, number)| number.is_some_and(f64::is_infinite));
-        let fault = if let Some((name, _)) = infinite {
-            Some(format!("{name} is not a finite number"))
-        } else if min >= max {
-            Some(format!("min {min} is not below max {max}"))
-        } else if value < min || value > max {
-            Some(format!("value {value} is outside {min} to {max}"))
-        } else {
-            widget
-                .step
-                .filter(|step| *step <= 0.0)
-                .map(|step| format!("step {step} is not above zero"))
-        };
-        if let Some(fault) = fault {
+        if let Some(message) = widget.slider_fault() {
             let from = clamp_boundary(source, widget.from);
             diagnostics.push(Diagnostic {
                 level: Level::Value,
-                message: format!(
-                    "this slider cannot be a control: {fault} - the order is \
-                     slider(value, min?, max?, step?)"
-                ),
+                message,
                 from,
                 to: widget.to.max(next_boundary(source, from)),
             });

@@ -590,6 +590,14 @@ impl JsRuntime {
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
+        let faulty = |slider: &rustel_transpiler::WidgetRecord| {
+            let at = slider.from.saturating_sub(options.block_offset);
+            Some((at, slider.slider_fault()?))
+        };
+        if let Some((at, fault)) = output.widgets.iter().find_map(faulty) {
+            let breaks = source.bytes().take(at).filter(|byte| *byte == b'\n');
+            return Err(format!("{fault} - line {}", breaks.count() + 1));
+        }
         Ok(output)
     }
 

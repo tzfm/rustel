@@ -170,6 +170,12 @@ pub fn check_score_with(
     // Evaluation queues imports under the session's existing sample grants.
     // The linter judges only the sources the loader has finished publishing.
     let mut diagnostics = lint::lint_with(source, language, library, context);
+    // A slider that the lint marks in the text stops the evaluation too.
+    eval_error = eval_error.filter(|error| {
+        !diagnostics.iter().any(|marked| {
+            marked.level == Level::Value && error.message.contains(marked.message.as_str())
+        })
+    });
     #[cfg(feature = "vst")]
     diagnostics.extend(refused);
     unvoiced_chords(&unvoiced, source, &mut diagnostics);
@@ -594,6 +600,22 @@ mod tests {
         let mut session = Session::new().expect("session");
         let cancellation = AtomicBool::new(false);
         check_score(source, Language::Strudel, None, &mut session, &cancellation)
+    }
+
+    /// A slider that cannot be a control is one finding of the check, and no
+    /// evaluation plays the score, whatever the command.
+    #[test]
+    fn a_faulty_slider_is_one_finding_and_stops_every_evaluation() {
+        let source = "$: s(\"bd\")\n$: s(\"hh\").gain(slider(1.5, 0, 1))";
+        let check = check_without_samples(source);
+        assert!(check.eval_error.is_none(), "{check:?}");
+        let [finding] = check.diagnostics.as_slice() else {
+            panic!("one finding: {check:?}");
+        };
+        let refused = Session::new().expect("session").evaluate(source);
+        let error = refused.expect_err("refused").to_string();
+        assert!(error.contains(&finding.message), "{error}");
+        assert_eq!(extract_reported_line(&error), Some(2), "{error}");
     }
 
     /// Without samples, a check does not judge what only a library can
