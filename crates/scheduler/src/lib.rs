@@ -270,14 +270,13 @@ fn trace_edo_scale(value: &Value) -> Option<TraceEdoScale> {
         }
         degree_indexes.push(index.round() as u16);
     }
-    // `intLabels` is one-based: degree `i` is named at `i + 1`.
-    // Missing entries leave the corresponding degree unnamed.
+    // A degree and its label have the same index. The root has no label.
     let labels: &[Value] = match value.get("intLabels") {
         Some(Value::List(labels)) => labels,
         _ => &[],
     };
     let interval_labels = (0..degree_indexes.len())
-        .map(|degree| match labels.get(degree + 1) {
+        .map(|degree| match labels.get(degree) {
             Some(Value::Str(label)) if label.len() <= MAX_TRACE_INTERVAL_LABEL_BYTES => {
                 label.to_string()
             }
@@ -2844,8 +2843,8 @@ mod tests {
                     "intLabels",
                     Value::list(vec![
                         Value::Null,
-                        Value::Str("P1".into()),
                         Value::Str("M2".into()),
+                        Value::Str("M3".into()),
                     ]),
                 ),
             ])
@@ -2867,7 +2866,7 @@ mod tests {
         assert_eq!(tuning.degree_indexes, vec![0, 2, 4, 5, 7, 9, 11]);
         assert_eq!(
             tuning.interval_labels,
-            vec!["P1", "M2", "", "", "", "", ""]
+            vec!["", "M2", "M3", "", "", "", ""]
                 .into_iter()
                 .map(String::from)
                 .collect::<Vec<_>>()
