@@ -196,8 +196,11 @@ impl App {
         Some((source[name].to_owned(), range, argument))
     }
 
-    /// The class that a name of a SuperCollider scene calls: see
-    /// [`supercollider_class`].
+    /// The class that the name at `name` calls in a SuperCollider scene: the
+    /// name itself, or the receiver of a method, as `Dust` for the `ar` of
+    /// `Dust.ar(10)`. The reference has entries for classes, and none for
+    /// their methods.
+    #[cfg_attr(not(feature = "supercollider"), allow(unused_variables))]
     pub(super) fn supercollider_class_at(
         &self,
         source: &str,
@@ -205,7 +208,12 @@ impl App {
     ) -> Option<Range<usize>> {
         #[cfg(feature = "supercollider")]
         if self.scenes.current().language() == Language::SuperCollider {
-            return supercollider_class(source, name);
+            let receiver = source[..name.start]
+                .strip_suffix('.')
+                .map(|before| scan::name_ending_at(source, before.len()));
+            return [Some(name), receiver].into_iter().flatten().find(|name| {
+                source[name.clone()].starts_with(|first: char| first.is_ascii_uppercase())
+            });
         }
         None
     }
@@ -1371,19 +1379,6 @@ pub(super) fn name_over_word(
         Some(_) => return None,
     };
     Some((whole, string_literal(name, language)))
-}
-
-/// The SuperCollider class that the name at `name` calls: the name itself, or
-/// the receiver of a method, as `Dust` for the `ar` of `Dust.ar(10)`. The
-/// reference has entries for classes, and none for their methods.
-pub(super) fn supercollider_class(source: &str, name: Range<usize>) -> Option<Range<usize>> {
-    let receiver = source[..name.start]
-        .strip_suffix('.')
-        .map(|before| scan::name_ending_at(source, before.len()));
-    [Some(name), receiver]
-        .into_iter()
-        .flatten()
-        .find(|name| source[name.clone()].starts_with(|first: char| first.is_ascii_uppercase()))
 }
 
 /// The offset and byte of the `"` or `'` that `before_caret` leaves open.

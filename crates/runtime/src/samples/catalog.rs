@@ -2209,7 +2209,7 @@ impl SampleLibrary {
     /// look at, and its names judged, while the score is still being
     /// typed. A spec nobody has asked for is asked, one whose failure has
     /// rested is asked again ([`Self::samples_source_rested`]), and so is a
-    /// folder that is in ([`Self::samples_folder_is_in`]); any other one on
+    /// folder that is in ([`Self::samples_folder_is_in`]). Any other one on
     /// its way or in is left as it stands. A refusal is recorded as the
     /// spec's failure, so a checker can show it.
     pub fn look_up_samples_source(

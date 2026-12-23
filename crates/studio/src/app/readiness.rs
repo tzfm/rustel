@@ -105,8 +105,8 @@ impl Readiness {
     }
 
     /// Look every sound of a Strudel text up, which starts fetching the ones
-    /// the library has not got. Bank-prefixed and bare names are both tried;
-    /// this scan cannot associate a bank or a separate `n`/pitch control
+    /// the library has not got. Bank-prefixed and bare names are both tried.
+    /// This scan cannot associate a bank or a separate `n`/pitch control
     /// with each voice, so its counts remain estimates.
     pub(super) fn of(source: &str, library: &rustel_runtime::samples::SampleLibrary) -> Self {
         let banks = rustel_runtime::sounds::banks_in_score(source);
