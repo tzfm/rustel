@@ -748,8 +748,7 @@ impl PatOps for Pattern {
         self.fmap_to_pattern(f).inner_join()
     }
     fn outer_bind(&self, f: impl Fn(&Value) -> Self + Send + Sync + 'static) -> Self {
-        // `outerBind` carries `_steps` through, `innerBind` does not.
-        self.fmap_to_pattern(f).outer_join().with_steps_of(self)
+        self.fmap_to_pattern(f).outer_join()
     }
     fn mix_bind(&self, f: impl Fn(&Value) -> Self + Send + Sync + 'static) -> Self {
         self.fmap_to_pattern(f).mix_join()
@@ -1240,13 +1239,7 @@ impl PatOps for PurePattern {
         PurePattern::assert_pure(self.pattern().fmap_to_pure_pattern(f).inner_join())
     }
     fn outer_bind(&self, f: impl Fn(&Value) -> Self + Send + Sync + 'static) -> Self {
-        let steps = self.pattern().steps();
-        PurePattern::assert_pure(
-            self.pattern()
-                .fmap_to_pure_pattern(f)
-                .outer_join()
-                .with_steps(steps),
-        )
+        PurePattern::assert_pure(self.pattern().fmap_to_pure_pattern(f).outer_join())
     }
     fn mix_bind(&self, f: impl Fn(&Value) -> Self + Send + Sync + 'static) -> Self {
         PurePattern::assert_pure(self.pattern().fmap_to_pure_pattern(f).mix_join())
