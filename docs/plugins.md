@@ -575,8 +575,9 @@ and a faulted copy plays silence to the end of the run.
 ## Where the audio runs
 
 The plugin audio runs in the rustel process, as in most DAWs. Each plugin
-gets 128 frames at most in one call. For a plugin crash, see
-[Faults and new tries](#faults-and-new-tries).
+gets 128 frames at most in one call. An instrument gets a new call at each
+start and end of a note, because some instruments miss a note inside a call.
+For a plugin crash, see [Faults and new tries](#faults-and-new-tries).
 
 A light set runs each plugin on the audio thread, one after the other. A
 heavy set spreads its plugin chains over plugin workers, as live FX
