@@ -3947,6 +3947,22 @@ mod tests {
                     caret,
                     "→ moved the caret (insert: {insert})"
                 );
+                // Some terminals also report a key that comes up, and Shift
+                // on its own. Neither is a command.
+                let shift = KeyCode::Modifier(crossterm::event::ModifierKeyCode::LeftShift);
+                for (code, kind) in [
+                    (KeyCode::Right, KeyEventKind::Release),
+                    (shift, KeyEventKind::Press),
+                    (shift, KeyEventKind::Release),
+                ] {
+                    app.handle_terminal_event(Event::Key(KeyEvent::new_with_kind(
+                        code,
+                        KeyModifiers::NONE,
+                        kind,
+                    )))
+                    .expect("key");
+                    assert_eq!(app.armed_slider, Some((scene, call)), "{code:?} {kind:?}");
+                }
                 press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
                 assert_eq!(app.armed_slider, None, "Esc lets go (insert: {insert})");
                 assert_eq!(

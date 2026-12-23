@@ -512,14 +512,6 @@ impl Editor {
         if self.vim.keybindings != EditorKeybindings::Vim {
             return Ok(false);
         }
-        if key.kind == KeyEventKind::Release {
-            return Ok(true);
-        }
-        // Shift, Ctrl and the other modifier keys arrive as keys of their
-        // own when a terminal reports every key. They change no Vim state.
-        if matches!(key.code, KeyCode::Modifier(_)) {
-            return Ok(true);
-        }
         if self.find_open() {
             self.find_key(key);
             return Ok(true);
