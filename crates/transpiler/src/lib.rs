@@ -2004,7 +2004,8 @@ pub struct SetupDefinitions {
     pub first_dynamic_method_offset: Option<usize>,
     /// Direct children of the program only.
     pub top_level_declarations: Vec<TopLevelDeclaration>,
-    /// The bank aliases and voicings the setup registers for later scores.
+    /// The bank aliases and voicings the setup registers for later scores,
+    /// by itself or in a script it imports.
     pub registrations: SoundRegistrations,
 }
 
@@ -2012,7 +2013,8 @@ pub struct SetupDefinitions {
 /// that register them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SoundRegistrations {
-    /// `addVoicings(...)`: chord names of its own.
+    /// `addVoicings(...)`, `registerVoicings(...)` or a default dictionary
+    /// that is no name: chord names of its own.
     pub voicings: bool,
     /// `aliasBank(...)`: bank names of its own.
     pub bank_aliases: bool,
@@ -2021,12 +2023,22 @@ pub struct SoundRegistrations {
 }
 
 impl SoundRegistrations {
+    /// Those of a script whose text is not known: it can register each kind.
+    pub const UNREAD: Self = Self {
+        voicings: true,
+        bank_aliases: true,
+        dictionary: true,
+    };
+
     /// Those `source` makes, read from its text.
     pub fn of(source: &str) -> Self {
+        let mut defaults = source.split("setDefaultVoicings(").skip(1).peekable();
         Self {
-            voicings: source.contains("addVoicings("),
+            dictionary: defaults.peek().is_some(),
+            voicings: source.contains("addVoicings(")
+                || source.contains("registerVoicings(")
+                || defaults.any(|name| !name.trim_start().starts_with(['"', '\'', '`'])),
             bank_aliases: source.contains("aliasBank("),
-            dictionary: source.contains("setDefaultVoicings("),
         }
     }
 
@@ -2263,7 +2275,10 @@ pub fn setup_definitions(source: &str) -> SetupDefinitions {
             first_dynamic_global_offset,
             first_dynamic_method_offset,
             top_level_declarations: top_level_declarations(&parsed.program),
-            registrations: SoundRegistrations::of(source),
+            registrations: match collector.first_import_offset {
+                Some(_) => SoundRegistrations::UNREAD,
+                None => SoundRegistrations::of(source),
+            },
         }
     })
     .unwrap_or_default()

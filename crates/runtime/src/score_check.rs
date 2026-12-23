@@ -89,6 +89,8 @@ pub fn check_score_with(
     cancellation: &AtomicBool,
     context: &lint::LintContext,
 ) -> ScoreCheck {
+    // Only the chords of this check are its to report.
+    let _ = rustel_core::voicings::take_unknown_chords();
     // Evaluated as play and export do. A score that defines no pattern plays
     // nothing: a note, not a refusal, since a score of visuals alone is right.
     let evaluated = session.evaluate_playable_cancellable(source, language, cancellation);
@@ -126,6 +128,7 @@ pub fn check_score_with(
             eval_error = Some(EvalError { message, line });
         }
     }
+    let unvoiced = rustel_core::voicings::take_unknown_chords();
     // A Csound note renders only with the grant, so the check refuses it as
     // an export would.
     if eval_error.is_none()
@@ -173,6 +176,7 @@ pub fn check_score_with(
     let mut diagnostics = lint::lint_with(source, language, library, context);
     #[cfg(feature = "vst")]
     diagnostics.extend(refused);
+    unvoiced_chords(&unvoiced, source, &mut diagnostics);
     if no_pattern {
         diagnostics.push(Diagnostic {
             level: Level::Note,
@@ -265,6 +269,35 @@ fn later_cycle_refusal(session: &mut Session, cancellation: &AtomicBool) -> Opti
         }
     }
     None
+}
+
+/// Reports the chords that a `voicing()` of the checked cycles found no notes
+/// for, with the words an export uses. The lint already names a chord that
+/// the text gives to its `voicing()`. A chord can also reach it through a
+/// function, or have a name that the score builds.
+fn unvoiced_chords(chords: &[String], source: &str, diagnostics: &mut Vec<Diagnostic>) {
+    for chord in chords {
+        let quoted = format!("\"{chord}\"");
+        if diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains(&quoted))
+        {
+            continue;
+        }
+        let place = [chord.as_str(), "voicing"].into_iter().find_map(|word| {
+            source
+                .match_indices(word)
+                .find(|(at, _)| lint::blanked_at(source, *at) != Some(lint::Blanked::Comment))
+                .map(|(at, word)| at..at + word.len())
+        });
+        let place = place.unwrap_or(0..0);
+        diagnostics.push(Diagnostic {
+            level: Level::Value,
+            message: format!("cannot voice chord {quoted} - it is silent"),
+            from: place.start,
+            to: place.end,
+        });
+    }
 }
 
 /// The notes of the first cycle that a soundfont has no zone for: they play
@@ -553,6 +586,28 @@ mod tests {
         }
         let right = check_without_samples(r#"note("c4").nrpnn("1:8").nrpv("64:1").midi()"#);
         assert!(right.diagnostics.is_empty(), "{right:?}");
+    }
+
+    /// The engine finds a chord with no voicing where the text alone does
+    /// not say which chord a `voicing()` gets.
+    #[test]
+    fn a_chord_that_the_engine_cannot_voice_is_a_finding() {
+        for source in [
+            "// Cfoo\nconst voiced = p => p.voicing()\n$: voiced(chord(\"Cfoo\"))",
+            "$: chord(\"C^7\")\n  .voicing()\n$: chord(\"Cfoo\").layer(x => x.voicing())",
+        ] {
+            let check = check_without_samples(source);
+            assert_eq!(check.diagnostics.len(), 1, "{source}: {check:?}");
+            let finding = &check.diagnostics[0];
+            assert_eq!(finding.level, Level::Value);
+            assert_eq!(finding.message, "cannot voice chord \"Cfoo\" - it is silent");
+            assert_eq!(source[..finding.from].matches('\n').count(), 2, "{source}");
+        }
+        // The lint names this one, and the engine does not repeat it.
+        let named = check_without_samples("chord(\"Cfoo\").voicing()");
+        assert_eq!(named.diagnostics.len(), 1, "{named:?}");
+        let bass = check_without_samples("chord(\"Cfoo\").rootNotes(2)");
+        assert!(bass.is_ok(), "{bass:?}");
     }
 
     /// A SynthDef that a setup defines is a sound of the scores after it.

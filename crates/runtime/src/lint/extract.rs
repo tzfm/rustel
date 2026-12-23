@@ -517,6 +517,67 @@ pub(super) fn links_play_elsewhere(code: &str, links: &[scan::Link]) -> bool {
     })
 }
 
+/// Whether a `voicing()` looks up the chord that `links` apply to. A chord
+/// in a variable is looked up where the variable is. `rootNotes()` reads the
+/// root alone, and a chord that no `voicing()` reads plays nothing.
+pub(super) fn chord_is_voiced(code: &str, parens: &scan::ParenIndex, links: &[scan::Link]) -> bool {
+    let voiced = |links: &[scan::Link]| {
+        links.iter().find_map(|link| match &code[link.name.clone()] {
+            "voicing" => Some(true),
+            "rootNotes" => Some(false),
+            _ => None,
+        })
+    };
+    voiced(links).unwrap_or_else(|| {
+        let head = links.iter().map(|link| link.name.start).min();
+        let Some(variable) = head.and_then(|head| assigned_name(code, head)) else {
+            return false;
+        };
+        code.match_indices(variable).any(|(at, _)| {
+            let before = code.as_bytes()[..at].last().copied();
+            !before.is_some_and(|byte| byte == b'.' || scan::continues_name(byte))
+                && scan::starts_with_word(code, at, variable)
+                && voiced(&scan::applied_links_indexed(
+                    code,
+                    parens,
+                    at,
+                    Some(at + variable.len() - 1),
+                )) == Some(true)
+        })
+    })
+}
+
+/// The name that takes the value at `at`, as `def` in `const def = '...'`.
+pub(super) fn assigned_name(code: &str, at: usize) -> Option<&str> {
+    let before = code[..at].trim_end().strip_suffix('=')?;
+    if before.ends_with(['=', '!', '<', '>']) {
+        return None;
+    }
+    let before = before.trim_end();
+    Some(&before[scan::name_ending_at(before, before.len())]).filter(|name| !name.is_empty())
+}
+
+/// Whether each dictionary the text picks for its chords is a quoted name,
+/// as in `.dict('lefthand')` and `{ dictionary: 'lefthand' }`. A dictionary
+/// in a variable, or written as an object, can hold any chord. `code` is the
+/// text with comments and strings blank.
+pub(super) fn names_its_dictionaries(source: &str, code: &str) -> bool {
+    ["dict", "dictionary"].iter().all(|word| {
+        code.match_indices(word).all(|(at, _)| {
+            let before = code.as_bytes()[..at].last().copied();
+            if before.is_some_and(scan::continues_name) || !scan::starts_with_word(code, at, word) {
+                return true;
+            }
+            let given = scan::space_after(code, at + word.len());
+            matches!(code.as_bytes().get(given), Some(b'(' | b':'))
+                && matches!(
+                    source.as_bytes().get(scan::space_after(source, given + 1)),
+                    Some(b'"' | b'\'' | b'`')
+                )
+        })
+    })
+}
+
 /// Whether `name` is a function this engine does not define: a prebake's,
 /// an import's or the score's own. Such a helper decides where a pattern
 /// plays, so `ghost(s("supersquare"))` and `s("supersquare").ghost()` may

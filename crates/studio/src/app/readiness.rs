@@ -847,6 +847,7 @@ impl App {
                 context.setup_has_dynamic_names = true;
                 context.setup_has_dynamic_globals = true;
                 context.setup_has_dynamic_methods = true;
+                context.setup_registrations = rustel_transpiler::SoundRegistrations::UNREAD;
             }
         }
         context.synths = self.held_synths();

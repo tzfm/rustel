@@ -1494,6 +1494,33 @@ fn unknown_chords_are_reported_from_the_voicing_dictionaries() {
     );
 }
 
+/// Each form that gives a chord another dictionary, or looks up none,
+/// leaves the chord alone.
+#[test]
+fn a_chord_that_no_known_dictionary_voices_is_not_judged() {
+    for score in [
+        r#"dict("lefthand", chord("CmM7")).voicing()"#,
+        r#"chord("CmM7").set({ dictionary: 'lefthand' }).voicing()"#,
+        r#"chord("Cfoo").dict({ foo: ['0 4 7'] }).voicing()"#,
+        "const mine = { foo: ['0 4 7'] }\nchord(\"Cfoo\").dict(mine).voicing()",
+        "registerVoicings('mine', { foo: ['0 4 7'] })\nchord(\"Cfoo\").dict('mine').voicing()",
+        "setDefaultVoicings({ foo: ['0 4 7'] })\nchord(\"Cfoo\").voicing()",
+        "await import('https://scripts.test/mine.js')\nchord(\"Cfoo\").voicing()",
+        r#"chord("Cmaj7").rootNotes(2)"#,
+        "$: note(\"c2\").chord(\"Cmaj7\")\n$: chord(\"C^7\").voicing()",
+        "let bass = chord(\"Cmaj7\")\n$: bass.rootNotes(2)\n$: chord(\"C^7\").voicing()",
+    ] {
+        assert!(check(score).is_empty(), "{score}: {:?}", check(score));
+    }
+    // A chord in a variable is judged by the calls on the variable.
+    for score in [
+        "let chords = chord(\"Cmaj7\")\n$: n(\"0 1\").set(chords).voicing()",
+        "let chords = n(\"0\").chord(\"Cmaj7\").slow(2)\n$: chords.offset(-1).voicing()",
+    ] {
+        assert_eq!(check(score).len(), 1, "{score}: {:?}", check(score));
+    }
+}
+
 /// A chord written with mini-notation's colon is a pair of words to the
 /// engine, not a chord symbol: it voices nothing here and nothing on
 /// strudel.cc, so it is no reason to refuse a score that plays. The

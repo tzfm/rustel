@@ -528,13 +528,16 @@ fn lint_with_scan(
             }
         }
     }
-    let registers_samples = imports.iter().any(|import| match &import.spec {
-        Some(spec) => {
-            !(context.room && crate::samples::is_local_folder_spec(spec))
-                && !library.is_some_and(|library| library.knows_samples_source(spec))
-        }
-        None => import.keys.is_none(),
-    });
+    // An imported script can register each of them, and its text is not here.
+    let definitions = rustel_transpiler::setup_definitions(source);
+    let registers_samples = definitions.first_import_offset.is_some()
+        || imports.iter().any(|import| match &import.spec {
+            Some(spec) => {
+                !(context.room && crate::samples::is_local_folder_spec(spec))
+                    && !library.is_some_and(|library| library.knows_samples_source(spec))
+            }
+            None => import.keys.is_none(),
+        });
     if context.room {
         let cap = MAX_DIAGNOSTICS.saturating_sub(diagnostics.len());
         diagnostics.extend(room::local_samples_imports(&imports).take(cap));
@@ -550,9 +553,11 @@ fn lint_with_scan(
     plugin_key_problems(source, &mut diagnostics);
     #[cfg(feature = "vst")]
     plugin_preset_problems(source, &mut diagnostics);
-    let registrations =
-        rustel_transpiler::SoundRegistrations::of(source).and(context.setup_registrations);
-    let registers_voicings = registrations.voicings;
+    // A text that does not parse has no definitions, and still names its calls.
+    let registrations = rustel_transpiler::SoundRegistrations::of(source)
+        .and(definitions.registrations)
+        .and(context.setup_registrations);
+    let registers_voicings = registrations.voicings || !names_its_dictionaries(source, &code);
     // The bank names an `aliasBank` call gives, when the score's calls say
     // them. A setup's calls, or a call in another form, leave them unknown.
     let bank_aliases = if !registrations.bank_aliases {
@@ -562,7 +567,7 @@ fn lint_with_scan(
     } else {
         literal_bank_aliases(source)
     };
-    let picks_dictionary = source.contains(".dict(") || registrations.dictionary;
+    let picks_dictionary = registrations.dictionary || source.contains("dict");
     // Sound names are judged only by a library that has its banks; an empty
     // one, or one still fetching manifests, knows too little to say no.
     let sounds = library.filter(|library| library.manifests_pending() == 0 && library.has_banks());
@@ -729,6 +734,13 @@ fn lint_with_scan(
         } else {
             (Vec::new(), false, false)
         };
+        let voiced = matches!(callee, "chord" | "voicing")
+            && !registers_voicings
+            && chord_is_voiced(
+                &code,
+                &parens,
+                &literal_applied_links(&code, &parens, literal),
+            );
         let judge = |word: &str| -> Option<(Level, String)> {
             let head = word.split(':').next().unwrap_or(word);
             let numeric = head.parse::<f64>().is_ok();
@@ -936,7 +948,7 @@ fn lint_with_scan(
                         )
                     })
                 }
-                "chord" | "voicing" if registers_voicings => None,
+                "chord" | "voicing" if registers_voicings || !voiced => None,
                 // `chord("G:7b9")` is not one word to anybody: the colon is
                 // mini-notation's, and the pair it makes - `["G", "7b9"]` -
                 // voices nothing, on strudel.cc (`tokenizeChord` is handed
@@ -1067,7 +1079,6 @@ fn lint_with_scan(
         // create names for later scores and do not turn off unknown-name checks
         // in the setup itself. Only an external `import(…)` suppresses checks
         // for calls that follow it.
-        let definitions = rustel_transpiler::setup_definitions(source);
         registered.extend(definitions.names);
         let legacy_dynamic = !context.room
             && context.setup_has_dynamic_names
@@ -1927,19 +1938,12 @@ fn inline_sc_arguments(code: &str) -> HashSet<&str> {
 #[cfg(feature = "supercollider")]
 fn initializes_one_of(code: &str, literal: &Literal, names: &HashSet<&str>) -> bool {
     let quote = literal.content.start.saturating_sub(1);
-    let Some(before) = code[..quote].trim_end().strip_suffix('=') else {
-        return false;
-    };
-    if before.ends_with(['=', '!', '<', '>']) {
-        return false;
-    }
-    let before = before.trim_end();
     let after = code
         .get(literal.content.end + 1..)
         .unwrap_or_default()
         .trim_start_matches([' ', '\t']);
     (after.is_empty() || after.starts_with([';', '\n', '\r']))
-        && names.contains(&before[scan::name_ending_at(before, before.len())])
+        && assigned_name(code, quote).is_some_and(|name| names.contains(name))
 }
 
 /// Unescape a single-pass JavaScript string literal body without double-unescaping
@@ -2043,10 +2047,13 @@ use catalog::{
     replaced_engine_names, unknown_calls,
 };
 use extract::{
-    banks_from_links, character_at, clamp_boundary, helper_arguments, ignored_midi_options,
-    is_plain_atom, links_play_elsewhere, links_reach_a_helper, literal_applied_links,
-    literal_bank_aliases, literal_role, mini_string_offsets, next_boundary, plays_instead,
-    push_word_diagnostics, template_tag_before,
+    banks_from_links, character_at, chord_is_voiced, clamp_boundary, helper_arguments,
+    ignored_midi_options, is_plain_atom, links_play_elsewhere, links_reach_a_helper,
+    literal_applied_links, literal_bank_aliases, literal_role, mini_string_offsets,
+    names_its_dictionaries, next_boundary, plays_instead, push_word_diagnostics,
+    template_tag_before,
 };
+#[cfg(feature = "supercollider")]
+use extract::assigned_name;
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};
