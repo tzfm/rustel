@@ -1607,6 +1607,15 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     assert!(checked("const someVar = 'Metal'; s(\"cymbal\").bank(someVar)").is_empty());
     // A score that registers samples of its own is not second-guessed.
     assert!(checked("samples('github:me/mine')\ns(\"abcde\")").is_empty());
+    // Nor is one whose imported script can, before that script ran.
+    let imported = "await import('https://scripts.test/kit.js')\ns(\"abcde\")";
+    assert!(checked(imported).is_empty());
+    let ran = LintContext {
+        imports_ran: true,
+        ..LintContext::default()
+    };
+    let diagnostics = lint_with(imported, Language::Strudel, Some(&library), &ran);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     // A statement routed through `.osc()` names SuperDirt's sounds, past a
     // blank or comment line inside it too; a commented-out route exempts
     // nothing.

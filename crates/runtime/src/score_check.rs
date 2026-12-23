@@ -160,9 +160,10 @@ pub fn check_score_with(
     } else {
         refused_plugins(source, language, first_cycle.as_ref(), cancellation)
     };
-    // The session holds the SynthDefs of the score and of what ran before it.
-    #[cfg(feature = "supercollider")]
     let context = &lint::LintContext {
+        imports_ran: eval_error.is_none(),
+        // The session holds the SynthDefs of the score and of what ran before.
+        #[cfg(feature = "supercollider")]
         synths: session.supercollider_preset_names(),
         ..context.clone()
     };

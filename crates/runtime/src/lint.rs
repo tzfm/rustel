@@ -112,6 +112,8 @@ pub struct LintContext {
     /// local-only samples (`local:`, Settings packs, set folder, other scenes'
     /// imports) and personal setup helpers that peers do not have.
     pub room: bool,
+    /// The scripts the text imports ran, so the library has their sounds.
+    pub imports_ran: bool,
     /// The bank aliases and voicings the setup registered.
     pub setup_registrations: rustel_transpiler::SoundRegistrations,
     /// The SuperCollider SynthDefs the session holds: a setup's, those of an
@@ -530,7 +532,7 @@ fn lint_with_scan(
     }
     // An imported script can register each of them, and its text is not here.
     let definitions = rustel_transpiler::setup_definitions(source);
-    let registers_samples = definitions.first_import_offset.is_some()
+    let registers_samples = (definitions.first_import_offset.is_some() && !context.imports_ran)
         || imports.iter().any(|import| match &import.spec {
             Some(spec) => {
                 !(context.room && crate::samples::is_local_folder_spec(spec))
