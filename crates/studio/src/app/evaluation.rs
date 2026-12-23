@@ -1524,6 +1524,10 @@ impl App {
                                     (scene.id, scene.editor.revision())
                                 })
                             })
+                        } else if diagnostic.message.starts_with(REPLACEMENT_REFUSED) {
+                            // The engine can say more about a refusal on its
+                            // next turns: it is the same update.
+                            self.update_failure
                         } else {
                             None
                         };
@@ -3677,6 +3681,16 @@ mod tests {
                 "{:?}",
                 app.errors.get(ErrorOwner::Evaluation)
             );
+            assert_eq!(app.update_failure, Some(owner));
+
+            // The engine says more about the same refusal on a later turn.
+            app.handle_control(StudioControlEvent::Diagnostic(crate::StudioDiagnostic {
+                kind: "runtime".into(),
+                message: "the new score could not be played - change it and update again".into(),
+                recoverable: true,
+                level: StudioDiagnosticLevel::Error,
+                alert: None,
+            }));
             assert_eq!(app.update_failure, Some(owner));
         }
 
