@@ -237,6 +237,60 @@ type VoiceModulators = (
     [Option<rustel_audio::BusMod>; rustel_audio::MAX_VOICE_MODS],
 );
 
+/// The note a modulator belongs to.
+#[derive(Clone, Copy)]
+pub(super) struct ModulatedNote {
+    pub(super) duration_secs: f64,
+    pub(super) release_secs: f32,
+    /// The musical time of the onset, in seconds. An LFO built here with no
+    /// `retrig` starts at the phase of this time.
+    pub(super) musical_time: f64,
+    pub(super) cps: f64,
+    /// The carrier's frequency - what an FM operator's own frequency is a
+    /// multiple of, and so the base an `fmh` modulator rides.
+    pub(super) carrier_hz: f64,
+    /// Set when an instrument makes the sound of the note: the controls that
+    /// the instrument reads itself.
+    pub(super) instrument: Option<ScConsumedControls>,
+}
+
+/// True when `target` moves the output of an instrument, or something that
+/// makes no sound of its own. `consumed` holds the controls the instrument
+/// reads itself, which then act on no output.
+fn moves_instrument(target: rustel_audio::ModTarget, consumed: ScConsumedControls) -> bool {
+    use rustel_audio::{FilterLfoKind, ModTarget};
+    match target {
+        ModTarget::LowpassFreq
+        | ModTarget::LowpassQ
+        | ModTarget::FilterLfoDepth(FilterLfoKind::Lowpass)
+        | ModTarget::FilterLfoDc(FilterLfoKind::Lowpass)
+        | ModTarget::FilterLfoSkew(FilterLfoKind::Lowpass) => !consumed.lpf,
+        ModTarget::HighpassFreq
+        | ModTarget::HighpassQ
+        | ModTarget::FilterLfoDepth(FilterLfoKind::Highpass)
+        | ModTarget::FilterLfoDc(FilterLfoKind::Highpass)
+        | ModTarget::FilterLfoSkew(FilterLfoKind::Highpass) => !consumed.hpf,
+        ModTarget::BandFreq
+        | ModTarget::BandQ
+        | ModTarget::FilterLfoDepth(FilterLfoKind::Bandpass)
+        | ModTarget::FilterLfoDc(FilterLfoKind::Bandpass)
+        | ModTarget::FilterLfoSkew(FilterLfoKind::Bandpass) => !consumed.bpf,
+        ModTarget::Pan => !consumed.pan,
+        ModTarget::Gain
+        | ModTarget::Postgain
+        | ModTarget::Dry
+        | ModTarget::RoomSend
+        | ModTarget::DelaySend
+        | ModTarget::DelayTime
+        | ModTarget::DelayFeedback
+        | ModTarget::Djf
+        | ModTarget::LfoParam(..)
+        | ModTarget::EnvParam(..)
+        | ModTarget::InsertParam { .. } => true,
+        _ => false,
+    }
+}
+
 /// Resolve `value.lfo` and `value.env`, the modulator maps that `modulate()`
 /// attaches, and the `bmod` bus modulators. Each entry adds to one target
 /// param. A target that the native graph cannot reach is skipped with a
@@ -250,15 +304,15 @@ pub(super) fn modulator_controls(
     cps: f64,
     carrier_hz: f64,
 ) -> Result<VoiceModulators, String> {
-    modulator_controls_with_samples(
-        object,
+    let note = ModulatedNote {
         duration_secs,
         release_secs,
         musical_time,
         cps,
         carrier_hz,
-        &BundledOnly,
-    )
+        instrument: None,
+    };
+    modulator_controls_with_samples(object, note, &BundledOnly)
 }
 
 /// True when a top-level modulator `control` name is a MIDI CC or expression
@@ -441,17 +495,17 @@ fn resolve_insert_mod_target(
 
 pub(super) fn modulator_controls_with_samples(
     object: &serde_json::Map<String, serde_json::Value>,
-    duration_secs: f64,
-    release_secs: f32,
-    // The musical time of the onset, in seconds. An LFO built here with no
-    // `retrig` starts at the phase of this time.
-    musical_time: f64,
-    cps: f64,
-    // The carrier's frequency - what an FM operator's own frequency is a
-    // multiple of, and so the base an `fmh` modulator rides.
-    carrier_hz: f64,
+    note: ModulatedNote,
     samples: &dyn SampleLookup,
 ) -> Result<VoiceModulators, String> {
+    let ModulatedNote {
+        duration_secs,
+        release_secs,
+        musical_time,
+        cps,
+        carrier_hz,
+        instrument,
+    } = note;
     let mut lfos = [None; rustel_audio::MAX_VOICE_MODS];
     let mut envs = [None; rustel_audio::MAX_VOICE_MODS];
     let mut bus_mods = [None; rustel_audio::MAX_VOICE_MODS];
@@ -1216,13 +1270,25 @@ pub(super) fn modulator_controls_with_samples(
             }
             ModulatorTarget::Missing => None,
         };
-        if found.is_none() {
+        let Some(found) = found else {
             skip(
                 kind,
                 &format!("modulator target '{control}' is not modulatable natively yet"),
             );
+            return None;
+        };
+        if let Some(consumed) = instrument
+            && (fxi.is_some() || !moves_instrument(found.target, consumed))
+        {
+            skip(
+                kind,
+                &format!(
+                    "modulator target '{control}' does not act on the output of an instrument"
+                ),
+            );
+            return None;
         }
-        found
+        Some(found)
     };
 
     // A modulator may name one declared after it, so the entries are walked

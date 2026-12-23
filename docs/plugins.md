@@ -249,6 +249,11 @@ it leaves the output.
   the chain.
 - `lpf`, `hpf`, `bpf` and `pan` act on the instrument output, before the
   effects. The last note sets them for the shared instrument.
+- `lfo`, `env` and `bmod` move the levels, the filters, the `pan` and the
+  sends of the instrument output, as in
+  `note("c3").vsti("serum 2").lpf(800).lfo({ c: "lpf", rate: 2, depth: .5 })`.
+  The modulators of the last note count. After the note, each value stays
+  where its modulator left it, until the next note.
 - Everything before `.vst()` goes through the plugin, also `room` and
   `delay`. Each chain has a reverb and a delay of its own, in front of its
   effects, so the plugin processes the reverb and the echoes with the dry
@@ -700,6 +705,8 @@ other presets of its plugin until its copy is ready.
   So do the `delaytime` and the `delayfeedback` of its orbit when the chain
   sends to its orbit for want of a delay of its own. The `scope` and
   `spectrum` of its lane show its notes early by that latency.
+- A modulator on the output of an instrument with latency acts early by that
+  latency.
 - When a chain that sounds changes a plugin with latency, in play and in a
   render, the sound of the chain has a gap up to that latency.
 - In the async mode, rustel knows the latency of a plugin once its first copy
@@ -766,7 +773,8 @@ other presets of its plugin until its copy is ready.
 - A side-chain input of a plugin gets silence.
 - `cut` does not stop a note of an instrument plugin.
 - Native `distort`, `crush`, `coarse` and `compressor` do not process the
-  output of an instrument plugin.
+  output of an instrument plugin. Rustel skips a modulator on one of them, or
+  on the pitch of the note, with a warning.
 - An edit of the effects of a chain acts at the first note of the chain after
   the edit. Until that note, the tail of the chain plays through the effects
   before the edit.

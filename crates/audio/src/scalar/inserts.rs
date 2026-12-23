@@ -518,6 +518,8 @@ impl InstrumentGain {
             // The notes before still sound: each value moves, and does not
             // step.
             let sounds = self.quiet < INSERT_QUIET_FRAMES;
+            let note = std::mem::replace(&mut next.moved, self.moved).note;
+            next.moved.follow(note, sounds, sample_rate);
             if sounds {
                 next.gain.declick_from(self.gain, sample_rate);
                 next.reverb_wet.declick_from(self.reverb_wet, sample_rate);
@@ -1978,6 +1980,7 @@ mod tests {
 
     mod insert_routing_tests {
         use super::*;
+        use crate::ModTarget;
         use crate::insert::{InsertControls, InsertKey, InsertNote, InsertParam, OrbitInsert};
         use crate::live_control::Ramp;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -4850,6 +4853,127 @@ mod tests {
             let lines = backend.send_lines.as_deref().expect("the send lines");
             assert!(lines.samples.iter().all(|sample| *sample == 0.0));
             assert_eq!(lines.until, [0; MAX_ORBITS]);
+        }
+
+        /// A modulator on a control of an instrument note moves the output of
+        /// the instrument to where the value itself puts it. The output stays
+        /// there after the note, and the next note moves it with no step.
+        #[test]
+        fn modulators_of_an_instrument_note_move_its_output() {
+            let key = InsertKey {
+                plugin: 7,
+                preset: 0,
+            };
+            // The note lasts 512 frames, and the instrument sounds on.
+            let note = |frame: u64| {
+                let mut event = OnsetEvent::new(frame, 440.0, 0.5, 512.0 / 48_000.0);
+                event.controls.worklet_begin_secs = -1.0;
+                event.controls.instrument = Some(InsertControls::new(key).with_note(InsertNote {
+                    pitch: 69.0,
+                    velocity: 1.0,
+                    frames: 48_000,
+                }));
+                event.controls.postgain = 0.5;
+                event.controls.pan = Some(0.5);
+                event.controls.delay = Some(crate::DelayControls {
+                    wet: 0.25,
+                    time_secs: 0.002,
+                    feedback: 0.0,
+                });
+                event.controls.filters.lowpass = Some(crate::StaticBiquad {
+                    frequency_hz: 800.0,
+                    q: 1.0,
+                });
+                event
+            };
+            // An LFO that adds `add` all the time.
+            let adds = |target: ModTarget, param_base: f32, add: f32| crate::LfoMod {
+                fxi: None,
+                target,
+                frequency_hz: 1.0,
+                phase0: 0.0,
+                depth: 0.0,
+                dcoffset: 0.0,
+                skew: 0.5,
+                curve: 1.0,
+                shape: 0,
+                min: add,
+                max: add,
+                param_base,
+                filter: None,
+                id: None,
+            };
+            let render = |events: Vec<OnsetEvent>| {
+                let mut backend = ScalarBackend::prepared(48_000, events.len()).unwrap();
+                backend.set_insert_provider(Arc::new(move |key, _, _| {
+                    Some(Box::new(StatefulInsert {
+                        key,
+                        memory: [0.0; 2],
+                        held: 0,
+                        resets: Arc::new(AtomicUsize::new(0)),
+                    }))
+                }));
+                for event in events {
+                    backend.note(event);
+                }
+                let mut output = vec![0.0; 2048 * 2];
+                for block in output.chunks_mut(512 * 2) {
+                    backend.process_block(block, 512);
+                }
+                output
+            };
+            /// A target, its value, what the LFO adds, and the note with the sum.
+            type Move = (ModTarget, f32, f32, fn(&mut OnsetEvent));
+            let moves: [Move; 6] = [
+                (ModTarget::Gain, 0.5, 0.25, |event| event.gain = 0.75),
+                (ModTarget::Postgain, 0.5, 0.25, |event| {
+                    event.controls.postgain = 0.75;
+                }),
+                (ModTarget::Pan, 0.0, 0.5, |event| {
+                    event.controls.pan = Some(0.75);
+                }),
+                (ModTarget::Dry, 1.0, -0.5, |event| {
+                    event.controls.dry = Some(0.5);
+                }),
+                (ModTarget::DelaySend, 0.25, 0.25, |event| {
+                    event.controls.delay.as_mut().unwrap().wet = 0.5;
+                }),
+                (ModTarget::LowpassFreq, 800.0, 1_200.0, |event| {
+                    let filter = event.controls.filters.lowpass.as_mut().unwrap();
+                    filter.frequency_hz = 2_000.0;
+                }),
+            ];
+            let still = render(vec![note(0)]);
+            for (target, base, add, set) in moves {
+                let mut value = note(0);
+                set(&mut value);
+                let expected = render(vec![value]);
+                let mut moved = note(0);
+                moved.controls.lfos[0] = Some(adds(target, base, add));
+                // A chord moves the shared output one time.
+                let actual = render(vec![moved.clone(), moved]);
+                let far = |from: &[f32], to: &[f32]| {
+                    let pairs = from.iter().zip(to);
+                    pairs.fold(0.0f32, |far, (from, to)| far.max((from - to).abs()))
+                };
+                assert!(far(&still, &expected) > 0.01, "{target:?} does nothing");
+                assert!(far(&actual, &expected) < 1e-5, "{target:?}");
+            }
+
+            let mut moved = note(0);
+            moved.controls.lfos[0] = Some(adds(ModTarget::Gain, 0.5, 0.5));
+            let output = render(vec![moved, note(1_024)]);
+            let left = |frame: usize| output[frame * 2];
+            assert!(
+                (left(1_023) - 2.0 * still[1_023 * 2]).abs() < 1e-5,
+                "the tail"
+            );
+            assert!(
+                (left(2_047) - still[2_047 * 2]).abs() < 1e-5,
+                "the next note"
+            );
+            let step = (1_000..1_400).map(|at| (left(at + 1) - left(at)).abs());
+            assert!(step.fold(0.0, f32::max) < 0.001, "a step");
         }
 
         /// A stop resets each insert, and the output stays open for the next

@@ -2948,6 +2948,7 @@ impl AudioBackend for ScalarBackend {
         self.instrument_gains = vec![InstrumentGain::default(); crate::insert::MAX_INSERT_BUSES];
         self.instrument_filters =
             vec![[FilterChain::default(); 2]; crate::insert::MAX_INSERT_BUSES];
+        self.instrument_mods = InstrumentMods::new();
         self.instrument_gain_changes =
             Vec::with_capacity(if offline { 0 } else { MAX_ACTIVE_VOICES });
         self.group_changes = Vec::with_capacity(if offline { 0 } else { MAX_GROUP_CHANGES });
@@ -3324,6 +3325,7 @@ impl ScalarBackend {
         let instrument_to_effect = &mut self.instrument_to_effect;
         let instrument_gains = &mut self.instrument_gains;
         let instrument_filters = &mut self.instrument_filters;
+        let instrument_mods = &mut self.instrument_mods;
         let group_changes = &mut self.group_changes;
         group_changes.clear();
         let instrument_gain_changes = &mut self.instrument_gain_changes;
@@ -4229,6 +4231,7 @@ impl ScalarBackend {
                         resonance: live_resonance,
                         pan: e.controls.pan,
                         pan_at: crate::live_control::Ramp::new(0, e.controls.pan.unwrap_or(0.5)),
+                        moved: InstrumentMove::new(self.next_voice_id + 1),
                         onset,
                         duration_secs: e.duration_secs,
                         quiet: 0,
@@ -4603,6 +4606,7 @@ impl ScalarBackend {
                     has_param_modulators: voice_controls.lfos.iter().any(Option::is_some)
                         || voice_controls.envs.iter().any(Option::is_some)
                         || voice_controls.bus_mods.iter().any(Option::is_some),
+                    instrument_bus: insert_bus.filter(|_| e.controls.instrument.is_some()).map(|bus| bus as u8),
                     source,
                     amplitude_scale,
                     // The main stage's own gain belongs AFTER the `.FX()`
@@ -5308,6 +5312,7 @@ impl ScalarBackend {
                     );
                 }
                 let mut insert_mods = InsertModBuffer::new();
+                instrument_mods.clear();
                 // The level changes this sub-block applied.
                 let mut due = 0;
                 let can_voice_outer = effect_buses == 0
@@ -5792,6 +5797,9 @@ impl ScalarBackend {
                                     v.fx_mod_hold = mod_adds
                                         .as_ref()
                                         .map_or_else(FxParamHold::default, ModAdds::fx_hold);
+                                }
+                                if let Some(mod_adds) = &mod_adds {
+                                    instrument_mods.record(v, i, mod_adds);
                                 }
                                 let mod_adds = mod_adds.as_ref().unwrap_or(&zero_mod_adds);
                                 // A slider at zero carries the binding but no route, so
@@ -7452,14 +7460,22 @@ impl ScalarBackend {
                                 *left *= fade;
                                 *right *= fade;
                             }
-                            let mut level = gain.gain.next();
-                            let postgain = gain.postgain.next();
-                            let (reverb_wet, delay_wet) =
-                                (gain.reverb_wet.next(), gain.delay_wet.next());
-                            let dry = gain.dry.next();
+                            let adds = gain.moved.next(
+                                instrument_mods.at(bus, i),
+                                gain.quiet < INSERT_QUIET_FRAMES,
+                                self.sample_rate,
+                            );
+                            let mut level = gain.gain.next() * (1.0 + adds.gain);
+                            let postgain = gain.postgain.next() * (1.0 + adds.postgain);
+                            let reverb_wet = (gain.reverb_wet.next() + adds.reverb).max(0.0);
+                            let delay_wet = (gain.delay_wet.next() + adds.delay).max(0.0);
+                            let dry = gain.dry.next() + adds.dry;
                             // A pan in a move to the middle is still a pan.
                             let panned = gain.pan.is_some() || gain.pan_at.is_moving();
-                            let pan_at = gain.pan_at.next();
+                            let mut pan = gain.pan_at.next() * 2.0 - 1.0;
+                            if adds.pan != 0.0 {
+                                pan = (pan + adds.pan).clamp(-1.0, 1.0);
+                            }
                             let cutoff = gain.cutoff.next();
                             if gain.cutoff.binding != 0 {
                                 for filter in &mut *filters {
@@ -7481,18 +7497,18 @@ impl ScalarBackend {
                                     *left * level,
                                     elapsed,
                                     gain.duration_secs,
-                                    [0.0; 3],
-                                    [0.0; 3],
+                                    adds.filter_hz,
+                                    adds.filter_q,
                                 );
                                 *right = filters[1].process_modulated(
                                     *right * level,
                                     elapsed,
                                     gain.duration_secs,
-                                    [0.0; 3],
-                                    [0.0; 3],
+                                    adds.filter_hz,
+                                    adds.filter_q,
                                 );
                                 if panned {
-                                    (*left, *right) = stereo_pan(*left, *right, pan_at * 2.0 - 1.0);
+                                    (*left, *right) = stereo_pan(*left, *right, pan);
                                 }
                                 silent &=
                                     left.abs() < INSERT_SILENCE && right.abs() < INSERT_SILENCE;

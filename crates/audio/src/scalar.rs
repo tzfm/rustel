@@ -46,7 +46,6 @@ pub(crate) use kabelsalat::kabel_controls;
 #[cfg(feature = "device-audio")]
 pub(crate) use kabelsalat::kabel_graph_bytes;
 use kabelsalat::lease_kabel;
-use modulation::InsertModBuffer;
 use modulation::env_mod_value;
 use modulation::first_open_quantum;
 use modulation::js_clamp;
@@ -59,6 +58,7 @@ use modulation::lfo_waveshape_f64;
 use modulation::nan_param_default;
 use modulation::postgain_moves;
 use modulation::wrap_phase;
+use modulation::{InsertModBuffer, InstrumentMods, InstrumentMove};
 use orbit::{stereo_pan, stereo_pan_gains};
 pub(crate) use render::DenormalFlushGuard;
 use std::sync::Arc;
@@ -404,6 +404,9 @@ struct Voice {
     /// not, so they share one immutable zero frame instead of clearing the
     /// full accumulator for every rendered sample.
     has_param_modulators: bool,
+    /// The bus of the instrument the note plays. The voice is then silent,
+    /// and its modulators act on the output of the instrument.
+    instrument_bus: Option<u8>,
     source: VoiceSource,
     amplitude_scale: f32,
     gate_value: f32,
@@ -1683,6 +1686,7 @@ struct InstrumentGain {
     /// The place of the pan from 0 to 1. A note with no pan has the
     /// middle, where the pan changes nothing.
     pan_at: crate::live_control::Ramp,
+    moved: InstrumentMove,
     /// The frame of the note at the output of the instrument: its frame plus
     /// the start delay of the note plus the latency of the instrument. See
     /// [`start_delay`].
@@ -1952,6 +1956,7 @@ pub struct ScalarBackend {
     /// A shared instrument's latest onset controls its output and tail.
     instrument_gains: Vec<InstrumentGain>,
     instrument_filters: Vec<[FilterChain; 2]>,
+    instrument_mods: InstrumentMods,
     /// One change for each instrument note, at the output of the
     /// instrument, in the order of bus and frame. A change leaves the list
     /// when it applies. Reserved before rendering.
@@ -2537,6 +2542,7 @@ impl ScalarBackend {
             gain.gain = crate::live_control::Ramp::new(0, 0.0);
             // An instrument that feeds effects sets the level after them.
             gain.postgain = crate::live_control::Ramp::new(0, 0.0);
+            gain.moved = InstrumentMove::default();
         }
         self.instrument_filters.fill([FilterChain::default(); 2]);
         // Each chain keeps its count of silent frames. The drain of a stopped
