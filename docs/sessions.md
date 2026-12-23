@@ -49,7 +49,9 @@ rustel replay tonight.rustel-session --out watch-me.strudel
 ```
 
 `--from` is seconds from the start, not cycles. Replay starts with the latest
-installed save at or before that time. Without one, it stays silent until a
+installed save at or before that time, on the first cycle of its score. An
+export from the middle of a set thus does not line up with an audio take of the
+same part. Without a save at or before that time, replay stays silent until a
 save installs. Studio's first save can occur well after the session starts.
 The final state plays until you stop replay.
 
@@ -117,6 +119,8 @@ An optional `baseline_cps` records a non-default initial tempo.
 A save's `via` can identify a slider update or stop. Control records, including
 fader moves and audio-take markers, are recorded. Live replay does not apply
 them; `--export` plays the recorded master fader ahead of the limiter, as live.
+The orbit faders of the mixer are not on the tape: an export plays each orbit
+at 0 dB.
 A `--export` of a tape in a set's `sessions` folder goes through that set's
 master limiter, so it does not clip where the take did not.
 
