@@ -338,6 +338,10 @@ fn a_call_on_the_whole_score_runs_while_it_is_read() {
         notes("mondo`$ (setDefaultVoicings lefthand)\n$ (chord Cm7 # voicing)`"),
         notes("setDefaultVoicings('lefthand')\nchord(\"Cm7\").voicing()")
     );
+    assert_eq!(
+        notes("mondo`$ (setGainCurve (# mul 0.5))\n$ (note c3 # gain 0.5)`"),
+        notes("note(\"c3\").gain(0.25)")
+    );
     for call in ["setCpm 30", "setCps 0.5", "setcpm 30", "cps 0.5 # gain 0"] {
         let mut session = Session::new().expect("session");
         session

@@ -456,13 +456,18 @@ fn finish<'js>(
 
 /// The values of a pattern through the gain curve. Only objects carry
 /// controls; anything else is left as it is, and so is a value that is not
-/// a pattern at all.
+/// a pattern at all. A curve that a notation writes, such as Mondo's
+/// `(# mul 0.5)`, answers with a pattern of the level.
 const APPLY_GAIN_CURVE: &str = r#"(pattern, curve) => {
   if (!pattern || typeof pattern.withValue !== 'function') return pattern;
+  const shape = (level) => {
+    const shaped = curve(level);
+    return shaped?.firstCycleValues?.[0] ?? shaped;
+  };
   return pattern.withValue((value) => {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-    const shaped = { ...value, gain: curve(value.gain ?? 0.8) };
-    if (value.velocity !== undefined) shaped.velocity = curve(value.velocity);
+    const shaped = { ...value, gain: shape(value.gain ?? 0.8) };
+    if (value.velocity !== undefined) shaped.velocity = shape(value.velocity);
     return shaped;
   });
 }"#;
