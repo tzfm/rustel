@@ -785,11 +785,11 @@ impl std::fmt::Display for RuntimeError {
             Self::Unsupported(e) => write!(f, "{e}"),
             Self::UntrustedImport { origin } => write!(
                 f,
-                "{origin} is not trusted for import(). Trust it with --allow-import-origin {origin}"
+                "{origin} is not trusted for import(). Trust it with --allow-import-origin {origin} or on the Studio Permissions page"
             ),
             Self::CsoundPermission => write!(
                 f,
-                "Csound is not permitted. Permit native orchestras with --allow-csound, only for trusted scores"
+                "Csound is not permitted. Permit native orchestras with --allow-csound or on the Studio Permissions page, only for trusted scores"
             ),
             Self::Interrupted(signal) => {
                 write!(f, "interrupted by signal {signal} before the work started")

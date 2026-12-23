@@ -777,7 +777,7 @@ mod tests {
         fn refusal() -> crate::worker::EngineFailure {
             crate::worker::EngineFailure {
                 kind: "csound-permission".into(),
-                message: "Csound is not permitted. Permit native orchestras with --allow-csound, only for trusted scores".into(),
+                message: rustel_runtime::RuntimeError::CsoundPermission.to_string(),
                 recoverable: true,
                 playback_stopped: false,
             }
