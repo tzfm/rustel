@@ -167,15 +167,10 @@ impl BuiltinMethod {
                 _ => return None,
             },
             Self::Bite => match arguments {
-                [] => return None,
-                [npat] => rustel_core::combinators::bite(
-                    &receiver,
-                    npat.as_ref()?,
-                    &rustel_core::silence(),
-                ),
-                [npat, ipat, ..] => {
+                [npat, ipat] => {
                     rustel_core::combinators::bite(&receiver, npat.as_ref()?, ipat.as_ref()?)
                 }
+                _ => return None,
             },
             Self::Hush => rustel_core::silence(),
             Self::Pick { .. } | Self::Visual | Self::Layer { .. } => return None,
@@ -235,16 +230,10 @@ impl BuiltinMethod {
             }
             Self::Distort(algorithm) => distort_arguments(receiver, arguments, algorithm)?,
             Self::Bite => match arguments {
-                MethodArgs::Zero => return None,
-                MethodArgs::One(npat) => {
-                    rustel_core::combinators::bite(&receiver, &npat, &rustel_core::silence())
-                }
                 MethodArgs::Two([npat, ipat]) => {
                     rustel_core::combinators::bite(&receiver, &npat, &ipat)
                 }
-                MethodArgs::Many(args) => {
-                    rustel_core::combinators::bite(&receiver, &args[0], &args[1])
-                }
+                _ => return None,
             },
             Self::Hush => rustel_core::silence(),
             Self::Pick { .. } | Self::Visual | Self::Layer { .. } => return None,
@@ -386,15 +375,8 @@ impl BuiltinMethod {
             }
             Self::Bite => {
                 let provable_pure = arguments.as_slice().iter().all(Pattern::is_pure);
-                let (npat, ipat) = match arguments {
-                    MethodArgs::Zero => return None,
-                    MethodArgs::One(npat) => (npat, rustel_core::silence()),
-                    MethodArgs::Two([npat, ipat]) => (npat, ipat),
-                    MethodArgs::Many(mut args) => {
-                        let ipat = args.remove(1);
-                        let npat = args.remove(0);
-                        (npat, ipat)
-                    }
+                let MethodArgs::Two([npat, ipat]) = arguments else {
+                    return None;
                 };
                 Some(FunctionRef::registered(
                     name,

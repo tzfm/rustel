@@ -548,23 +548,14 @@ pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Res
                 let borrowed = this.0.borrow();
                 (borrowed.pattern.clone(), vec![Sidecar::of(&borrowed)])
             };
-            if args.0.is_empty() {
-                return Err(refuse_empty_call(&ctx, ".bite", 2));
-            }
-            let npat = if let Some(value) = args.0.first() {
-                let (pattern, sidecar) = reify_bridged(&ctx, value)?;
-                sidecars.push(sidecar);
-                pattern
-            } else {
-                rustel_core::silence()
+            let [npat, ipat] = args.0.as_slice() else {
+                let message = format!(".bite() expects 2 inputs but got {}.", args.0.len());
+                return Err(throw_type_error(&ctx, &message));
             };
-            let ipat = if let Some(value) = args.0.get(1) {
-                let (pattern, sidecar) = reify_bridged(&ctx, value)?;
-                sidecars.push(sidecar);
-                pattern
-            } else {
-                rustel_core::silence()
-            };
+            let (npat, sidecar) = reify_bridged(&ctx, npat)?;
+            sidecars.push(sidecar);
+            let (ipat, sidecar) = reify_bridged(&ctx, ipat)?;
+            sidecars.push(sidecar);
             let pattern = rustel_core::combinators::bite(&receiver, &npat, &ipat);
             derive_wrapper(ctx, pattern, &sidecars)
         }),

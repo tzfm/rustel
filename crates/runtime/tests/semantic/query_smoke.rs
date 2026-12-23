@@ -417,12 +417,16 @@ fn a_method_called_with_no_arguments_is_refused_rather_than_silenced() {
 }
 
 #[test]
-fn function_taking_methods_still_enforce_their_registered_arity() {
-    for source in [r#"note("c").every(2)"#, r#"note("c").chunk(4)"#] {
+fn methods_of_two_inputs_refuse_one() {
+    for source in [
+        r#"note("c").every(2)"#,
+        r#"note("c").chunk(4)"#,
+        r#"note("c").bite(4)"#,
+    ] {
         let mut session = Session::new().expect("session");
         let error = session
             .evaluate(source)
-            .expect_err("a missing transformer must be rejected");
+            .expect_err("a missing input must be rejected");
         assert!(
             error.to_string().contains("expects 2 inputs but got 1"),
             "{source} returned the wrong error: {error}"
