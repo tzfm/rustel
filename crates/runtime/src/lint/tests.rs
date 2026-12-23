@@ -696,6 +696,15 @@ fn a_slider_with_impossible_numbers_is_refused_with_its_fault_named() {
             .any(|d| d.message.contains("step 0 is not above zero")),
         "{bad_step:?}"
     );
+
+    // One lifted out of a graph is a slider like any other.
+    let lifted = check("$: K(saw(sFreq).lpf(S(slider(0.5, 1, 0))).out())");
+    assert!(
+        lifted
+            .iter()
+            .any(|d| d.message.contains("min 1 is not below max 0")),
+        "{lifted:?}"
+    );
 }
 
 /// The rule judges only what it can read: a slider with an expression in

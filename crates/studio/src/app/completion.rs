@@ -1254,31 +1254,29 @@ fn in_graph_of(code: &str, open: usize) -> bool {
         && call_argument_index(code, open) == 0
 }
 
-/// Whether blanked `code` ends in a KabelSalat graph, with the patterns that
-/// `S(…)` lifts into it.
+/// Whether blanked `code` ends in the code of a KabelSalat graph. `S` inside
+/// a graph changes back to pattern expressions. The nearest graph boundary
+/// wins, including a new `K` nested inside `S`.
 pub(super) fn ends_in_graph(code: &str) -> bool {
-    scan::open_parens(code, code.len()).any(|open| in_graph_of(code, open))
+    let mut pattern_input = false;
+    for open in scan::open_parens(code, code.len()) {
+        if in_graph_of(code, open) {
+            return !pattern_input;
+        }
+        pattern_input |= scan::name_before(code, open).is_some_and(|name| &code[name] == "S");
+    }
+    false
 }
 
-/// `S` inside a graph changes back to pattern expressions.
-/// The nearest graph boundary wins, including a new `K` nested inside `S`.
 fn reference_scope(source: &str, caret: usize) -> ReferenceScope {
-    let Some(prefix) = source.get(..caret) else {
-        return ReferenceScope::Pattern;
-    };
-    let code = rustel_runtime::lint::code_only(prefix);
-    let mut pattern_input = false;
-    for open in scan::open_parens(&code, code.len()) {
-        if in_graph_of(&code, open) {
-            return if pattern_input {
-                ReferenceScope::Pattern
-            } else {
-                ReferenceScope::Kabelsalat
-            };
-        }
-        pattern_input |= scan::name_before(&code, open).is_some_and(|name| &code[name] == "S");
+    let in_graph = source
+        .get(..caret)
+        .is_some_and(|prefix| ends_in_graph(&rustel_runtime::lint::code_only(prefix)));
+    if in_graph {
+        ReferenceScope::Kabelsalat
+    } else {
+        ReferenceScope::Pattern
     }
-    ReferenceScope::Pattern
 }
 
 /// Static graph helpers keep their receiver when searched or replaced.

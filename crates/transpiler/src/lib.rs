@@ -3390,8 +3390,12 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
     // extra full parse at every stage; real regexes refresh their moved spans.
     let regexes_are_present = !regexes.is_empty();
     let kabelsalat = kabelsalat_calls(source, &regexes);
+    let graph_code: Vec<_> = kabelsalat
+        .iter()
+        .flat_map(KabelsalatCall::graph_code)
+        .collect();
     let (mut widgets, sites): (Vec<_>, Vec<_>) =
-        collect_widgets(source, options, &regexes, &kabelsalat)
+        collect_widgets(source, options, &regexes, &graph_code)
             .into_iter()
             .unzip();
     frequency_sliders::annotate_with(&parse_source, &mut widgets, options.block_offset);
@@ -3420,11 +3424,7 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
             CallSite::Method { open } => Some(*open..widget.call_to - options.block_offset),
             CallSite::AsWritten | CallSite::Number { .. } => None,
         })
-        .chain(
-            kabelsalat
-                .iter()
-                .map(|call| call.name..call.stringified().end),
-        )
+        .chain(graph_code)
         .collect();
     let (live, live_sites): (Vec<_>, Vec<_>) = live_numbers::collect(
         source,
@@ -4001,6 +4001,27 @@ impl KabelsalatCall<'_> {
             None => self.open + 1..self.close,
         }
     }
+
+    /// The parts of the call that are graph code: from the `K` to the end of
+    /// `stringified`, without the patterns lifted out of it. A lifted pattern
+    /// is code of the score, as the arguments after the graph are.
+    fn graph_code(&self) -> Vec<std::ops::Range<usize>> {
+        let graph = self.stringified();
+        // `S` alone lifts an expression. The other lifted patterns are strings.
+        let lifted = self
+            .graph()
+            .filter(|text| text.contains('S'))
+            .and_then(KabelGraph::read)
+            .map_or_else(Vec::new, |graph| graph.patterns);
+        let mut code = Vec::with_capacity(lifted.len() + 1);
+        let mut start = self.name;
+        for pattern in lifted {
+            code.push(start..graph.start + pattern.start);
+            start = graph.start + pattern.end;
+        }
+        code.push(start..graph.end);
+        code
+    }
 }
 
 /// Each KabelSalat call in `source` outside another one's `stringified`
@@ -4090,7 +4111,7 @@ fn rewrite_kabelsalat(source: &str, regexes_are_present: bool) -> String {
         // Text up to the `K` is kept, including any receiver.
         output.push_str(&source[cursor..call.name]);
         output.push_str("worklet(");
-        output.push_str(&quote_single(&graph.template));
+        output.push_str(&quote_single(&graph.template()));
         let mut written = call.name;
         for pattern in graph.patterns {
             let pattern = stringified.start + pattern.start..stringified.start + pattern.end;
@@ -4168,9 +4189,9 @@ impl<'a> Visit<'a> for KabelPatternCalls {
 
 /// The graph of a KabelSalat call as `worklet()` takes it.
 struct KabelGraph {
-    /// The code that builds the graph, with `pat[0]`, `pat[1]` and so on in
-    /// place of the patterns.
-    template: String,
+    /// The code that builds the graph as written, with `pat[0]`, `pat[1]` and
+    /// so on in place of the patterns.
+    code: String,
     /// The place of each pattern in the text of the graph.
     patterns: Vec<std::ops::Range<usize>>,
 }
@@ -4197,28 +4218,33 @@ impl KabelGraph {
         let mut calls = KabelPatternCalls::default();
         calls.visit_expression(expression);
         calls.0.sort_unstable_by_key(|(call, _)| call.start);
-        let mut template = String::with_capacity(text.len());
+        let mut code = String::with_capacity(text.len());
         let mut patterns = Vec::with_capacity(calls.0.len());
         let mut cursor = expression.span().start as usize;
         for (call, pattern) in calls.0 {
-            template.push_str(&text[cursor..call.start]);
-            template.push_str(&format!("pat[{}]", patterns.len()));
+            code.push_str(&text[cursor..call.start]);
+            code.push_str(&format!("pat[{}]", patterns.len()));
             // Without the opening parenthesis.
             patterns.push(pattern.start - 1..pattern.end - 1);
             cursor = call.end;
         }
-        template.push_str(&text[cursor..expression.span().end as usize]);
+        code.push_str(&text[cursor..expression.span().end as usize]);
         if matches!(
             expression,
             Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
         ) {
-            template = format!("({template})()");
+            code = format!("({code})()");
         }
-        let mut template = parse_and_print(&template).code;
+        Some(Self { code, patterns })
+    }
+
+    /// The template that `worklet()` takes: the code reprinted.
+    fn template(&self) -> String {
+        let mut template = parse_and_print(&self.code).code;
         if template.ends_with(';') {
             template.pop();
         }
-        Some(Self { template, patterns })
+        template
     }
 }
 
@@ -4424,19 +4450,25 @@ enum CallSite {
 
 /// The widget calls in `source` with their splice sites, in source order.
 ///
-/// Calls inside a recorded call's arguments or inside a KabelSalat graph are
+/// Calls inside a recorded call's arguments or in KabelSalat graph code are
 /// not recorded, so each site follows the closing paren of the previously
-/// recorded call. `kabelsalat` is `kabelsalat_calls` of the same source.
+/// recorded call. `graph_code` is the graph code of the source, in source
+/// order: it belongs to the worklet template, not to the score's controls.
 fn collect_widgets(
     source: &str,
     options: &TranspileOptions,
     regexes: &RegexLiteralRanges,
-    kabelsalat: &[KabelsalatCall],
+    graph_code: &[std::ops::Range<usize>],
 ) -> Vec<(WidgetRecord, CallSite)> {
     let bytes = source.as_bytes();
+    let mut graph_code = graph_code.iter().peekable();
     let mut widgets: Vec<(WidgetRecord, CallSite)> = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
+        if let Some(code) = graph_code.next_if(|code| code.start <= index) {
+            index = index.max(code.end);
+            continue;
+        }
         if matches!(bytes[index], b'\'' | b'"' | b'`') {
             index = scan_quoted(bytes, index, bytes[index]);
             continue;
@@ -4469,13 +4501,6 @@ fn collect_widgets(
         let Some(close) = matching_delimiter(bytes, open, b'(', b')', regexes) else {
             break;
         };
-        // Widgets inside a KabelSalat graph belong to its source template,
-        // not to the score's controls. Arguments after the graph are scanned,
-        // even when `K` is also a widget method.
-        if let Ok(call) = kabelsalat.binary_search_by_key(&name_start, |call| call.name) {
-            index = kabelsalat[call].stringified().end;
-            continue;
-        }
         let member = name_start >= 1
             && bytes[name_start - 1] == b'.'
             && !(name_start >= 3 && &bytes[name_start - 3..name_start] == b"...");
@@ -7980,6 +8005,35 @@ p._scope({ text: "/* not a comment */" });"#;
             )
         );
         assert_eq!(result.widgets.len(), 1, "{:?}", result.widgets);
+    }
+
+    /// `S(…)` lifts its pattern out of the graph as code of the score, so a
+    /// slider and a live number work there as they do beside the graph.
+    #[test]
+    fn a_pattern_lifted_out_of_a_kabelsalat_graph_has_live_widgets() {
+        let source = "K(saw(slider(9)).lpf(S(slider(0.5))).mul(S(sine.fast(2)), 3));";
+        let place = |number: &str| {
+            let start = source.find(number).expect("the number");
+            start..start + number.len()
+        };
+        let result = transpile(
+            source,
+            &TranspileOptions {
+                add_return: false,
+                live_numbers: vec![place("2"), place("3")],
+                ..TranspileOptions::default()
+            },
+        );
+        assert_eq!(
+            result.output,
+            format!(
+                "worklet('saw(slider(9)).lpf(pat[0]).mul(pat[1], 3)', \
+                 sliderWithID('{}', 0.5), sine.fast(sliderWithID('{}', 2)));",
+                slider_id(source, "0.5"),
+                slider_id(source, "2"),
+            )
+        );
+        assert_eq!(result.widgets.len(), 2, "{:?}", result.widgets);
     }
 
     #[test]
