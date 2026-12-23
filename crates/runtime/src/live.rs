@@ -4059,36 +4059,48 @@ mod tests {
         assert!(event.message.is_some_and(|reason| reason.contains("sdb")));
     }
 
-    /// A rollback target that refuses every onset too must not become a
-    /// rollback loop - one generation per turn, forever. The second
-    /// refusal latches with a message that says what to do.
+    /// The score that played can hold the mistake of the refused save. It
+    /// plays on without the notes that cannot play.
+    #[test]
+    fn a_score_put_back_skips_the_notes_that_cannot_play() {
+        let score = |note: &str| format!("setCps(10); note('{note}').fast(64).lpf(\"<800 8oo>\")");
+        let mut rig = UnwatchedRig::with_zero_margin(&score("c4"), true);
+        rig.prefill();
+        rig.shield(0.0);
+        rig.arm_reload(&score("d4"), [0.1, 0.1]);
+        rig.turn(0.1, 0.1, &mut Vec::new())
+            .expect_err("a note of the save cannot play");
+        let put_back = rig.session.generation();
+        let (published, _) = rig.step_collect(0.1);
+        assert_eq!(published.map(|(generation, _)| generation), Some(put_back));
+        let (_, events) = rig.step_collect(0.2);
+        assert!(!events.is_empty(), "the next cycle plays");
+    }
+
+    /// A rollback target that cannot play either must not become a rollback
+    /// loop - one generation per turn, forever. The second refusal latches
+    /// with a message that says what to do.
     #[test]
     fn a_rollback_that_refuses_too_latches_instead_of_looping() {
-        // A missing sound evaluates successfully but every onset is refused.
-        // Inject this unplayable replay-policy target to test loop prevention
-        // without claiming consumer-copy evidence.
-        let bad = "setCps(10); s('definitely_missing')";
-        let mut rig = UnwatchedRig::with_zero_margin(bad, true);
-        rig.producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut rig.session,
-                || 0.0,
-                48_000,
-                |_, _, _| {},
-                |_| true,
-            )
-            .expect("initial prefill");
+        let score = "setCps(10); note('c4').fast(64)";
+        let mut rig = UnwatchedRig::with_zero_margin(score, true);
+        rig.prefill();
         rig.shield(0.0);
-        let candidate = rig.arm_reload(bad, [0.0, 0.0]);
+        let candidate = rig.arm_reload(score, [0.0, 0.0]);
         let mut errors = Vec::new();
         for _ in 0..6 {
-            if let Err(error) = rig.producer.step_unwatched_with_clock_and_cutover(
-                &mut rig.session,
-                || 0.0,
-                48_000,
-                |_, _, _| {},
-                |_| true,
-            ) {
+            if let Err(error) = rig
+                .producer
+                .step_unwatched_with_clock_and_cutover_and_preparation(
+                    &mut rig.session,
+                    || 0.0,
+                    48_000,
+                    |_| Err(RuntimeError::ResourceLimit("no room".into())),
+                    |_| {},
+                    |_, _, _| panic!("an unprepared window reached device cutover"),
+                    |_| true,
+                )
+            {
                 errors.push(error.to_string());
             }
         }

@@ -1437,7 +1437,7 @@ impl Session {
         let generation = self.generation();
         // Only a new score can be refused in favour of the one that plays.
         let replaces_score = matches!(mode, LiveQueryBudgetMode::ReplacementPrefill)
-            && self.requeried_generation != Some(generation);
+            && self.replayed_generation != Some(generation);
         // A device that plays its first generation begins a timeline: no
         // earlier generation handed a message out on it.
         if matches!(mode, LiveQueryBudgetMode::InitialPrefill) {

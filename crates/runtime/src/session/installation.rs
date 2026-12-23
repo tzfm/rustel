@@ -129,7 +129,7 @@ impl Session {
             }
         }
         // A pending rewind is a new score that the device does not play yet.
-        self.requeried_generation = pending_rewind.is_none().then_some(generation_after);
+        self.replayed_generation = pending_rewind.is_none().then_some(generation_after);
         Ok(Some((generation_before, generation_after)))
     }
 
@@ -171,7 +171,7 @@ impl Session {
         {
             self.takeover_added = 0.0;
         }
-        self.requeried_generation = None;
+        self.replayed_generation = None;
         Ok(Some((generation_before, generation_after)))
     }
 
@@ -222,7 +222,7 @@ impl Session {
         {
             self.takeover_added = lead;
         }
-        self.requeried_generation = Some(generation_after);
+        self.replayed_generation = Some(generation_after);
         // The new output holds no plugin copy yet, so the looks at the
         // cycles ahead start again at the cycle in play.
         #[cfg(feature = "vst")]
