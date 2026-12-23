@@ -429,10 +429,14 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         notice.contains("Rustel Fixture Tone is an instrument: use .vsti()"),
         "{notice}"
     );
-    // Check fails a plugin, a preset or a parameter the render skips.
+    // Check fails a plugin, a preset or a parameter the render skips. It says
+    // the same with no sample library.
     let check = |call: &str| {
-        let output = run(&["check", "-e", &format!(r#"note("c3").s("sine"){call}"#)]);
+        let score = format!(r#"note("c3").s("sine"){call}"#);
+        let output = run(&["check", "-e", &score]);
         let report = String::from_utf8_lossy(&output.stdout).into_owned();
+        let bare = run(&["check", "-e", &score, "--no-samples"]);
+        assert_eq!(report, String::from_utf8_lossy(&bare.stdout), "{call}");
         (output.status.success(), report)
     };
     let (passed, report) = check(r#".vst("rustel fixture", { gain: 0.25 })"#);
