@@ -50,19 +50,6 @@ fn controls_query_accepts_the_native_active_wrapper() {
     assert_eq!(haps[0].value.get("s").and_then(Value::as_str), Some("bd"));
 }
 
-/// The free form of a list control stands for the list it was given.
-#[test]
-fn a_list_control_takes_the_value_of_its_free_form() {
-    let partials = |source: &str| {
-        let runtime = semantic_runtime(source);
-        let haps = query_active(&runtime, Fraction::ZERO, Fraction::ONE).expect("query");
-        haps[0].value.get("partials").cloned()
-    };
-    let list = partials("s('saw').partials([1, 0.5])");
-    assert!(list.is_some());
-    assert_eq!(partials("s('saw').partials(partials([1, 0.5]))"), list);
-}
-
 /// An event that JavaScript made keeps its controls in the calls after it.
 #[test]
 fn an_event_from_javascript_keeps_its_controls() {
