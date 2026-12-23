@@ -316,6 +316,26 @@ impl App {
                 .is_some_and(super::super::reference::ReferencePanel::types_through)
     }
 
+    /// Whether an editor command goes on to the score from a panel that had
+    /// no use for its key. The panel has the keyboard, so nothing may change
+    /// the text or the selection behind it: a Ctrl+A meant for a search box
+    /// would select the score, and the next letter typed there replaces it.
+    /// An undo goes through where the score shows, because a fader or a knob
+    /// writes into the score.
+    fn panel_lets_through(&self, kind: PanelKind, command: &Command) -> bool {
+        match command {
+            Command::Copy | Command::Evaluate | Command::Stop => true,
+            Command::Undo | Command::Redo => !matches!(
+                kind,
+                PanelKind::Export | PanelKind::Theme | PanelKind::ThemeEditor
+            ),
+            Command::Move { .. } => {
+                self.panel_reads_beside_score(kind) || self.panel_types_through(kind)
+            }
+            _ => self.panel_types_through(kind),
+        }
+    }
+
     /// The focused panel's key handler, and no other's.
     pub(super) fn dispatch_panel_key(
         &mut self,
@@ -389,15 +409,8 @@ impl App {
             }
             PanelKind::Log => self.handle_log_key(code, primary, shift),
             PanelKind::Jobs => self.handle_jobs_key(code, primary, shift),
-            // A key these sheets do not take must not edit the score under them.
-            PanelKind::Export => {
-                self.handle_export_key(code, primary, shift)
-                    || self.key_would_edit_hidden_score(code, primary, shift, alt)
-            }
-            PanelKind::Theme => {
-                self.handle_theme_key(code, primary)
-                    || self.key_would_edit_hidden_score(code, primary, shift, alt)
-            }
+            PanelKind::Export => self.handle_export_key(code, primary, shift),
+            PanelKind::Theme => self.handle_theme_key(code, primary),
             PanelKind::ThemeEditor => self.handle_theme_editor_key(code, primary, shift, alt),
             PanelKind::Settings if alt && !primary && matches!(code, KeyCode::Char('o' | 'O')) => {
                 self.reveal_selected_sample_source_folder()
@@ -1092,7 +1105,10 @@ impl App {
         }
         // Contextual owners have had the same chance they get for the
         // preferred spelling. Any unclaimed adapted binding now acts globally.
+        // An editing one over a panel goes on to `hand_to_editor`, which
+        // knows what the panel keeps from the score.
         if let Some(action) = adapted
+            && !(matches!(self.focus, Focus::Panel(_)) && Self::contextual_editor_binding(action))
             && self.dispatch_bind_action(action, alt)?
         {
             return Ok(true);
@@ -1824,6 +1840,12 @@ impl App {
             &|key| self.keybinds.overrules(key),
         ) {
             Some(EditorInput::Command(command)) => {
+                if let Focus::Panel(kind) = self.focus
+                    && !self.panel_lets_through(kind, &command)
+                {
+                    self.keep_from_score(kind);
+                    return Ok(());
+                }
                 if matches!(command, Command::InsertText(_)) && !self.editor_takes_typed_text() {
                     return Ok(());
                 }
@@ -3478,26 +3500,43 @@ mod tests {
         }
 
         #[test]
-        fn select_all_and_cut_under_the_theme_picker_or_export_sheet_keep_the_score() {
-            for sheet in [PanelKind::Theme, PanelKind::Export] {
+        fn a_panel_keeps_edits_and_selections_from_the_score() {
+            type Opener = (PanelKind, fn(&mut App));
+            let openers: [Opener; 6] = [
+                (PanelKind::Theme, App::toggle_theme_picker),
+                (PanelKind::Export, App::toggle_export_sheet),
+                (PanelKind::Reference, App::toggle_reference_browse),
+                (PanelKind::Log, App::toggle_log_panel),
+                (PanelKind::Set, App::toggle_set_panel),
+                (PanelKind::Mixer, App::toggle_mixer_panel),
+            ];
+            for (kind, open) in openers {
                 let directory = tempfile::tempdir().unwrap();
                 let mut app = app(directory.path());
+                app.dispatch_editor(Command::InsertText("// one ".into()))
+                    .unwrap();
                 let source = app.editor().source();
-                assert!(!source.is_empty());
-                match sheet {
-                    PanelKind::Theme => app.toggle_theme_picker(),
-                    _ => app.toggle_export_sheet(),
-                }
-                assert_eq!(app.focus, Focus::Panel(sheet));
-                for code in [KeyCode::Char('a'), KeyCode::Char('x')] {
+                let selection = app.editor().primary_selection();
+                open(&mut app);
+                assert_eq!(app.focus, Focus::Panel(kind));
+                let chord = |app: &mut App, character| {
                     app.handle_terminal_event(Event::Key(KeyEvent::new(
-                        code,
+                        KeyCode::Char(character),
                         KeyModifiers::CONTROL,
                     )))
                     .unwrap();
+                };
+                for character in ['a', 'x', '/'] {
+                    chord(&mut app, character);
+                    assert_eq!(app.editor().source(), source, "{kind:?} {character}");
+                    assert_eq!(app.editor().primary_selection(), selection, "{kind:?}");
+                    assert_eq!(app.focus, Focus::Panel(kind), "{kind:?} {character}");
                 }
-                assert_eq!(app.editor().source(), source, "{sheet:?}");
-                assert_eq!(app.focus, Focus::Panel(sheet), "{sheet:?}");
+                // A sheet hides what an undo would change. Beside a panel
+                // the score shows, and a fader is undone from the mixer.
+                chord(&mut app, 'z');
+                let covered = matches!(kind, PanelKind::Theme | PanelKind::Export);
+                assert_eq!(app.editor().source() == source, covered, "{kind:?} undo");
             }
         }
 
