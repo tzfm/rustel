@@ -5456,8 +5456,8 @@ pub(super) mod tests {
 
         /// A host-trusted local folder must publish even while the pinned
         /// default maps still own the manifest worker. Queuing it behind that
-        /// fetch is what made studio e2e die with "sample manifest deadline
-        /// exceeded" on a slow first GitHub round-trip.
+        /// fetch is what made studio e2e die with "fetch deadline exceeded" on
+        /// a slow first GitHub round-trip.
         #[test]
         fn trusted_local_folder_does_not_wait_behind_default_manifests() {
             let root = test_dir("local-ahead-of-defaults");
