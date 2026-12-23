@@ -899,6 +899,7 @@ impl SampleLibrary {
             manifest_queue,
             manifest_order: Mutex::new(()),
             bus_names: rustel_voice::BusNames::default(),
+            take: Mutex::new(None),
         })
     }
 
@@ -1477,6 +1478,7 @@ pub(super) mod tests {
                 manifest_queue,
                 manifest_order: Mutex::new(()),
                 bus_names: rustel_voice::BusNames::default(),
+                take: Mutex::new(None),
             };
             assert_eq!(
                 library.variants_of("gm_empty"),
@@ -1516,6 +1518,7 @@ pub(super) mod tests {
                 manifest_queue,
                 manifest_order: Mutex::new(()),
                 bus_names: rustel_voice::BusNames::default(),
+                take: Mutex::new(None),
             };
             (library, jobs)
         }

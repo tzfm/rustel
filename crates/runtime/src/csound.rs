@@ -11,6 +11,7 @@ use rustel_voice::{CsoundRequest, SampleLookup};
 use rustel_voice::{SampleResolution, SpeechRequest};
 use serde_json::{Map, Value};
 
+use crate::render::SaveTimeline;
 use crate::score_import::{ImportRefusal, ScoreImportAccess};
 use crate::session::RuntimeError;
 
@@ -121,7 +122,7 @@ struct Store {
     revisions: HashMap<InsertKey, Program>,
     chains: HashSet<u64>,
     errors: Vec<String>,
-    render_timeline: Option<RenderTimeline>,
+    render_timeline: Option<SaveTimeline<CsoundSnapshot>>,
     #[cfg(feature = "device-audio")]
     prepared: Option<HashMap<(InsertKey, u64), Option<f64>>>,
 }
@@ -203,28 +204,6 @@ impl Orchestra {
             Self::Compiled { snapshot, program } if snapshot.0.sources == sources => Some(program),
             _ => None,
         }
-    }
-}
-
-#[derive(Clone)]
-struct RenderTimeline {
-    saves: Arc<[(f64, CsoundSnapshot)]>,
-    current: usize,
-}
-
-impl RenderTimeline {
-    /// Makes the save that plays at `target_time` current. Gives the
-    /// snapshot of that save when the current save changes.
-    fn seek(&mut self, target_time: f64) -> Option<CsoundSnapshot> {
-        let index = self
-            .saves
-            .partition_point(|(at, _)| *at <= target_time)
-            .saturating_sub(1);
-        if index == self.current {
-            return None;
-        }
-        self.current = index;
-        Some(self.saves[index].1.clone())
     }
 }
 
@@ -337,10 +316,7 @@ impl State {
                         .unwrap_or(store.orchestra.snapshot())
                         .clone(),
                 ),
-                render_timeline: (!saves.is_empty()).then(|| RenderTimeline {
-                    saves: saves.into(),
-                    current: 0,
-                }),
+                render_timeline: SaveTimeline::new(saves),
                 ..Store::default()
             })),
             #[cfg(feature = "supercollider")]

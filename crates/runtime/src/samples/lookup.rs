@@ -214,6 +214,43 @@ impl SampleLibrary {
         self.bus_names.begin_score();
     }
 
+    /// The sounds of the score that plays now.
+    pub(crate) fn score_sounds(&self) -> ScoreSounds {
+        let custom = self.custom.read().expect("score banks").clone();
+        let aliases = &self.shared.score_bank_aliases;
+        let aliases = aliases.read().expect("score bank aliases").clone();
+        ScoreSounds { custom, aliases }
+    }
+
+    pub(super) fn set_score_sounds(&self, sounds: &ScoreSounds) {
+        let ScoreSounds { custom, aliases } = sounds.clone();
+        *self.custom.write().expect("score banks") = custom;
+        let table = &self.shared.score_bank_aliases;
+        *table.write().expect("score bank aliases") = aliases;
+    }
+
+    /// Plays a take until the answer drops. `saves` holds the sounds of each
+    /// save, and [`Self::seek`] chooses the save.
+    pub(crate) fn play_take(&self, saves: Vec<(f64, Arc<ScoreSounds>)>) -> PlayingTake<'_> {
+        let own = self.score_sounds();
+        if let Some((_, first)) = saves.first() {
+            self.begin_score();
+            self.set_score_sounds(first);
+        }
+        *self.take.lock().expect("take") = SaveTimeline::new(saves);
+        PlayingTake { library: self, own }
+    }
+
+    /// Gives a note of a take at `target_time` the sounds and the buses of
+    /// its save. With no take it changes nothing.
+    pub(crate) fn seek(&self, target_time: f64) {
+        let mut take = self.take.lock().expect("take");
+        if let Some(sounds) = take.as_mut().and_then(|take| take.seek(target_time)) {
+            self.begin_score();
+            self.set_score_sounds(&sounds);
+        }
+    }
+
     pub(super) fn decode_rate(&self, name: &str) -> DecodeRate {
         decode_rate(
             &self.custom,
@@ -804,6 +841,7 @@ pub(super) mod tests {
                 manifest_queue,
                 manifest_order: Mutex::new(()),
                 bus_names: rustel_voice::BusNames::default(),
+                take: Mutex::new(None),
             };
             (library, jobs)
         }

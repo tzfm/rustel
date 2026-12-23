@@ -710,6 +710,19 @@ impl Session {
         self.render_session_inner(&saves, language, tail_secs, until_secs, out_path, mp3)
     }
 
+    /// The sounds of the score that plays now. A sample map of the score that
+    /// is still on its way arrives first.
+    fn score_sounds(&self) -> crate::samples::ScoreSounds {
+        let Some(library) = &self.samples else {
+            return crate::samples::ScoreSounds::default();
+        };
+        if library.manifests_pending() > 0 {
+            let stop = self.render_stop(None);
+            library.wait_until_idle_cancellable(Duration::from_secs(120), || stop.stopped());
+        }
+        library.score_sounds()
+    }
+
     fn render_session_inner(
         &mut self,
         saves: &[(f64, &str)],
@@ -726,6 +739,7 @@ impl Session {
         let mut csound_saves = Vec::new();
         #[cfg(feature = "supercollider")]
         let mut sc_saves: Vec<(f64, std::sync::Arc<crate::supercollider::ScRegistry>)> = Vec::new();
+        let mut sound_saves: Vec<(f64, std::sync::Arc<crate::samples::ScoreSounds>)> = Vec::new();
         // The first window whose pattern threw: its span bounced silent, and
         // the report must say so exactly as a single-score render does - a
         // tape is handed to someone else, and "wrote the file" is not the
@@ -835,6 +849,12 @@ impl Session {
                         sc_saves.push((*at, sc_snap));
                     }
                 }
+                let sounds = self.score_sounds();
+                let sounds = match sound_saves.last() {
+                    Some((_, last)) if **last == sounds => std::sync::Arc::clone(last),
+                    _ => std::sync::Arc::new(sounds),
+                };
+                sound_saves.push((*at, sounds));
             }
             let next = saves
                 .get(index + 1)
@@ -863,6 +883,10 @@ impl Session {
         onsets.dedup_by_key(|onset| onset.onset_id);
         self.require_csound_for(&onsets)?;
         self.ensure_default_samples_for_onsets(&onsets);
+        let library = self.samples.clone();
+        let _take = library
+            .as_ref()
+            .map(|library| library.play_take(sound_saves));
         let csound = self.csound().with_render_timeline(
             csound_saves,
             #[cfg(feature = "supercollider")]
@@ -1716,6 +1740,75 @@ mod tests {
                 .expect("session bounce");
             assert!(report.query_threw.is_none(), "{report:?}");
             report
+        }
+
+        /// The names of a save play in its own notes what they meant then: a
+        /// sound, a bank alias and a bus.
+        #[test]
+        fn each_save_of_a_take_plays_its_own_sounds_and_buses() {
+            const RATE: u32 = 8_000;
+            let folder = tempfile::tempdir().expect("take folder");
+            // A sound is one second of one level, in 16-bit mono.
+            for (bank, level) in [
+                ("low/hit", 4_000_i16),
+                ("high/hit", 8_000),
+                ("kits/a_hit", 4_000),
+                ("kits/b_hit", 8_000),
+            ] {
+                let pcm = level.to_le_bytes().repeat(RATE as usize);
+                let bytes = pcm.len() as u32;
+                let wav = [
+                    b"RIFF".as_slice(),
+                    &(36 + bytes).to_le_bytes(),
+                    b"WAVEfmt \x10\0\0\0\x01\0\x01\0",
+                    &RATE.to_le_bytes(),
+                    &(2 * RATE).to_le_bytes(),
+                    b"\x02\0\x10\0data",
+                    &bytes.to_le_bytes(),
+                    &pcm,
+                ];
+                let bank = folder.path().join(bank);
+                std::fs::create_dir_all(&bank).expect("bank folder");
+                std::fs::write(bank.join("0.wav"), wav.concat()).expect("sound");
+            }
+            let mut access = ScoreSampleAccess::denied();
+            access.permit_local_root(folder.path()).expect("grant");
+            let config = SessionConfig {
+                sample_rate: RATE,
+                ..SessionConfig::default().with_score_sample_access(access)
+            };
+            let mut session = Session::with_config(config).expect("session");
+            session.set_direct_diagnostic_logging(false);
+            session.samples = Some(Arc::new(crate::samples::SampleLibrary::empty()));
+            // At cps 0.5 each save plays one cycle.
+            let saves = [
+                "samples('local:low')\n$: s(\"hit\")",
+                "samples('local:high')\n$: s(\"hit\")",
+                "samples('local:kits')\naliasBank('a', 'kit')\n$: s(\"hit\").bank(\"kit\")",
+                "aliasBank('b', 'kit')\n$: s(\"hit\").bank(\"kit\")",
+                "$: note(\"c3*16\").s(\"sine\").bus(\"0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\").dry(0)",
+                "$: note(\"c3\").s(\"sawtooth\").bus(\"drums\").dry(0)\n$: s(\"bus\").n(\"drums\")",
+            ];
+            let saves: Vec<_> = (0..).map(|save| f64::from(save) * 2.0).zip(saves).collect();
+            let path = folder.path().join("take.wav");
+            let report = session
+                .render_session(&saves, Language::Strudel, 0.0, Some(12.0), &path, false)
+                .expect("take");
+            assert_eq!(report.voices_refused, [""; 0]);
+            let pcm = crate::render::read_pcm16_stereo_wav(&path).expect("WAV");
+            let peaks: Vec<f32> = pcm
+                .chunks(4 * RATE as usize)
+                .map(|save| {
+                    save[..2 * RATE as usize]
+                        .iter()
+                        .fold(0.0, |peak, x| x.abs().max(peak))
+                })
+                .collect();
+            for pair in [0, 2] {
+                let ratio = peaks[pair + 1] / peaks[pair];
+                assert!((ratio - 2.0).abs() < 0.01, "{peaks:?}");
+            }
+            assert!(peaks[5] > 0.01, "the named bus is silent: {peaks:?}");
         }
 
         const LOW: &str = r#"$: note("c3").s("sawtooth").gain(0.25)"#;

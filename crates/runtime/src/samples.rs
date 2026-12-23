@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::product;
+use crate::render::SaveTimeline;
 
 mod access;
 mod rules;
@@ -315,7 +316,7 @@ pub struct CacheRequest {
     pub queued: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Bank {
     /// Urls in file order; `n` indexes with round + euclidean wrap.
     Array(Vec<Arc<str>>),
@@ -2048,6 +2049,30 @@ pub struct SampleLibrary {
     manifest_order: Mutex<()>,
     /// The slot of each bus name a score sends to or reads from.
     bus_names: rustel_voice::BusNames,
+    /// The sounds of each save, while a render plays a take.
+    take: Mutex<Option<SaveTimeline<Arc<ScoreSounds>>>>,
+}
+
+/// What the names of a score play: the sounds it brought, and its bank
+/// aliases.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct ScoreSounds {
+    custom: HashMap<String, Bank>,
+    aliases: HashMap<String, Vec<String>>,
+}
+
+/// A take that a render plays. When it drops, the library has the sounds of
+/// its own score again.
+pub(crate) struct PlayingTake<'a> {
+    library: &'a SampleLibrary,
+    own: ScoreSounds,
+}
+
+impl Drop for PlayingTake<'_> {
+    fn drop(&mut self) {
+        *self.library.take.lock().expect("take") = None;
+        self.library.set_score_sounds(&self.own);
+    }
 }
 
 /// Keeps the manifest worker on a job until it drops; see
