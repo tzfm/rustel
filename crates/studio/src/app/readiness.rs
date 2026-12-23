@@ -1126,11 +1126,15 @@ mod tests {
         fn typing_a_sound_name_asks_the_library_before_any_lint() {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = app_over(directory.path());
-            let library = std::sync::Arc::new(rustel_runtime::samples::SampleLibrary::empty());
-            library
-                .register_trusted_custom(r#"{"tr909_bd":["http://127.0.0.1:9/a.wav"]}"#, None)
-                .expect("bank");
-            app.worker.set_library(std::sync::Arc::clone(&library));
+            // A library that nothing asked yet: its first ask still loads.
+            let ask_afresh = |app: &mut App| {
+                let library = rustel_runtime::samples::SampleLibrary::empty();
+                library
+                    .register_trusted_custom(r#"{"tr909_bd":["http://127.0.0.1:9/a.wav"]}"#, None)
+                    .expect("bank");
+                app.worker.set_library(std::sync::Arc::new(library));
+            };
+            ask_afresh(&mut app);
             let scene = app.scenes.current().id;
             assert!(!app.readiness.contains_key(&scene));
 
@@ -1157,6 +1161,7 @@ mod tests {
                 (Language::Mondo, "$ s bd # bank tr909"),
                 (Language::Tidal, "d1 $ s \"bd\" # bank \"tr909"),
             ] {
+                ask_afresh(&mut app);
                 app.new_scene(false);
                 app.set_scene_language(language);
                 type_text(&mut app, text);

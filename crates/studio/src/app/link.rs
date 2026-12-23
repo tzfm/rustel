@@ -138,27 +138,29 @@ mod tests {
             rustel_runtime::link::keep_the_session_off_the_wire();
             let directory = tempfile::tempdir().expect("temp dir");
             let (mut app, _scene) = plain_app(directory.path(), "$: s(\"bd\")\n");
-            // The engine takes what waits first, so its queue has room.
-            let turn = |app: &mut App| {
-                app.worker.wait_until_taken();
-                app.pump_turn();
-                app.worker.wait_until_taken();
+            // A turn that finds the queue full leaves the clock to the next.
+            let settle = |app: &mut App| {
+                for _ in 0..400 {
+                    app.pump_turn();
+                    app.worker.wait_until_taken();
+                    if app.applied_clock.1 == app.ui_settings.clock_in {
+                        return;
+                    }
+                }
+                panic!("no turn told the engine the clock in");
             };
             app.ui_settings.clock_in = Some("no such port".into());
-            turn(&mut app);
-            assert!(app.applied_clock.1.is_some(), "the engine has the clock in");
+            settle(&mut app);
 
             app.set_link(true);
             assert!(app.link.is_joined(), "{}", app.status);
             assert_eq!(app.ui_settings.clock_in, None);
             assert_eq!(app.prefs.clock_in, None);
-            turn(&mut app);
-            assert_eq!(app.applied_clock.1, None);
+            settle(&mut app);
             assert!(app.link.is_joined(), "the release is no choice of a clock");
 
             app.ui_settings.clock_in = Some("no such port".into());
-            turn(&mut app);
-            assert!(app.applied_clock.1.is_some());
+            settle(&mut app);
             assert!(!app.link.is_joined());
         }
 
