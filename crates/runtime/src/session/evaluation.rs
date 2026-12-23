@@ -2318,37 +2318,7 @@ impl Session {
         // transformations and MIDI. Only control objects describe a
         // scalar audio voice; asking the voice resolver to interpret
         // numbers or strings would reject valid non-audio patterns.
-        let object = value.as_object()?;
-        let holds_unexpanded_mini = ["n", "s"].into_iter().any(|name| {
-            object
-                .get(name)
-                .and_then(rustel_core::Value::as_str)
-                .is_some_and(|text| {
-                    text.chars().any(|ch| {
-                        ch.is_whitespace()
-                            || matches!(
-                                ch,
-                                '~' | '*'
-                                    | '['
-                                    | ']'
-                                    | '<'
-                                    | '>'
-                                    | '{'
-                                    | '}'
-                                    | '!'
-                                    | '?'
-                                    | ','
-                                    | '|'
-                                    | '@'
-                                    | '('
-                                    | ')'
-                            )
-                    })
-                })
-        });
-        if holds_unexpanded_mini {
-            return None;
-        }
+        value.as_object()?;
         let duration = hap.duration().to_f64();
         // A negative length stays negative, as the voice refuses it.
         let duration_secs = if cps.is_finite() && cps > 0.0 && duration.is_finite() {
@@ -3625,6 +3595,11 @@ mod tests {
         );
         assert_eq!(session.generation(), generation);
         assert_eq!(active_values(&session), before);
+
+        let error = replace(&mut session, "n('0 1').s('sawtooth').gain(Infinity)")
+            .expect_err("a list in single quotes is one note, and its controls count");
+        assert!(error.to_string().contains("gain must be a finite number"));
+        assert_eq!(session.generation(), generation);
     }
 
     #[test]
