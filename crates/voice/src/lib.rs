@@ -3957,9 +3957,9 @@ fn optional_f64(value: Option<&serde_json::Value>, name: &str) -> Result<Option<
 /// The gain of a voice with no `gain`.
 const DEFAULT_GAIN: f64 = 0.8;
 
-/// The `gain` of a voice, `None` when it has none. As on strudel.cc, a gain
-/// JavaScript cannot read as a number, such as `"0.1..0.4"` or the pair
-/// `"0.2:0.4"` makes, plays at 1 and says so (`nanFallback(gain, 1)`).
+/// The `gain` of a voice, `None` when it has none. A gain that JavaScript
+/// cannot read as a number, such as `"0.1..0.4"` or the pair `"0.2:0.4"`
+/// makes, plays at 1 and says so (`nanFallback(gain, 1)` upstream).
 fn gain_control(value: Option<&serde_json::Value>) -> Option<f64> {
     let value = value.filter(|value| !value.is_null())?;
     let number = match value {
