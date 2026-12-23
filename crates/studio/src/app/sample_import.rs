@@ -509,6 +509,7 @@ impl App {
         if let Some(sheet) = self.settings_sheet.as_mut() {
             sheet.show_page(settings::SettingsPage::Sources);
             if let Some(at) = at {
+                sheet.source_count = self.prefs.sample_sources.len();
                 sheet.selected = super::super::settings::SOURCE_CONTROL_COUNT + at;
             }
         }
