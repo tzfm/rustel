@@ -210,13 +210,14 @@ impl ScoreSampleAccess {
     /// Read a score's Hydra image or video from the local sample root, the
     /// folder `samples('local:')` reads. `path` is relative to that root,
     /// under the same rules: no absolute path, no `..`, no hidden or linked
-    /// entry, and no read outside the root.
+    /// entry, and no read outside the root. `None` when the root has no such
+    /// file.
     #[cfg(feature = "hydra")]
     pub(crate) fn read_hydra_local_media(
         &self,
         path: &str,
         media: sample_fetch::HydraMedia,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Option<Vec<u8>>, String> {
         let root = self.local_root.as_ref().ok_or_else(|| {
             self.note_local_refused();
             format!(
@@ -254,13 +255,14 @@ impl ScoreSampleAccess {
 /// Read a Hydra image or video at `path` beneath `root`. The path is
 /// relative and made of plain names: no absolute path, no `..`, and no
 /// hidden entry. The open is confined to the root the same way a local
-/// sample's is, so a link or a rename cannot lead a read outside it.
+/// sample's is, so a link or a rename cannot lead a read outside it. `None`
+/// when `root` has no such file.
 #[cfg(feature = "hydra")]
 pub(crate) fn read_local_media(
     root: &crate::sample_server::ServedRoot,
     path: &str,
     media: sample_fetch::HydraMedia,
-) -> Result<Vec<u8>, String> {
+) -> Result<Option<Vec<u8>>, String> {
     let label = media.label();
     // `./clip.webm` names the same file as `clip.webm`.
     let relative = Path::new(path);
@@ -283,9 +285,9 @@ pub(crate) fn read_local_media(
             format!("{label} {path:?} must be a relative path inside the folder, without `..`")
         });
     }
-    let (file, length) = root
-        .open_score_file(&root.path().join(relative))
-        .map_err(|_| format!("{label} {path:?} is not a file in the permitted folder"))?;
+    let Ok((file, length)) = root.open_score_file(&root.path().join(relative)) else {
+        return Ok(None);
+    };
     let limit = media.limit();
     let too_large = || format!("{label} {path:?} exceeds the {} MiB limit", limit >> 20);
     if length > limit as u64 {
@@ -301,7 +303,7 @@ pub(crate) fn read_local_media(
     if bytes.len() > limit {
         return Err(too_large());
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 pub(super) fn fetch_manifest_located_with_budget(

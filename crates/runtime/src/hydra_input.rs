@@ -1382,7 +1382,7 @@ fn read_media(
         return sample_fetch::fetch_hydra_media_with_budget(source, budget, access, media);
     }
     let in_set = match folder {
-        None => return access.read_hydra_local_media(source, media),
+        None => Ok(None),
         Some(folder) => match ServedRoot::open(folder) {
             Ok(folder) => crate::samples::read_local_media(&folder, source, media),
             Err(why) => Err(format!(
@@ -1391,16 +1391,24 @@ fn read_media(
             )),
         },
     };
+    if let Ok(Some(bytes)) = in_set {
+        return Ok(bytes);
+    }
     // With no local root, the set folder's answer stands: asking the root
     // would offer a local folder for a file that is only missing.
-    in_set.or_else(|in_set| {
-        if !access.has_local_root() {
-            return Err(in_set);
-        }
-        access
-            .read_hydra_local_media(source, media)
-            .map_err(|_| in_set)
-    })
+    let in_root = if folder.is_none() || access.has_local_root() {
+        access.read_hydra_local_media(source, media)
+    } else {
+        Ok(None)
+    };
+    match (in_set, in_root) {
+        (_, Ok(Some(bytes))) => Ok(bytes),
+        (Err(why), _) | (_, Err(why)) => Err(why),
+        _ => Err(format!(
+            "{} {source:?} is not a file in the permitted folder",
+            media.label()
+        )),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3058,6 +3066,29 @@ mod tests {
             (2, "video playing (32x16)".to_owned(), false)
         );
         inputs.set_drawing(false);
+    }
+
+    /// A file that only the local sample root has is refused for its own
+    /// fault, not as a file the set folder does not have.
+    #[test]
+    fn a_file_of_the_local_root_is_refused_for_its_own_fault() {
+        let set = tempfile::tempdir().expect("set folder");
+        let root = tempfile::tempdir().expect("local root");
+        let media = HydraMedia::Image;
+        std::fs::File::create(root.path().join("big.png"))
+            .and_then(|file| file.set_len(media.limit() as u64 + 1))
+            .expect("an image above the limit");
+        let mut access = ScoreSampleAccess::denied();
+        access.permit_local_root(root.path()).expect("local root");
+        for (path, expected) in [
+            ("big.png", "exceeds the 16 MiB limit"),
+            ("gone.png", "is not a file in the permitted folder"),
+        ] {
+            let budget = media_budget(media, Arc::default());
+            let refused = read_media(path, &access, Some(set.path()), &budget, media)
+                .expect_err("a file that does not load");
+            assert!(refused.contains(expected), "{refused}");
+        }
     }
 
     #[test]
