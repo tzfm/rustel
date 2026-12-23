@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use rustel_core::compose::{Alignment, ComposeOp};
 use rustel_core::controls;
 use rustel_core::ops::PatOps;
-use rustel_core::{Pattern, Value};
+use rustel_core::{Hap, Pattern, Value};
+use rustel_fraction::Fraction;
 
 pub(super) fn value(args: &[Value], index: usize) -> Value {
     args.get(index).cloned().unwrap_or(Value::Undefined)
@@ -9,6 +12,23 @@ pub(super) fn value(args: &[Value], index: usize) -> Value {
 
 pub(super) fn number(value: &Value) -> f64 {
     rustel_core::util::parse_numeral(value).unwrap_or(f64::NAN)
+}
+
+/// The random draws of the events of one query. An event draws by its onset
+/// and by the number of events before it at that onset, so it gets the same
+/// values in a query of any length.
+#[derive(Default)]
+pub(super) struct Draws(HashMap<Fraction, u32>);
+
+impl Draws {
+    /// The next `count` values at the onset of `hap`, from 0 to 1.
+    pub(super) fn next(&mut self, hap: &Hap, count: usize, seed: f64) -> Vec<f64> {
+        let onset = hap.whole_or_part().begin;
+        let before = self.0.entry(onset).or_default();
+        let stream = seed + f64::from(*before) * 9_973.0;
+        *before += 1;
+        rustel_core::rng::rands_at_time(onset.to_f64(), count, stream)
+    }
 }
 
 pub(super) fn scalar<P: PatOps>(value: impl Into<Value>) -> P {

@@ -5,7 +5,7 @@ use rustel_core::register::{DeclaredIn, Registry, add_in};
 use rustel_core::{Hap, Pattern, State, Value};
 use rustel_fraction::Fraction;
 
-use super::shared::number;
+use super::shared::{Draws, number};
 use super::{NativeExtensionOperand, ORIGIN};
 
 pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
@@ -47,16 +47,11 @@ impl ExtensionPatternNode for HumanizeNode {
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let mut output = Vec::new();
-        for (amount_index, outer) in self.children[0].query(state).into_iter().enumerate() {
+        let mut draws = Draws::default();
+        for outer in self.children[0].query(state) {
             let amount = number(&outer.value).clamp(0.0, 1.0);
-            for (hap_index, hap) in query_inner(&outer, &self.children[1], state)
-                .into_iter()
-                .enumerate()
-            {
-                let time = hap.whole_or_part().begin.to_f64();
-                let stream =
-                    seed + 131_071.0 + amount_index as f64 * 1_009.0 + hap_index as f64 * 9_973.0;
-                let random = rustel_core::rng::rands_at_time(time, 2, stream);
+            for hap in query_inner(&outer, &self.children[1], state) {
+                let random = draws.next(&hap, 2, seed + 131_071.0);
                 let offset = Fraction::from_f64(0.1 * amount * (2.0 * random[0] - 1.0))
                     .unwrap_or(Fraction::ZERO);
                 let velocity_delta = 0.5 * amount * (2.0 * random[1] - 1.0);

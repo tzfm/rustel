@@ -449,28 +449,39 @@ fn register_func_presets_work_as_globals_and_pattern_methods() {
     assert_eq!(control(r#"zap()"#, "orbit"), vec!["F64(8.0)"]);
 }
 
+/// A live output queries a score in short parts and an export in cycles.
+/// Both must play the same notes.
 #[test]
-fn random_extension_nodes_are_repeatable_for_scheduler_requeries() {
-    let rt = runtime();
-    let source = r#"s("bd hh").gain(0.5).orbit(2).seed(77).glitch(0.2)"#;
-    rt.evaluate_score(source, &TranspileOptions::default())
-        .expect("evaluate glitch");
-    let query = || {
-        rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
-            .expect("query glitch")
-            .iter()
-            .map(rustel_core::Hap::show)
-            .collect::<Vec<_>>()
-    };
-    let first = query();
-    assert_eq!(first, query());
-    assert!(
-        first.iter().all(|hap| hap.contains("orbit:2")),
-        "glitch must not perturb routing: {first:?}"
-    );
-
-    let first = spans(r#"s("bd*4").seed(77).humanize(0.5)"#);
-    assert_eq!(first, spans(r#"s("bd*4").seed(77).humanize(0.5)"#));
+fn random_extension_nodes_give_the_same_notes_in_a_query_of_any_length() {
+    for source in [
+        r#"note("c3 [e3,g3] a3*4").orbit(2).seed(77).glitch("<0.2 0.4>")"#,
+        r#"note("c3 [e3,g3] a3*4").orbit(2).seed(77).humanize("<0.2,0.4>")"#,
+    ] {
+        let rt = runtime();
+        rt.evaluate_score(source, &TranspileOptions::default())
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        let notes = |parts: i128| {
+            let mut notes = Vec::new();
+            for part in 0..2 * parts {
+                let (begin, end) = (Fraction::new(part, parts), Fraction::new(part + 1, parts));
+                let haps = rt
+                    .query(Slot::Active, 0, begin, end)
+                    .unwrap_or_else(|error| panic!("{source}: {error}"));
+                let onsets = haps.iter().filter(|hap| hap.has_onset());
+                notes.extend(onsets.map(|hap| format!("{:?} {:?}", hap.whole(), hap.value)));
+            }
+            notes.sort();
+            notes
+        };
+        let whole = notes(1);
+        assert_eq!(whole, notes(16), "{source}");
+        assert!(
+            whole
+                .iter()
+                .all(|note| note.contains(r#""orbit", F64(2.0)"#)),
+            "the route stays: {whole:?}"
+        );
+    }
 }
 
 #[test]

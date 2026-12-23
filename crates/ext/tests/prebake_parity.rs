@@ -249,7 +249,7 @@ fn every_shipped_extension_matches_native_hap_for_hap() {
         (
             &["glitch"],
             "glitch",
-            r#"note("c3 e3 g3").gain(0.8).orbit(2).glitch(0.3)"#,
+            r#"note("c3 [e3,g3]").gain(0.8).orbit(2).glitch("0.3,0.1")"#,
         ),
         (&["grab"], "grab_n", r#"n("0 3 5 7 12").grab("e:g:b")"#),
         (
@@ -260,7 +260,7 @@ fn every_shipped_extension_matches_native_hap_for_hap() {
         (
             &["humanize"],
             "humanize",
-            r#"note("c3*4").s("square").humanize(0.5)"#,
+            r#"note("c3*4,e3").s("square").humanize("0.5,0.1")"#,
         ),
         (&["ifit"], "ifit", r#"s("bd*4").ifit(2)"#),
         (&["irando"], "irando", r#"n(irando(4))"#),
