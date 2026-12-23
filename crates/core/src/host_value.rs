@@ -325,18 +325,15 @@ impl HeldKeys {
         if !self.0.asked.load(Ordering::Relaxed) {
             self.0.asked.store(true, Ordering::Relaxed);
         }
-        let now = Instant::now();
         let keys = self
             .0
             .keys
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if keys.is_empty() {
-            return false;
-        }
+        // Only a key with a deadline reads the clock: a browser has none.
         chord.iter().all(|name| {
             keys.get(name)
-                .is_some_and(|deadline| deadline.is_none_or(|until| now < until))
+                .is_some_and(|deadline| deadline.is_none_or(|until| Instant::now() < until))
         })
     }
 
