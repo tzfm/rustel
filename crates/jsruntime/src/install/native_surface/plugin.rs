@@ -169,14 +169,6 @@ pub(in crate::install) fn plugin_from_words<'js>(
     )
 }
 
-/// The object of keys and values that `value` is, or `None` for a pattern, a
-/// list or a function: JavaScript calls each of them an object too.
-fn written_object<'a, 'js>(value: &'a rquickjs::Value<'js>) -> Option<&'a rquickjs::Object<'js>> {
-    value
-        .as_object()
-        .filter(|_| !value.is_function() && !value.is_array() && unwrap_pattern(value).is_none())
-}
-
 fn install_plugin<'js>(
     ctx: Ctx<'js>,
     receiver: Pattern,
@@ -207,18 +199,8 @@ fn install_plugin<'js>(
             &format!("{call} expects the name of a plugin as its first argument.{forms}"),
         ));
     };
-    let config = match args.0.get(1).filter(|config| config.is_object()) {
-        Some(config) => Some(written_object(config).ok_or_else(|| {
-            rquickjs::Exception::throw_type(
-                &ctx,
-                &format!(
-                    "{call} expects an object as its second argument, \
-                     as .{call}(\"ott\", {{ depth: 0.6 }})"
-                ),
-            )
-        })?),
-        None => None,
-    };
+    let example = format!(".{call}(\"ott\", {{ depth: 0.6 }})");
+    let config = super::settings(&ctx, &args.0, call, &example)?;
     let binding = with_bridge_frame(|frame: &BridgeFrame<'js>| frame.next_plugin_binding(&name))
         .flatten()
         .ok_or_else(|| {
@@ -251,7 +233,7 @@ fn install_plugin<'js>(
             // when `cc` holds a plain JS map rather than a scalar or pattern,
             // so patterns and live `slider()` bindings work on every CC.
             if key == "cc"
-                && let Some(cc_map) = written_object(&value)
+                && let Some(cc_map) = super::written_object(&value)
             {
                 for cc_entry in cc_map.props::<String, rquickjs::Value>() {
                     let (cc_key, cc_value) = cc_entry?;
@@ -737,21 +719,21 @@ mod tests {
     }
 
     /// A pattern, a list and a function are objects to JavaScript. Their own
-    /// properties are no parameters of the plugin.
+    /// properties are no settings, and a number or a text has none.
     #[test]
-    fn the_parameters_of_a_plugin_are_one_written_object() {
+    fn the_settings_of_a_call_are_one_written_object() {
         let runtime = runtime();
-        for config in ["\"0.5\"", "sine", "[0.5]", "x => x"] {
-            let error = runtime
-                .evaluate_score(
-                    &format!("s(\"bd\").vst(\"ott\", {config})"),
-                    &TranspileOptions::default(),
-                )
-                .expect_err(config);
-            assert!(
-                error.contains("vst expects an object as its second argument"),
-                "{config}: {error}"
-            );
+        for settings in [
+            "\"0.5\"", "sine", "[0.5]", "x => x", "0.5", "'dark'", "true",
+        ] {
+            for (call, name) in [("vst", "ott"), ("talkit", "hello")] {
+                let score = format!("s(\"bd\").{call}('{name}', {settings})");
+                let error = runtime
+                    .evaluate_score(&score, &TranspileOptions::default())
+                    .expect_err(&score);
+                let said = format!("{call} expects an object as its second argument");
+                assert!(error.contains(&said), "{score}: {error}");
+            }
         }
     }
 

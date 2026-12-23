@@ -44,6 +44,37 @@ pub(super) fn piped_controls<'a, 'js>(
     }
 }
 
+/// The object of keys and values that `value` is, or `None` for a pattern, a
+/// list or a function: JavaScript calls each of them an object too.
+fn written_object<'a, 'js>(value: &'a rquickjs::Value<'js>) -> Option<&'a rquickjs::Object<'js>> {
+    value
+        .as_object()
+        .filter(|_| !value.is_function() && !value.is_array() && unwrap_pattern(value).is_none())
+}
+
+/// The settings that a call takes as its second argument, when it has one.
+/// Another value there names nothing it could set, so it is refused.
+/// `example` is a right call.
+fn settings<'a, 'js>(
+    ctx: &Ctx<'js>,
+    args: &'a [rquickjs::Value<'js>],
+    call: &str,
+    example: &str,
+) -> rquickjs::Result<Option<&'a rquickjs::Object<'js>>> {
+    let Some(given) = args
+        .get(1)
+        .filter(|given| !given.is_undefined() && !given.is_null())
+    else {
+        return Ok(None);
+    };
+    written_object(given).map(Some).ok_or_else(|| {
+        rquickjs::Exception::throw_type(
+            ctx,
+            &format!("{call} expects an object as its second argument, as {example}"),
+        )
+    })
+}
+
 pub(super) fn install<'js>(
     ctx: &Ctx<'js>,
     proto: &rquickjs::Object<'js>,

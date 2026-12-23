@@ -1,5 +1,8 @@
 use super::*;
 
+/// A call with settings, for a refusal to show.
+const EXAMPLE: &str = "talkit('hello', { pitch: 120 })";
+
 /// What one argument of a talkit call sets in the speech object of a hap.
 enum Field {
     /// The text. It replaces the whole speech object, so a second text on
@@ -88,7 +91,7 @@ pub(super) fn speech_free<'js>(
         );
         Some(Value::object([("talkit".into(), Value::Object(speech))]))
     });
-    if let Some(config) = args.0.get(1).and_then(rquickjs::Value::as_object) {
+    if let Some(config) = super::settings(&ctx, &args.0, "talkit", EXAMPLE)? {
         output = speech_options(&ctx, output, &mut sidecars, config)?;
     }
     derive_wrapper(ctx, output, &sidecars)
@@ -179,7 +182,7 @@ fn install_speech<'js>(
         move |hap, text| set_speech_field(hap, &Field::Text, text),
         rustel_core::LookupFlow::Left,
     );
-    if let Some(config) = args.0.get(1).and_then(rquickjs::Value::as_object) {
+    if let Some(config) = super::settings(&ctx, &args.0, "talkit", EXAMPLE)? {
         output = speech_options(&ctx, output, &mut sidecars, config)?;
     }
     derive_wrapper(ctx, output, &sidecars)
