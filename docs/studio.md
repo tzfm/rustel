@@ -565,7 +565,9 @@ row, `-`/`+` and `[`/`]` set a per-port override and Delete returns to `global`.
 The effective offset applies live to both `.midi()` output and `clock out`.
 
 Incoming clock can control tempo, but does not start the score. While it is
-active, its tempo takes precedence over the score tempo.
+active, its tempo takes precedence over the score tempo. Studio does not follow
+its own clock out when a virtual port or a device sends it back. The Log says
+so.
 
 Scores can send MIDI, OSC, and serial output. Device errors appear in the Log.
 Stop sends the relevant note-off messages. See [hardware](hardware.md) for

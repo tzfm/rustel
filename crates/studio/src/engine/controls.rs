@@ -174,6 +174,7 @@ impl StudioEngine {
     pub fn set_clock_out(&mut self, port: Option<&str>) -> Result<(), String> {
         // Dropping the old clock ends it with a Stop when it was playing.
         self.clock_out = None;
+        self.clock_echo_said = false;
         if let Some(port) = port {
             self.clock_out = Some(ClockOut::open(port)?);
         }
@@ -220,6 +221,7 @@ impl StudioEngine {
     pub fn set_clock_in(&mut self, port: Option<&str>) -> Result<(), String> {
         let released = self.clock_in.take().is_some();
         self.follower = midi_clock::Follower::default();
+        self.clock_echo_said = false;
         self.clock_locked = false;
         self.clock_external_cps = None;
         self.clock_led = false;
@@ -314,15 +316,32 @@ impl StudioEngine {
         }
     }
 
-    /// The MIDI clock in.
+    /// The MIDI clock in. This studio's own clock out, back over a loop, is
+    /// no outside clock.
     pub(super) fn follow_clock_in(&mut self) {
         let Some(clock) = self.clock_in.as_ref() else {
             return;
         };
+        let echo = self
+            .clock_out
+            .as_ref()
+            .is_some_and(|out| clock.is_echo_of(out));
+        if echo && !std::mem::replace(&mut self.clock_echo_said, true) {
+            queue_diagnostic(
+                &mut self.pending_diagnostics,
+                StudioDiagnostic::message(
+                    "clock",
+                    format!(
+                        "clock in from {} hears this studio's own clock out - not followed",
+                        clock.port()
+                    ),
+                ),
+            );
+        }
         let now_instant = Instant::now();
         // A clock that was told to stop is dropped, though it still ticks.
         let heard = clock.estimate(now_instant);
-        let Some(estimate) = heard.filter(|heard| heard.running) else {
+        let Some(estimate) = heard.filter(|heard| heard.running && !echo) else {
             self.clock_locked = false;
             self.clock_external_cps = None;
             // A dropped clock leads no more, unless Link does. Stopped, the

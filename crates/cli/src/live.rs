@@ -2133,6 +2133,8 @@ pub(super) fn play_live(
     let mut link_seen_playing = None;
     #[cfg(feature = "midi")]
     let mut clock_locked = false;
+    #[cfg(feature = "midi")]
+    let mut clock_echo_said = false;
     // The clock has led the tempo since the score's own tempo last played.
     #[cfg(feature = "midi")]
     let mut clock_led = false;
@@ -2717,12 +2719,24 @@ pub(super) fn play_live(
         }
         // Follow an outside clock, then put the engine's own ticks out. Both
         // happen once a pass: the follower rate-limits itself, and the sender
-        // schedules to a horizon a little ahead of now.
+        // schedules to a horizon a little ahead of now. Rustel's own clock
+        // out, back over a loop, is no outside clock.
         #[cfg(feature = "midi")]
         if let Some(clock) = clock_in.as_ref() {
+            let echo = clock_out.as_ref().is_some_and(|out| clock.is_echo_of(out));
+            if echo && !std::mem::replace(&mut clock_echo_said, true) {
+                output.event(
+                    LiveDetail::Essential,
+                    serde_json::json!({
+                        "midi_clock": { "status": "echo", "port": clock.port() }
+                    }),
+                );
+            }
             let now_instant = Instant::now();
             // A clock that was told to stop is dropped, though it still ticks.
-            let estimate = clock.estimate(now_instant).filter(|heard| heard.running);
+            let estimate = clock
+                .estimate(now_instant)
+                .filter(|heard| heard.running && !echo);
             clock_led |= estimate.is_some();
             // A dropped clock leads no more, unless Link does. Stopped, the
             // score's tempo waits for the next play.

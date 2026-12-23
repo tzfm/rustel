@@ -1608,6 +1608,8 @@ pub struct StudioEngine {
     /// The clock in has led the tempo since the score's own tempo last
     /// played, so a drop of it owes the score's tempo.
     clock_led: bool,
+    /// The log says once that the clock in hears this studio's clock out.
+    clock_echo_said: bool,
     link: Option<rustel_runtime::link::Link>,
     link_playing_sent: Option<bool>,
     /// Each pad's buttons as last read, for telling a press or a release
@@ -2041,6 +2043,7 @@ impl StudioEngine {
             clock_locked: false,
             clock_external_cps: None,
             clock_led: false,
+            clock_echo_said: false,
             link: None,
             link_playing_sent: None,
             #[cfg(feature = "gamepad")]

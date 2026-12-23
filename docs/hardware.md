@@ -132,6 +132,8 @@ Input follows the external tempo and overrides `setcps` while clock arrives.
 An incoming Start does not start playback. A clock without a Start message
 sets tempo without setting song position. A clock that sends Stop, or is
 silent for half a second, is dropped, and the score's own tempo plays again.
+Rustel does not follow its own clock out when a virtual port or a device sends
+it back, and a message says so.
 
 In Studio, press Ctrl+P and use Tab to select the `midi` tab. The `clock in`,
 `clock out`, and `offset` rows are below the port list. Left and Right step a

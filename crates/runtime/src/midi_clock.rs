@@ -241,10 +241,16 @@ impl Transport {
     }
 }
 
+/// How long after a Start or a Continue went out it still comes back over a
+/// loop.
+const ECHO_WITHIN: Duration = Duration::from_millis(100);
+
 /// What the follower has heard.
 #[derive(Clone, Debug, Default)]
 struct Heard {
     transport: Transport,
+    /// When the last Start or Continue arrived.
+    running_since: Option<Instant>,
     /// When the last ticks arrived. The tempo is the span of this window
     /// over its count - ticks that a sender bunches up cancel out, where
     /// timing each gap would not.
@@ -253,6 +259,9 @@ struct Heard {
 
 impl Heard {
     fn observe(&mut self, event: MidiEvent, now: Instant) {
+        if matches!(event, MidiEvent::Start | MidiEvent::Continue) {
+            self.running_since = Some(now);
+        }
         match event {
             MidiEvent::Start => {
                 self.transport = Transport::Running {
@@ -305,6 +314,19 @@ impl Heard {
     fn last_tick(&self) -> Option<Instant> {
         self.stamps.back().copied()
     }
+
+    /// Whether the clock that runs is the one `out` sends: its Start arrived
+    /// right after `out` sent one.
+    fn is_echo_of(&self, out: &ClockOut) -> bool {
+        let Some(heard_at) = self.running_since else {
+            return false;
+        };
+        matches!(self.transport, Transport::Running { .. })
+            && out.transport == OutTransport::Playing
+            && heard_at
+                .checked_duration_since(out.transport_due)
+                .is_some_and(|after| after <= ECHO_WITHIN)
+    }
 }
 
 /// The clock as the engine should follow it.
@@ -352,6 +374,13 @@ impl ClockIn {
 
     pub fn port(&self) -> &str {
         &self.port
+    }
+
+    /// Whether this hears the ticks of `out` come back, over a virtual port
+    /// or a device that passes them on. Such a clock takes each bend of the
+    /// tempo as its own, so a follower bends without end.
+    pub fn is_echo_of(&self, out: &ClockOut) -> bool {
+        self.heard.lock().is_ok_and(|heard| heard.is_echo_of(out))
     }
 
     /// The clock's tempo and position now, once it has been heard.
@@ -918,6 +947,25 @@ mod tests {
                 since_start: Some(0)
             }
         );
+    }
+
+    /// A clock in on the same loop as the clock out hears the Start it was
+    /// just sent. A master that runs since before, or that starts later, is
+    /// not that clock.
+    #[test]
+    fn a_clock_in_knows_the_clock_out_it_hears_back() {
+        let (mut out, _capture) = captured_clock("loop");
+        let mut heard = Heard::default();
+        let now = Instant::now();
+        heard.observe(MidiEvent::Start, now);
+        assert!(!heard.is_echo_of(&out), "nothing was sent yet");
+        let sent = now + Duration::from_secs(1);
+        out.advance(true, 0.0, 0.5, sent);
+        assert!(!heard.is_echo_of(&out), "a master runs since before");
+        heard.observe(MidiEvent::Start, sent + Duration::from_millis(3));
+        assert!(heard.is_echo_of(&out));
+        heard.observe(MidiEvent::Start, sent + Duration::from_secs(1));
+        assert!(!heard.is_echo_of(&out), "a master started later");
     }
 
     #[test]
