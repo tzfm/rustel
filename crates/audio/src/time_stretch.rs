@@ -43,6 +43,12 @@ const RATIO_STEPS: f64 = 10_000.0;
 /// must not cost two bank slots. A millionth of a four-minute file is 0.24 ms.
 const REGION_STEPS: f64 = 1_000_000.0;
 
+/// The part of an end that decides where the sound goes on.
+const END_SECS: f64 = 0.02;
+
+/// How far that place can move to fit the end: one period of 40 Hz.
+const FIT_SECS: f64 = 0.025;
+
 /// The part of a sample a stretch renders, as fractions of the source: from
 /// `0` up to, but not including, `1`.
 ///
@@ -166,10 +172,9 @@ pub fn stretched_region(
 /// Stretch the interleaved `input` to `frames` frames.
 ///
 /// The first and last output of a phase vocoder needs the sound on both sides
-/// of it. With silence there, a sound that starts at its full level comes out
-/// too loud or fades in. Its mirror image goes on at the same level, so the
-/// stretcher runs through one at each end, and the output of the first is
-/// dropped.
+/// of it. With silence there, a tone that starts at its full level comes out
+/// too loud or fades in. So the stretcher gets some more sound at each end,
+/// see [`beyond`], and what it makes of the sound before the start is dropped.
 fn rendered(input: &[f32], channels: u16, sample_rate: u32, frames: usize) -> Vec<f32> {
     let width = usize::from(channels);
     let length = input.len() / width;
@@ -186,35 +191,82 @@ fn rendered(input: &[f32], channels: u16, sample_rate: u32, frames: usize) -> Ve
     let lead = (latency as f64 / playback_rate).round() as usize;
     let mut output = vec![0.0; (frames + lead) * width];
     let (body, rest) = output.split_at_mut(frames * width);
-    stretcher.output_seek(&mirror(input, width, latency, false));
+    stretcher.output_seek(&beyond(End::Start, input, width, sample_rate, latency));
     stretcher.process(input, body);
-    stretcher.process(&mirror(input, width, latency, true), rest);
+    stretcher.process(
+        &beyond(End::Finish, input, width, sample_rate, latency),
+        rest,
+    );
     output.drain(..lead * width);
     output
 }
 
-/// The `frames` frames before the interleaved `input`, or after it: the sound
-/// played back from that end and upside down, so that a wave goes on through
-/// the end. A sound shorter than that turns round again at its other end.
-fn mirror(input: &[f32], channels: usize, frames: usize, after: bool) -> Vec<f32> {
-    let last = input.len() / channels - 1;
-    let frame = |away: usize| {
-        let turned = away % (2 * last);
-        let (from_end, sign) = if turned <= last {
-            (turned, -1.0)
-        } else {
-            (2 * last - turned, 1.0)
-        };
-        let at = if after { last - from_end } else { from_end } * channels;
-        input[at..at + channels]
-            .iter()
-            .map(move |sample| sample * sign)
+#[derive(Clone, Copy)]
+enum End {
+    Start,
+    Finish,
+}
+
+/// `frames` frames of sound beyond one end of the interleaved `input`.
+///
+/// They come from a place inside the sound whose wave fits this end, so a
+/// tone goes on with its phase, wherever the cut is. The level is the one of
+/// the end. A sound that dies away from its start gets a quieter one: nothing
+/// that loud came before an attack. A short sound repeats up to that place.
+fn beyond(end: End, input: &[f32], channels: usize, sample_rate: u32, frames: usize) -> Vec<f32> {
+    let length = input.len() / channels;
+    // The first of `count` frames that begin `inside` frames from the end.
+    let at = |inside: usize, count: usize| match end {
+        End::Start => inside,
+        End::Finish => length - inside - count,
     };
-    if after {
-        (1..=frames).flat_map(frame).collect()
-    } else {
-        (1..=frames).rev().flat_map(frame).collect()
+    let count = |secs: f64| (f64::from(sample_rate) * secs) as usize;
+    let window = count(END_SECS).clamp(1, length / 2);
+    let part = |inside: usize| &input[at(inside, window) * channels..][..window * channels];
+    let last = length - window;
+    let first = frames.min(last.saturating_sub(count(FIT_SECS))).max(1);
+
+    let own = part(0);
+    let (mut place, mut energy, mut best) = (first, 0.0, 0.0);
+    for candidate in first..=last.min(first + count(FIT_SECS)) {
+        let other = part(candidate);
+        let candidate_energy = dot(other, other);
+        let fit = dot(own, other) / candidate_energy.sqrt();
+        if fit > best {
+            (place, energy, best) = (candidate, candidate_energy, fit);
+        }
     }
+    let level = (dot(own, own) / energy).sqrt();
+    let gain = if best > 0.0 {
+        level.min(1.0 / level)
+    } else {
+        0.0
+    };
+
+    let frame = |outside: usize| {
+        let from = at(place - 1 - outside % place, 1) * channels;
+        input[from..from + channels]
+            .iter()
+            .map(move |sample| sample * gain)
+    };
+    match end {
+        End::Start => (0..frames).rev().flat_map(frame).collect(),
+        End::Finish => (0..frames).flat_map(frame).collect(),
+    }
+}
+
+/// The sum of the products, in lanes that the compiler can run at once.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let (a, a_rest) = a.as_chunks::<8>();
+    let (b, b_rest) = b.as_chunks::<8>();
+    let mut lanes = [0.0; 8];
+    for (a, b) in a.iter().zip(b) {
+        for (lane, (a, b)) in lanes.iter_mut().zip(a.iter().zip(b)) {
+            *lane += a * b;
+        }
+    }
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
+    lanes.iter().sum::<f32>() + rest
 }
 
 #[cfg(test)]
@@ -265,21 +317,42 @@ mod tests {
     }
 
     /// A tone has its full level from the first moment to the last, at each
-    /// duration.
+    /// duration and from each point of its wave.
     #[test]
     fn a_stretch_starts_and_ends_at_the_level_of_the_source() {
         let source = sine(440.0, 0.5);
-        for ratio in [0.5_f32, 0.75, 1.5, 2.0] {
-            let stretched = stretched(&source, ratio).expect("a sine stretches");
-            // Two periods of the tone.
-            for (index, part) in stretched.pcm().as_chunks::<200>().0.iter().enumerate() {
-                let level = rms(part) / rms(source.pcm());
-                assert!(
-                    (0.85..1.15).contains(&level),
-                    "ratio {ratio}: {level} of the level at frame {}",
-                    index * 200
-                );
+        // From zero, on the way up and from the top.
+        for begin in [0.0, 12.0, 25.0, 75.0] {
+            let region = (begin / source.frames() as f64, 1.0);
+            for ratio in [0.5_f32, 0.75, 1.5, 2.0] {
+                let stretched = stretched_region(&source, region, ratio).expect("a sine stretches");
+                // Two periods of the tone.
+                for (index, part) in stretched.pcm().as_chunks::<200>().0.iter().enumerate() {
+                    let level = rms(part) / rms(source.pcm());
+                    assert!(
+                        (0.85..1.15).contains(&level),
+                        "from {begin}, ratio {ratio}: {level} of the level at frame {}",
+                        index * 200
+                    );
+                }
             }
+        }
+    }
+
+    /// A hit is as loud at the start of the sample as after a silence.
+    #[test]
+    fn a_hit_at_the_start_keeps_its_level() {
+        let sample_rate = 44_100;
+        let hit = (0..sample_rate / 2).map(|frame| {
+            let at = frame as f32 / sample_rate as f32;
+            let sweep = 55.0 * at + 4.0 * (1.0 - (-at * 60.0).exp());
+            (std::f32::consts::TAU * sweep).sin() * (-at * 12.0).exp()
+        });
+        let hit = DecodedSample::from_parts(sample_rate, 1, hit.collect()).expect("a hit");
+        for ratio in [1.5_f32, 2.0] {
+            let stretched = stretched(&hit, ratio).expect("a hit stretches");
+            let peak = stretched.pcm().iter().fold(0.0_f32, |a, b| a.max(b.abs()));
+            assert!(peak < 1.4, "ratio {ratio}: a peak of {peak}");
         }
     }
 
