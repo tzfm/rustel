@@ -116,6 +116,10 @@ repeated scores can use `{"ref": n}` to refer to an earlier save.
 
 The header describes the format version, recording time, and retained events.
 An optional `baseline_cps` records a non-default initial tempo.
+An optional `language` names the language of the saves when it is not Strudel:
+`mondo`, `tidal`, `mini` or `scd`. A save in another language than the header
+names its own. Such a tape replays as Strudel: a Mondo save becomes
+`` mondo`...` ``.
 A save's `via` can identify a slider update or stop. Control records, including
 fader moves and audio-take markers, are recorded. Live replay does not apply
 them; `--export` plays the recorded master fader ahead of the limiter, as live.

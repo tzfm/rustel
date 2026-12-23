@@ -450,7 +450,14 @@ mod tests {
             for (at, source) in [(0.0, "s(\"bd\")"), (2.0, "s(\"sd\")"), (5.0, "s(\"hh\")")] {
                 recorder.record_save(at, SaveStatus::Installed, source, None);
             }
-            recorder.record_save_via(9.0, SaveStatus::Installed, "silence", None, Some("stop"));
+            recorder.record_save_via(
+                9.0,
+                SaveStatus::Installed,
+                "silence",
+                Language::Strudel,
+                None,
+                Some("stop"),
+            );
             drop(recorder);
             app.frame = Rect::new(0, 0, 140, 40);
             app.open_replay_tab(&path);

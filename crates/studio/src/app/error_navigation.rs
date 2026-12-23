@@ -552,6 +552,7 @@ mod tests {
                     scene,
                     editor_revision: revision,
                     source: Arc::from(source.as_str()),
+                    language: Language::Strudel,
                     launch: Launch::Now,
                     rewind: false,
                     record: false,

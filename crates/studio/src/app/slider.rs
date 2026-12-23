@@ -2134,6 +2134,7 @@ mod tests {
                         LayoutOwner {
                             origin: rustel_runtime::ScoreOrigin::Own,
                             text: part.map_or(LayoutText::Score, LayoutText::Part),
+                            language: rustel_runtime::Language::Strudel,
                         },
                     ));
                 };

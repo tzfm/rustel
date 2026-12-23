@@ -1186,6 +1186,7 @@ mod tests {
                     scene,
                     editor_revision: refused,
                     source: Arc::from("$: s(\"bd\""),
+                    language: Language::Strudel,
                     launch: Launch::Now,
                     rewind: false,
                     record: false,

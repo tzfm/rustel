@@ -115,6 +115,7 @@ impl App {
                         0.0,
                         SaveStatus::Installed,
                         &source,
+                        self.installed_language,
                         None,
                         Some("session"),
                     )?;
@@ -281,6 +282,7 @@ impl App {
         &mut self,
         status: SaveStatus,
         source: &str,
+        language: Language,
         error: Option<&str>,
         via: Option<&str>,
     ) {
@@ -313,7 +315,7 @@ impl App {
         let Some(recorder) = self.recorder.as_mut() else {
             return;
         };
-        recorder.record_save_via(at, status, source, error, via);
+        recorder.record_save_via(at, status, source, language, error, via);
         let path = recorder.path().to_path_buf();
         for tab in self.replays.values_mut().filter(|tab| tab.path == path) {
             let _ = tab.reload();
@@ -355,7 +357,14 @@ impl App {
         if recorder.ends_on(&text) {
             return;
         }
-        recorder.record_save_via(at, SaveStatus::Installed, &text, None, Some("slider"));
+        recorder.record_save_via(
+            at,
+            SaveStatus::Installed,
+            &text,
+            self.installed_language,
+            None,
+            Some("slider"),
+        );
         let path = recorder.path().to_path_buf();
         for tab in self.replays.values_mut().filter(|tab| tab.path == path) {
             let _ = tab.reload();
@@ -519,7 +528,13 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let mut app = session_app(directory.path());
             app.master.set_gain_db(-3.0);
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             let tape = std::fs::read_to_string(app.recording_path().unwrap()).unwrap();
             let opening = tape
                 .lines()
@@ -537,7 +552,13 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let next = tempfile::tempdir().unwrap();
             let mut app = session_app(directory.path());
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             let old = app.recording_path().unwrap();
             app.master.set_gain_db(-6.0);
             app.fader_tape_due = Some(Instant::now() + Duration::from_secs(1));
@@ -546,6 +567,7 @@ mod tests {
                 scene: app.scenes.current().id,
                 editor_revision: Revision(0),
                 source: Arc::from("s(\"old\")"),
+                language: Language::Strudel,
                 launch: Launch::Now,
                 rewind: false,
                 record: true,
@@ -571,7 +593,13 @@ mod tests {
             // Neither may create or append to the new set's tape.
             for request_id in [1, 2] {
                 if request_id == 2 {
-                    app.record_save(SaveStatus::Installed, "s(\"new\")", None, None);
+                    app.record_save(
+                        SaveStatus::Installed,
+                        "s(\"new\")",
+                        Language::Strudel,
+                        None,
+                        None,
+                    );
                     app.inflight
                         .insert(2, app.pending_evaluation.take().unwrap());
                 }
@@ -610,11 +638,23 @@ mod tests {
                 } else {
                     app.options.recording = None;
                 }
-                app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+                app.record_save(
+                    SaveStatus::Installed,
+                    "s(\"bd\")",
+                    Language::Strudel,
+                    None,
+                    None,
+                );
                 let old_bytes = enabled.then(|| std::fs::read(&explicit).unwrap());
                 let set = SceneSet::create_in(next.path(), "new set", "s(\"new\")").unwrap();
                 app.switch_set(set, "opened set");
-                app.record_save(SaveStatus::Installed, "s(\"new\")", None, None);
+                app.record_save(
+                    SaveStatus::Installed,
+                    "s(\"new\")",
+                    Language::Strudel,
+                    None,
+                    None,
+                );
                 if let Some(old_bytes) = old_bytes {
                     let new = app.recording_path().unwrap();
                     assert_ne!(new, explicit);
@@ -636,7 +676,13 @@ mod tests {
             for focus in [Focus::Panel(PanelKind::Set), Focus::Editor, Focus::Timeline] {
                 let directory = tempfile::tempdir().unwrap();
                 let mut app = session_app(directory.path());
-                app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+                app.record_save(
+                    SaveStatus::Installed,
+                    "s(\"bd\")",
+                    Language::Strudel,
+                    None,
+                    None,
+                );
                 app.recorder.as_mut().unwrap().record_save(
                     2.0,
                     SaveStatus::Installed,
@@ -697,7 +743,13 @@ mod tests {
                 );
 
                 // The existing recorder handle must keep appending at its new name.
-                app.record_save(SaveStatus::Installed, "s(\"sd\")", None, None);
+                app.record_save(
+                    SaveStatus::Installed,
+                    "s(\"sd\")",
+                    Language::Strudel,
+                    None,
+                    None,
+                );
                 let saved = SessionScript::load(&new).unwrap();
                 assert_eq!(saved.saves.len(), 3);
                 assert_eq!(&*saved.saves[2].source, "s(\"sd\")");
@@ -709,7 +761,13 @@ mod tests {
         fn session_rename_rejects_conflicts_and_paths_and_can_be_cancelled() {
             let directory = tempfile::tempdir().unwrap();
             let mut app = session_app(directory.path());
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             let old = app.recording_path().unwrap();
             let bytes = std::fs::read(&old).unwrap();
             let taken = old
@@ -742,7 +800,13 @@ mod tests {
         fn rotating_a_tape_keeps_old_blocks_and_sends_later_saves_to_the_new_file() {
             let directory = tempfile::tempdir().unwrap();
             let mut app = session_app(directory.path());
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             let old = app.recording_path().unwrap();
             let bytes = std::fs::read(&old).unwrap();
             app.open_replay_tab(&old);
@@ -775,7 +839,13 @@ mod tests {
                     .iter()
                     .any(|tape| tape.path == new && tape.recording)
             );
-            app.record_save(SaveStatus::Installed, "s(\"hh\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"hh\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             assert_eq!(app.replays[&replay].events.len(), 1);
             assert_eq!(std::fs::read(&old).unwrap(), bytes);
             assert_eq!(
@@ -788,7 +858,13 @@ mod tests {
         fn delete_on_the_live_tape_explains_how_to_finish_it_first() {
             let directory = tempfile::tempdir().unwrap();
             let mut app = session_app(directory.path());
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             let old = app.recording_path().unwrap();
             app.open_set_panel(true);
             app.refresh_set_panel(Some(old.clone()));
@@ -842,6 +918,7 @@ mod tests {
                 app.record_save(
                     SaveStatus::Installed,
                     &format!("s(\"bd*{index}\")"),
+                    Language::Strudel,
                     None,
                     None,
                 );
@@ -857,7 +934,13 @@ mod tests {
         fn rotating_a_live_tape_preserves_unsaved_replay_timing() {
             let directory = tempfile::tempdir().unwrap();
             let mut app = session_app(directory.path());
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             app.recorder.as_mut().unwrap().record_save(
                 2.0,
                 SaveStatus::Installed,
@@ -910,7 +993,13 @@ mod tests {
             app.handle_control(StudioControlEvent::local_layout(
                 visual_layout(&source, 0).unwrap(),
             ));
-            app.record_save(SaveStatus::Installed, &source, None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                &source,
+                Language::Strudel,
+                None,
+                None,
+            );
             for index in 0..MAX_EVALUATION_REVISIONS {
                 let rejected: Arc<str> = Arc::from(format!("s(\"rejected-{index}\""));
                 let request_id = index as u64 + 1;
@@ -929,6 +1018,7 @@ mod tests {
                         scene,
                         editor_revision: revision,
                         source: rejected,
+                        language: Language::Strudel,
                         launch: Launch::Now,
                         rewind: false,
                         record: true,
@@ -973,11 +1063,58 @@ mod tests {
             assert!(app.sounding_tape_source().is_none());
         }
 
+        /// A save is in the language its scene had when it went out, and the
+        /// score that a new tape opens on is in the language it plays in.
+        #[test]
+        fn a_tape_keeps_the_language_of_each_score() {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = session_app(directory.path());
+            app.set_scene_language(Language::Mondo);
+            let source = "s [bd sd]";
+            app.queue_evaluation(Revision(0), Arc::from(source));
+            let request_id = *app.inflight.keys().next().unwrap();
+            app.set_scene_language(Language::Tidal);
+            app.handle_evaluation(EvaluationOutcome {
+                request_id,
+                editor_revision: 0,
+                result: Ok(crate::StudioInstall {
+                    generation: 1,
+                    source_revision: source_revision(source),
+                    pending_cutover: false,
+                    answered_repeat: false,
+                    held: false,
+                }),
+            });
+            app.handle_control(StudioControlEvent::Layout(
+                visual_layout(source, 0).unwrap(),
+                crate::engine::LayoutOwner {
+                    origin: rustel_runtime::ScoreOrigin::Own,
+                    text: crate::engine::LayoutText::Score,
+                    language: Language::Mondo,
+                },
+            ));
+            let first = app.recording_path().unwrap();
+            app.new_session_at(123);
+            let second = app.recording_path().unwrap();
+            assert_ne!(first, second);
+            for tape in [first, second] {
+                let script = SessionScript::load(&tape).unwrap();
+                assert_eq!(script.language, Language::Strudel);
+                assert_eq!(&*script.saves[0].source, Language::Mondo.as_strudel(source));
+            }
+        }
+
         #[test]
         fn new_session_failure_keeps_the_recorder_and_hides_private_paths() {
             let directory = tempfile::tempdir().unwrap();
             let mut app = session_app(directory.path());
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             let old = app.recording_path().unwrap();
             let started = app.recorder_started;
             let blocked = directory.path().join("private-parent-file");
@@ -996,7 +1133,13 @@ mod tests {
                     .iter()
                     .any(|line| line.text.contains(&blocked.display().to_string()))
             );
-            app.record_save(SaveStatus::Installed, "s(\"hh\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"hh\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             assert_eq!(SessionScript::load(&old).unwrap().saves.len(), 2);
         }
 
@@ -1132,7 +1275,13 @@ mod tests {
             let existing = directory.path().join("idea.rustel-session");
             std::fs::write(&existing, "keep this tape").unwrap();
             app.options.recording.as_mut().unwrap().file = Some(existing.clone());
-            app.record_save(SaveStatus::Installed, "s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             assert_ne!(app.recording_path().as_ref(), Some(&existing));
             assert_eq!(std::fs::read_to_string(existing).unwrap(), "keep this tape");
             assert_eq!(

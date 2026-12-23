@@ -295,6 +295,7 @@ mod tests {
                     scene,
                     editor_revision: starter_revision,
                     source: starter,
+                    language: Language::Strudel,
                     launch: Launch::Now,
                     rewind: false,
                     record: false,

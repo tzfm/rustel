@@ -353,6 +353,7 @@ impl App {
                                 at,
                                 SaveStatus::Installed,
                                 rustel_runtime::session_log::STOP_SOURCE,
+                                Language::Strudel,
                                 None,
                                 Some("stop"),
                             );

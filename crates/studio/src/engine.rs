@@ -1069,6 +1069,8 @@ struct PendingLaunch {
 pub struct LayoutOwner {
     pub origin: rustel_runtime::ScoreOrigin,
     pub text: LayoutText,
+    /// The language the engine read it in.
+    pub language: rustel_runtime::Language,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -890,7 +890,13 @@ mod tests {
                 file: Some(path.clone()),
             });
             // The first save starts the tape; the tab opens on it.
-            app.record_save(SaveStatus::Installed, "$: s(\"bd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "$: s(\"bd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             app.open_replay_tab(&path);
             let id = app.scenes.current().id;
             assert!(app.scenes.current().is_replay());
@@ -898,14 +904,26 @@ mod tests {
 
             // Every later save lands on the same tape, and the tab sees the
             // block arrive.
-            app.record_save(SaveStatus::Installed, "$: s(\"sd\")", None, None);
+            app.record_save(
+                SaveStatus::Installed,
+                "$: s(\"sd\")",
+                Language::Strudel,
+                None,
+                None,
+            );
             assert_eq!(
                 app.replays[&id].events.len(),
                 2,
                 "the save landed as a block"
             );
             assert_eq!(&*app.replays[&id].events[1].source, "$: s(\"sd\")");
-            app.record_save(SaveStatus::Installed, "$: s(\"hh\")", None, Some("replay"));
+            app.record_save(
+                SaveStatus::Installed,
+                "$: s(\"hh\")",
+                Language::Strudel,
+                None,
+                Some("replay"),
+            );
             assert_eq!(
                 app.replays[&id].events.len(),
                 2,

@@ -472,8 +472,12 @@ impl StudioUiState {
                         Some(part) => LayoutText::Left(part),
                         None => LayoutText::Score,
                     };
-                    let origin = session.score_origin();
-                    (session.live_numbers(source), LayoutOwner { origin, text })
+                    let owner = LayoutOwner {
+                        origin: session.score_origin(),
+                        text,
+                        language,
+                    };
+                    (session.live_numbers(source), owner)
                 }) {
                 Ok(true) => self.layout.install_sliders(session, session.changed_part()),
                 Ok(false) => {}
@@ -615,6 +619,7 @@ mod tests {
     const WHOLE: LayoutOwner = LayoutOwner {
         origin: rustel_runtime::ScoreOrigin::Own,
         text: LayoutText::Score,
+        language: rustel_runtime::Language::Strudel,
     };
 
     /// A widget is placed from the score that was evaluated, not from the one

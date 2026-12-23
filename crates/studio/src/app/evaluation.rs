@@ -132,6 +132,7 @@ pub(super) struct PendingEvaluation {
     pub(super) scene: SceneId,
     pub(super) editor_revision: Revision,
     pub(super) source: Arc<str>,
+    pub(super) language: Language,
     pub(super) launch: Launch,
     /// Whether the score starts from its own cycle zero when it lands.
     pub(super) rewind: bool,
@@ -1018,11 +1019,21 @@ impl App {
             .is_some_and(|preview| Arc::ptr_eq(&preview.source, &source));
         #[cfg(not(feature = "hydra"))]
         let preview = false;
+        // A snippet preview is Strudel text, alone or over a Strudel score.
+        let language = if preview {
+            Language::Strudel
+        } else {
+            self.scenes
+                .get(scene)
+                .map(|scene| scene.language())
+                .unwrap_or_default()
+        };
         let next = PendingEvaluation {
             request_id,
             scene,
             editor_revision: revision,
             source,
+            language,
             launch,
             rewind,
             record,
@@ -1238,21 +1249,12 @@ impl App {
                 return;
             };
             let (preview, document) = self.install_mark(&pending);
-            // A snippet preview is Strudel text, alone or over a Strudel score.
-            let language = if preview {
-                Language::Strudel
-            } else {
-                self.scenes
-                    .get(pending.scene)
-                    .map(|scene| scene.language())
-                    .unwrap_or_default()
-            };
             let send_result = if preview {
                 self.worker.try_evaluate_snippet_preview(
                     pending.request_id,
                     pending.editor_revision.0,
                     Arc::clone(&pending.source),
-                    language,
+                    pending.language,
                     pending.launch,
                     pending.rewind,
                     document,
@@ -1264,7 +1266,7 @@ impl App {
                     pending.request_id,
                     pending.editor_revision.0,
                     Arc::clone(&pending.source),
-                    language,
+                    pending.language,
                     pending.launch,
                     pending.rewind,
                     document,
@@ -1367,6 +1369,7 @@ impl App {
                 // evaluation at all, which is why this is not recorded at
                 // evaluation time.
                 self.installed_revision = Some(hash.clone());
+                self.installed_language = owner.language;
                 let generation = layout.ui_layout.generation;
                 self.layout_generation = Some(generation);
                 if self.layout_due.is_some_and(|due| due <= generation) {
@@ -1748,7 +1751,13 @@ impl App {
                 // log gets no second "installed" line, and the visuals keep
                 // the look-ahead a restart would throw away.
                 if let Some(sent) = &sent.as_ref().filter(|sent| sent.record) {
-                    self.record_save(SaveStatus::Installed, &sent.source, None, None);
+                    self.record_save(
+                        SaveStatus::Installed,
+                        &sent.source,
+                        sent.language,
+                        None,
+                        None,
+                    );
                 }
                 self.status = "already playing from the top".to_owned();
                 if let Some(sent) = &sent {
@@ -1778,7 +1787,13 @@ impl App {
                     self.layout_due_is_live_reinstall = false;
                 }
                 if let Some(sent) = &sent.as_ref().filter(|sent| sent.record) {
-                    self.record_save(SaveStatus::Installed, &sent.source, None, None);
+                    self.record_save(
+                        SaveStatus::Installed,
+                        &sent.source,
+                        sent.language,
+                        None,
+                        None,
+                    );
                 }
                 if !is_live_reinstall {
                     // The status line is read mid-set, over the music, by someone
@@ -1840,7 +1855,13 @@ impl App {
                 } else {
                     let full = Self::failure_line(&failure);
                     if let Some(sent) = &sent.as_ref().filter(|sent| sent.record) {
-                        self.record_save(SaveStatus::Rejected, &sent.source, Some(&full), None);
+                        self.record_save(
+                            SaveStatus::Rejected,
+                            &sent.source,
+                            sent.language,
+                            Some(&full),
+                            None,
+                        );
                     }
                     // The log keeps the complete route through replacement
                     // probing and callback dispatch. The footer keeps the
@@ -2683,6 +2704,7 @@ mod tests {
                     scene,
                     editor_revision: Revision(7),
                     source: std::sync::Arc::from("$: s(\"cp\")\n"),
+                    language: Language::Strudel,
                     launch: Launch::Now,
                     rewind: false,
                     record: true,
@@ -2907,6 +2929,7 @@ mod tests {
                         scene,
                         editor_revision: app.scenes.current().editor.revision(),
                         source: Arc::from("$: s(\"bd\")"),
+                        language: Language::Strudel,
                         launch: Launch::Quantised { unit_cycles: 1.0 },
                         rewind: true,
                         record: true,
@@ -2977,7 +3000,11 @@ mod tests {
                 let origin = ScoreOrigin::Shared;
                 app.handle_control(StudioControlEvent::Layout(
                     UiLayoutEnvelope::new(layout.expect("a layout")),
-                    LayoutOwner { origin, text },
+                    LayoutOwner {
+                        origin,
+                        text,
+                        language: Language::Strudel,
+                    },
                 ));
             };
             for pane in [1, 2] {
@@ -3286,6 +3313,7 @@ mod tests {
                     scene: id,
                     editor_revision: revision,
                     source,
+                    language: Language::Strudel,
                     launch: Launch::Quantised { unit_cycles: 1.0 },
                     rewind: false,
                     record: false,
@@ -3575,6 +3603,7 @@ mod tests {
                     scene: owner.0,
                     editor_revision: owner.1,
                     source: Arc::from(scene.editor.source()),
+                    language: Language::Strudel,
                     launch: Launch::Now,
                     rewind: false,
                     record: false,

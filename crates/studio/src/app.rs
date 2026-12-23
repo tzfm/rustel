@@ -1362,6 +1362,8 @@ struct App {
     evaluated_source: Option<Arc<str>>,
     /// Permissions delivered with the layout for this source.
     evaluated_origin: rustel_runtime::ScoreOrigin,
+    /// The language of the text behind `installed_revision`.
+    installed_language: rustel_runtime::Language,
     visual_replay_block: Option<ReplayBlock>,
     /// The scene the engine's layout came from. Decorations belong to it.
     audible_scene: Option<SceneId>,
@@ -2047,6 +2049,7 @@ impl App {
             visual_replay_block: None,
             evaluated_source,
             evaluated_origin: rustel_runtime::ScoreOrigin::Shared,
+            installed_language: rustel_runtime::Language::Strudel,
             audible_scene,
             evaluation_revisions,
             installed_revision: None,
@@ -2993,6 +2996,7 @@ mod tests {
                     crate::engine::LayoutOwner {
                         origin: rustel_runtime::ScoreOrigin::Own,
                         text: crate::engine::LayoutText::Score,
+                        language: rustel_runtime::Language::Strudel,
                     },
                 )
             }
