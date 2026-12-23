@@ -2846,8 +2846,10 @@ pub(super) fn play_live(
                 && link_playing_sent == Some(true)
                 && playing
             {
-                // A stop elsewhere in the session is a stop here too.
+                // A stop elsewhere in the session is a stop here too, and
+                // no failure of this run.
                 session.transport().stop();
+                break Ok(());
             }
         }
         #[cfg(any(

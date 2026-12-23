@@ -167,10 +167,11 @@ already running and takes its tempo and grid. A participant that starts
 after rustel joins the rustel session the same way.
 
 A session that is playing starts rustel, and a session that stops stops it.
-When rustel starts or stops, the session is told the same. A tempo from a
-fresh evaluation is given to the session, and a tempo change made elsewhere
-is followed. The Link session and the MIDI clock in do not run at the same
-time: join the session, and the clock in is released.
+When rustel starts or stops, the session is told the same: `rustel play
+--link` starts a stopped session. A run that the session stops ends with exit
+status 0. A tempo from a fresh evaluation is given to the session, and a tempo
+change made elsewhere is followed. The Link session and the MIDI clock in do
+not run at the same time: join the session, and the clock in is released.
 
 macOS asks once, the first time, to let rustel take incoming network
 connections. Answer yes: that is what lets the other participants reach it.

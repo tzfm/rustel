@@ -612,7 +612,7 @@ impl Actor {
                 their_session.host_offset,
             );
             if join {
-                self.session.join(&their_session);
+                self.session.join(&their_session, host_now);
                 self.ours_measured = Some(at);
                 self.founder_seen = Some(at);
                 self.announce_now = true;
@@ -1325,7 +1325,7 @@ mod tests {
     fn a_member_whose_founder_is_gone_refounds_where_the_grid_stands() {
         let mut actor = actor();
         let founder = random_id();
-        actor.session.join(&found_session(founder, 90.0, 3.0));
+        actor.session.join(&found_session(founder, 90.0, 3.0), 0);
         actor.founder_seen = Some(Instant::now());
         let timeline = actor.session.timeline;
         actor.refound_without_a_founder(Instant::now() + FOUNDER_GRACE - Duration::from_secs(1));
@@ -1356,7 +1356,7 @@ mod tests {
             let mut foreign = found_session(random_id(), 120.0, 0.0);
             foreign.timeline = bad_timeline;
             let mut joined = actor.session;
-            joined.join(&foreign);
+            joined.join(&foreign, 0);
             assert_eq!(joined.timeline, initial_timeline);
         }
 

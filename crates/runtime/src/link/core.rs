@@ -101,14 +101,20 @@ impl Session {
     }
 
     /// Stand in a session another participant founded, on its grid and
-    /// its clock.
-    pub fn join(&mut self, session: &Session) {
+    /// its clock. `host` is this machine's time now. Joining stops nobody:
+    /// a participant that plays starts a stopped session, as it does when
+    /// it starts after it joined.
+    pub fn join(&mut self, session: &Session, host: i64) {
+        let playing = self.start_stop.playing;
         self.id = session.id;
         if super::wire::valid_micros_per_beat(session.timeline.micros_per_beat) {
             self.timeline = session.timeline;
         }
         self.start_stop = session.start_stop;
         self.host_offset = session.host_offset;
+        if playing && !session.start_stop.playing {
+            self.set_playing(true, self.ghost_at(host));
+        }
     }
 
     /// Found the session stood in, keeping the grid where it is: the
@@ -289,11 +295,30 @@ mod tests {
         let mut theirs = Session::found([7; 8], 120.0, 0.0, 5_000_000_000);
         theirs.host_offset = 1_234_567;
         theirs.initiate_tempo(96.0, 5_500_000_000);
-        ours.join(&theirs);
+        ours.join(&theirs, 0);
         assert_eq!(ours.id, theirs.id);
         assert_eq!(ours.timeline, theirs.timeline);
         assert_eq!(ours.host_offset, 1_234_567);
         assert_eq!(ours.ghost_at(1_000), 1_235_567);
+    }
+
+    #[test]
+    fn a_playing_participant_starts_the_stopped_session_it_joins() {
+        let mut stopped = Session::found([7; 8], 120.0, 0.0, GHOST);
+        stopped.set_playing(false, GHOST + 10);
+
+        let mut idle = session_at_120();
+        idle.join(&stopped, GHOST + 20);
+        assert_eq!(idle.start_stop, stopped.start_stop);
+
+        let mut playing = session_at_120();
+        playing.set_playing(true, GHOST);
+        playing.join(&stopped, GHOST + 20);
+        assert!(playing.start_stop.playing, "it plays on");
+        assert!(
+            stopped.observe_start_stop(playing.start_stop),
+            "the session hears the start"
+        );
     }
 
     #[test]
