@@ -1203,6 +1203,14 @@ pub struct ClockStatus {
     pub link: Option<rustel_runtime::link::LinkStatus>,
 }
 
+impl ClockStatus {
+    /// The port whose clock sets the tempo now. A clock in that is silent, or
+    /// that hears this studio's own clock out, sets none.
+    pub fn leader(&self) -> Option<&str> {
+        self.external_bpm.and(self.in_port.as_deref())
+    }
+}
+
 /// A launch that is armed, as the interface sees it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LaunchInfo {

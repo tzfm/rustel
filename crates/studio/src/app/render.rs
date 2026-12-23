@@ -739,7 +739,7 @@ impl App {
         let following = self
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| snapshot.clock.in_port.is_some());
+            .is_some_and(|snapshot| snapshot.clock.leader().is_some());
         let overridden_ranges = self
             .panes
             .iter()

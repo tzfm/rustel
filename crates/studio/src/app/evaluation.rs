@@ -7,7 +7,7 @@
 //! engine refusals into the short error line shown in the footer.
 
 use super::*;
-use crate::engine::LayoutText;
+use crate::engine::{ClockStatus, LayoutText};
 use rustel_transpiler::Language;
 
 pub(super) const MAX_EVALUATION_REVISIONS: usize = 16;
@@ -1822,12 +1822,9 @@ impl App {
                     // what sounds over the score.
                     if !sent.as_ref().is_some_and(|sent| sent.preview) {
                         self.status = stage.to_owned();
-                        if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock)
-                        {
-                            let source = clock.in_port.clone();
-                            if let Some(source) = source {
-                                self.status = format!("updated - following {source} for tempo");
-                            }
+                        let clock = self.snapshot.as_ref().map(|snapshot| &snapshot.clock);
+                        if let Some(source) = clock.and_then(ClockStatus::leader) {
+                            self.status = format!("updated - following {source} for tempo");
                         }
                     }
                     self.log.push(
