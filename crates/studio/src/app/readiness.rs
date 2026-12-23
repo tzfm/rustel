@@ -254,12 +254,8 @@ impl App {
                 && !lint_has_problems(&result)
                 && self.scenes.current().id == result.scene
                 && self.editor().revision() == result.revision
-                && rejection_of(&self.editor().source(), &previous.diagnostics).is_some_and(
-                    |reason| {
-                        self.status
-                            == format!("refused - {reason} · the last good score keeps playing")
-                    },
-                )
+                && rejection_of(&self.editor().source(), &previous.diagnostics)
+                    .is_some_and(|reason| self.status.starts_with(&format!("refused - {reason}")))
         });
         let changed = previous != Some(&result);
         let scene = result.scene;
@@ -315,7 +311,7 @@ impl App {
         {
             self.update_failure = None;
             self.clear_error(ErrorOwner::Evaluation);
-            if status_only_refusal || self.status == super::evaluation::UPDATE_REFUSED {
+            if status_only_refusal || self.status.starts_with(super::evaluation::UPDATE_REFUSED) {
                 self.status = "ready".into();
             }
         }

@@ -195,7 +195,9 @@ pub(super) struct ReplayBlock {
 /// The footer while an update is with the engine.
 const EVALUATING: &str = "evaluating on the native engine…";
 /// The footer once the engine refuses that update.
-pub(super) const UPDATE_REFUSED: &str = "update refused - the last good score keeps playing";
+pub(super) const UPDATE_REFUSED: &str = "update refused";
+/// The same, while a score plays.
+const UPDATE_REFUSED_PLAYING: &str = "update refused - the last good score keeps playing";
 /// The footer while an installed update waits for its cutover.
 pub(super) const UPDATE_SWAPS_IN: &str = "updated - swaps in on the next cycle";
 /// The footer once that update is the one playing.
@@ -402,10 +404,22 @@ impl App {
         }
         self.status = match prebake {
             Some(_) => format!("refused - {reason} · the setup was not applied"),
-            None => format!("refused - {reason} · the last good score keeps playing"),
+            None if self.is_playing() => {
+                format!("refused - {reason} · the last good score keeps playing")
+            }
+            None => format!("refused - {reason}"),
         };
         self.update_failure = Some((id, revision));
         true
+    }
+
+    /// The footer for an update that the engine refuses.
+    fn update_refused_line(&self) -> &'static str {
+        if self.is_playing() {
+            UPDATE_REFUSED_PLAYING
+        } else {
+            UPDATE_REFUSED
+        }
     }
 
     /// Evaluate the focused tab with the launch options of a gesture. The
@@ -1897,7 +1911,7 @@ impl App {
                     // The line that said the update was on its way is over.
                     // A status another message has already replaced stays.
                     if self.status == EVALUATING {
-                        self.status = UPDATE_REFUSED.into();
+                        self.status = self.update_refused_line().into();
                     }
                 }
             }
@@ -1953,7 +1967,7 @@ impl App {
         } else if let Some(footer) = refused {
             self.errors.set(ErrorOwner::Evaluation, footer);
             self.update_refused(awaited.text, awaited.request);
-            UPDATE_REFUSED
+            self.update_refused_line()
         } else if audible.is_some_and(|audible| audible > awaited.generation) {
             UPDATE_PLAYING
         } else {

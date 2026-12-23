@@ -1539,7 +1539,8 @@ Errors and refusals:
   `knobs: zen has no docked furniture - leave zen for the column`. Use the
   status line.
 - A refused update keeps the last good score playing and says so:
-  `refused - {reason} · the last good score keeps playing`.
+  `refused - {reason} · the last good score keeps playing`. When nothing
+  plays, the line ends with the reason.
 
 ### 5.14 Mouse
 
