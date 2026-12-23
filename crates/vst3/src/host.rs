@@ -911,6 +911,14 @@ impl State {
         bundles
     }
 
+    /// True for a row that loads its own plugin only: a scan or a load gave
+    /// the class of the plugin. Another row loads its whole bundle, as the
+    /// load says which plugins the bundle has.
+    fn loads_alone(&self, row: usize) -> bool {
+        let entry = &self.entries[row];
+        !entry.class.is_empty() && self.scanned.contains_key(&entry.bundle)
+    }
+
     /// The number of the plugin of a row for the audio engine.
     fn number(row: usize) -> u32 {
         row as u32 + 1
@@ -1553,10 +1561,12 @@ impl State {
             return Some(index);
         }
         // A bundle can hold a plugin with a longer name than the bundle.
-        // Such a name is known only after the load, so a bundle not yet
-        // loaded is a candidate when its name is a part of the name wanted.
+        // Such a name is known only after the scan or the load, so a bundle
+        // with neither is a candidate when its name is a part of the name
+        // wanted.
         present()
             .filter(|(_, entry)| matches!(entry.stage, Stage::Found | Stage::Loading))
+            .filter(|(_, entry)| !self.scanned.contains_key(&entry.bundle))
             .filter(|(_, entry)| !entry.stem.is_empty() && wanted.contains(&entry.stem))
             .max_by_key(|(_, entry)| entry.stem.len())
             .map(|(index, _)| index)
@@ -2068,10 +2078,11 @@ impl Host {
 
     /// Reads the folders again, on the plugin thread: a folder on a slow
     /// disk does not hold the caller. New bundles join the list. A plugin
-    /// that failed gets a new try when its files changed, or when
-    /// [`Host::rescan`] empties the cache. A key whose last new try failed
-    /// waits no more: see [`Host::retry`]. Plugin numbers stay as they are.
-    /// [`Host::wait_idle`] returns after the read.
+    /// that failed gets a new try. A plugin with its fault in the cache gets
+    /// it only when its files changed, or when [`Host::rescan`] empties the
+    /// cache. A key whose last new try failed waits no more: see
+    /// [`Host::retry`]. Plugin numbers stay as they are. [`Host::wait_idle`]
+    /// returns after the read.
     pub fn scan(&self, folders: &[PathBuf]) {
         let folders = folders.to_vec();
         let host = self.clone();
@@ -2656,24 +2667,28 @@ impl Host {
         lines.flatten().collect()
     }
 
-    /// Loads the bundle of one row, if no load ran before. With `wait`,
-    /// returns after the load.
+    /// Loads the plugin of one row, if no load ran before: see
+    /// [`State::loads_alone`]. With `wait`, returns after the load.
     fn load(&self, index: usize, wait: bool) {
         // The stage changes and the job joins the line under one lock, so
         // a caller that waits behind this load finds the job in the line.
         let finished = {
             let mut state = self.state();
             if matches!(state.entries[index].stage, Stage::Found) {
-                // A bundle loads one time for all its plugins: each row of
-                // the bundle waits for this load.
-                let bundle = state.entries[index].bundle.clone();
-                for entry in &mut state.entries {
-                    if entry.bundle == bundle && matches!(entry.stage, Stage::Found) {
-                        entry.stage = Stage::Loading;
+                let alone = state.loads_alone(index);
+                if alone {
+                    state.entries[index].stage = Stage::Loading;
+                } else {
+                    // Each row of the bundle waits for this load.
+                    let bundle = state.entries[index].bundle.clone();
+                    for entry in &mut state.entries {
+                        if entry.bundle == bundle && matches!(entry.stage, Stage::Found) {
+                            entry.stage = Stage::Loading;
+                        }
                     }
                 }
                 let host = self.clone();
-                Some(self.enqueue(move || host.finish_load(bundle)))
+                Some(self.enqueue(move || host.finish_load(index, alone)))
             } else {
                 None
             }
@@ -2687,12 +2702,44 @@ impl Host {
         }
     }
 
-    /// Loads a bundle in this process and stores its plugins. Runs on the
-    /// plugin thread.
-    fn finish_load(&self, bundle: PathBuf) {
+    /// Loads the plugin of a row in this process and stores it. The whole
+    /// bundle loads when `alone` is false, and when its files changed since
+    /// the read of its plugins. Runs on the plugin thread.
+    fn finish_load(&self, row: usize, alone: bool) {
         let start = Instant::now();
+        let (bundle, class, read, module) = {
+            let state = self.state();
+            let Entry { bundle, class, .. } = &state.entries[row];
+            // A load in front of this one in the line loaded the plugin.
+            if !matches!(state.entries[row].stage, Stage::Loading) {
+                return;
+            }
+            let module = state.entries.iter().find_map(|entry| match &entry.stage {
+                Stage::Ready(plugin) if entry.bundle == *bundle => Some(Arc::clone(&plugin.module)),
+                _ => None,
+            });
+            let read = state.scanned.get(bundle).copied();
+            (bundle.clone(), class.clone(), read, module)
+        };
         let stamp = cache::stamp(&bundle);
-        let loaded = contained("load", || load_bundle(&bundle, &mut |_| {}));
+        let alone = alone && read == Some(stamp);
+        let loaded = contained("load", || {
+            if alone {
+                let plugin = load_one(&bundle, module, &class)?;
+                Ok((vec![plugin], Vec::new()))
+            } else {
+                load_bundle(&bundle, &mut |_| {})
+            }
+        });
+        // The rows that wait for this load.
+        let waits = |index: usize, entry: &Entry| {
+            let of_load = if alone {
+                index == row
+            } else {
+                entry.bundle == bundle
+            };
+            of_load && matches!(entry.stage, Stage::Loading)
+        };
         let loaded = loaded.map(|(mut plugins, failed): (Vec<Plugin>, Vec<Scanned>)| {
             for plugin in &mut plugins {
                 plugin.load_time = start.elapsed();
@@ -2722,14 +2769,14 @@ impl Host {
                 }
                 // A row from an earlier load with no plugin in the bundle
                 // now: the file changed.
-                for entry in &mut state.entries {
-                    if entry.bundle == bundle && matches!(entry.stage, Stage::Loading) {
+                for (index, entry) in state.entries.iter_mut().enumerate() {
+                    if waits(index, entry) {
                         entry.stage = Stage::Failed("the bundle has no such plugin now".into());
                     }
                 }
                 // The next start has the plugins of the bundle by name.
                 state.scanned.insert(bundle.clone(), stamp);
-                let stored = state.cache.store(&bundle, stamp, &scanned);
+                let stored = !alone && state.cache.store(&bundle, stamp, &scanned);
                 // The rows are ready now, and the files of their preset
                 // folders come below: until then a preset of the bundle has
                 // no answer, and not a false miss. The mark goes also in a
@@ -2768,8 +2815,8 @@ impl Host {
             // to each call of a score. A line here would say the fault a
             // second time.
             Err(error) => {
-                for entry in &mut state.entries {
-                    if entry.bundle == bundle && matches!(entry.stage, Stage::Loading) {
+                for (index, entry) in state.entries.iter_mut().enumerate() {
+                    if waits(index, entry) {
                         entry.stage = Stage::Failed(error.clone());
                     }
                 }
@@ -2780,7 +2827,7 @@ impl Host {
     /// Unloads each plugin bundle with no plugin in `keep` and no running
     /// copy, on the plugin thread. `keep` holds plugin names as a score
     /// writes them. A copy that was prepared for a plugin not in `keep`
-    /// ends too. The next use of an unloaded plugin loads its bundle again.
+    /// ends too. The next use of an unloaded plugin loads it again.
     pub fn unload_unused(&self, keep: &[String]) {
         let keep = keep.to_vec();
         let host = self.clone();
@@ -4532,13 +4579,8 @@ pub(crate) fn load_bundle(
     let mut failed = Vec::new();
     for class in classes {
         progress(&class.name);
-        // The copy of the load plays no block, so its flag of restarts is
-        // its own.
-        let loaded = Loaded::new(Arc::clone(&module), &class, Arc::default());
-        match loaded.map(|loaded| (loaded.params(), loaded.midi_mappings())) {
-            Ok((params, midi_ccs)) => {
-                plugins.push(Plugin::new(Arc::clone(&module), class, params, midi_ccs))
-            }
+        match load_class(&module, &class) {
+            Ok(plugin) => plugins.push(plugin),
             Err(fault) => failed.push(scanned(&class, Some(fault))),
         }
     }
@@ -4546,6 +4588,35 @@ pub(crate) fn load_bundle(
         Some(first) if plugins.is_empty() => Err(first.fault.clone().unwrap_or_default()),
         _ => Ok((plugins, failed)),
     }
+}
+
+/// Loads the plugin of a bundle with the class `class`, as text. `module` is
+/// the library of the bundle when another plugin of it is loaded: a library
+/// starts one time for all its plugins. Runs on the plugin thread.
+fn load_one(bundle: &Path, module: Option<Arc<Module>>, class: &str) -> Result<Plugin, String> {
+    let module = match module {
+        Some(module) => module,
+        None => Arc::new(Module::load(bundle)?),
+    };
+    let mut classes = module.classes().into_iter();
+    let class = classes.find(|info| info.id_text() == class);
+    load_class(&module, &class.ok_or("the bundle has no such plugin now")?)
+}
+
+/// Loads one plugin of a library and reads its parameters. Runs on the
+/// plugin thread.
+fn load_class(module: &Arc<Module>, class: &ClassInfo) -> Result<Plugin, String> {
+    // The copy of the load plays no block, so its flag of restarts is its
+    // own.
+    let loaded = Loaded::new(Arc::clone(module), class, Arc::default())?;
+    let (params, midi_ccs) = (loaded.params(), loaded.midi_mappings());
+    drop(loaded);
+    Ok(Plugin::new(
+        Arc::clone(module),
+        class.clone(),
+        params,
+        midi_ccs,
+    ))
 }
 
 /// Makes one running plugin. `preset` is the content of a preset file. With

@@ -415,20 +415,25 @@ that is not ready prints one `waiting:` line, and the last score plays on.
 `Updated` follows when the save plays. In a replay of a session tape, no save
 waits for its plugin copies.
 
+A bundle can hold many plugins, and only the plugins that a score names load.
+A bundle with no scan yet loads all its plugins the first time.
+
 Memory grows with the number of chains. The Studio memory viewer lists each
-loaded plugin with its copies and its load time. A bundle loads as one, with
-all its plugins. The plugins with a copy come first, and the list leaves the
-others out when it has no room for them. The row of a plugin with a
-latency above 0 also shows the largest latency of its copies since the plugin
-loaded, as `latency 1024 samples`. The last copy of each preset at each
-sample rate counts, also after the copy ends. `rustel vst` shows no latency,
-because it loads no plugin copy. At the cleanup of unused
-samples, Studio unloads a plugin that no chain of the score has and no open
-tab names. While the score plays, the plugin of a lane you remove
-unloads a few seconds after its chains end, not at the next Stop. The chains keep their plugins also after a Stop, so a plugin from
-a prebake, an import or a name the score computes stays loaded. A plugin
-call in a tab names its plugin, also with a part of the name. Another string
-names a plugin only with its whole name, as in `const fx = 'ott'`.
+loaded plugin with its copies and its load time. The plugins with a copy come
+first, and the list leaves the others out when it has no room for them. The
+row of a plugin with a latency above 0 also shows the largest latency of its
+copies since the plugin loaded, as `latency 1024 samples`. The last copy of
+each preset at each sample rate counts, also after the copy ends. `rustel vst`
+shows no latency, because it loads no plugin copy.
+
+At the cleanup of unused samples, Studio unloads a plugin that no chain of the
+score has and no open tab names. The plugins of a bundle unload together, when
+the score uses none of them. While the score plays, the plugin of a lane you
+remove unloads a few seconds after its chains end, not at the next Stop. The
+chains keep their plugins also after a Stop, so a plugin from a prebake, an
+import or a name the score computes stays loaded. A plugin call in a tab names
+its plugin, also with a part of the name. Another string names a plugin only
+with its whole name, as in `const fx = 'ott'`.
 
 The reverb and the delay of a chain sit in front of its effects, so the
 reverb and the echoes go through the latency of the effects with the dry
@@ -518,9 +523,9 @@ before you play a plugin you do not trust.
 A bundle with a fault at the scan stays off until a rescan or new files. In a
 bundle with several plugins, a plugin that does not start at the scan stays
 off the same way. A bundle that does not load stays off with its reason on
-its row, and each call of its plugin gives the reason as a warning. The next
-scan gives it a new try. `rustel play` runs no scan, so such a bundle stays
-off to the end of the run.
+its row, and each call of its plugin gives the reason as a warning. So does a
+plugin of a bundle that does not load after its scan. The next scan gives them
+a new try. `rustel play` runs no scan, so they stay off to the end of the run.
 
 A missing preset is no fault. Studio refuses an update with a preset name no
 file of the plugin has: save the file in a preset folder, then update again.
