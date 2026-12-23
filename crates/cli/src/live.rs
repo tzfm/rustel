@@ -2126,12 +2126,11 @@ pub(super) fn play_live(
     if link_session.is_some() || clock_in_owns {
         session.set_pattern_tempo(false);
     }
-    let mut link_followed_at = Instant::now() - rustel_runtime::midi_clock::FOLLOW_INTERVAL;
     let mut link_tempo_sets = session.score_tempo_sets();
+    // One outside clock leads at a time: `--link` refuses `--midi-clock-in`.
+    let mut follower = rustel_runtime::midi_clock::Follower::default();
     let mut link_playing_sent = None;
     let mut link_seen_playing = None;
-    #[cfg(feature = "midi")]
-    let mut clock_followed_at = Instant::now();
     #[cfg(feature = "midi")]
     let mut clock_locked = false;
     // The clock has led the tempo since the score's own tempo last played.
@@ -2720,10 +2719,10 @@ pub(super) fn play_live(
         // happen once a pass: the follower rate-limits itself, and the sender
         // schedules to a horizon a little ahead of now.
         #[cfg(feature = "midi")]
-        if let Some(follower) = clock_in.as_ref() {
+        if let Some(clock) = clock_in.as_ref() {
             let now_instant = Instant::now();
             // A clock that was told to stop is dropped, though it still ticks.
-            let estimate = follower.estimate(now_instant).filter(|heard| heard.running);
+            let estimate = clock.estimate(now_instant).filter(|heard| heard.running);
             clock_led |= estimate.is_some();
             // A dropped clock leads no more, unless Link does. Stopped, the
             // score's tempo waits for the next play.
@@ -2744,22 +2743,21 @@ pub(super) fn play_live(
                 output.event(
                     LiveDetail::Essential,
                     serde_json::json!({
-                        "midi_clock": { "status": "lost", "port": follower.port() }
+                        "midi_clock": { "status": "lost", "port": clock.port() }
                     }),
                 );
             }
-            if let Some(estimate) = estimate
+            let now = device.clock_seconds();
+            let step = if let Some(estimate) = estimate
                 && !session.transport().is_stopped()
-                && now_instant.duration_since(clock_followed_at)
-                    >= rustel_runtime::midi_clock::FOLLOW_INTERVAL
             {
-                clock_followed_at = now_instant;
-                let now = device.clock_seconds();
-                let (steer, locked) = rustel_runtime::midi_clock::steer(
-                    estimate,
-                    session.cycle_at_time(now),
-                    session.cps(),
-                );
+                let cycle_now = session.cycle_at_time(now);
+                follower.read(estimate, cycle_now, session.cps(), now_instant)
+            } else {
+                follower = rustel_runtime::midi_clock::Follower::default();
+                None
+            };
+            if let Some((steer, locked)) = step {
                 if locked != clock_locked {
                     clock_locked = locked;
                     output.event(
@@ -2767,7 +2765,7 @@ pub(super) fn play_live(
                         serde_json::json!({
                             "midi_clock": {
                                 "status": if locked { "locked" } else { "lost" },
-                                "port": follower.port(),
+                                "port": clock.port(),
                             }
                         }),
                     );
@@ -2807,19 +2805,15 @@ pub(super) fn play_live(
                 running: true,
                 positioned: true,
             };
-            let now_instant = Instant::now();
-            if !session.transport().is_stopped()
-                && now_instant.duration_since(link_followed_at)
-                    >= rustel_runtime::midi_clock::FOLLOW_INTERVAL
-            {
-                link_followed_at = now_instant;
+            if !session.transport().is_stopped() {
                 let now = device.clock_seconds();
-                let (steer, _) = rustel_runtime::midi_clock::steer(
+                let step = follower.read(
                     estimate,
                     session.cycle_at_time(now),
                     session.cps(),
+                    Instant::now(),
                 );
-                if let rustel_runtime::midi_clock::Steer::To { cps, cycle } = steer {
+                if let Some((rustel_runtime::midi_clock::Steer::To { cps, cycle }, _)) = step {
                     session.retime(now, cps, cycle);
                     if let Ok(Some((before, after))) = session.requery_active_at(now) {
                         producer.arm_control_requery(before, after);

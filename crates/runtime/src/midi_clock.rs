@@ -386,8 +386,11 @@ pub const FOLLOW_INTERVAL: Duration = Duration::from_millis(200);
 const JUMP_CYCLES: f64 = 0.25;
 /// How far one step bends the tempo towards the clock.
 const MAX_BEND: f64 = 0.03;
-/// Tempo and phase both within this and the scheduler is already there.
+/// Two tempos this close are the same.
 const LOCK_TEMPO: f64 = 0.0005;
+/// How far the phase may be off while the scheduler runs at the clock's
+/// tempo. A bend goes on past it until the phase agrees, so a phase at this
+/// edge does not start and end a bend on each step.
 const LOCK_PHASE: f64 = 0.003;
 /// A steer that moved this little counts as locked to the interface.
 const LOCKED_PHASE: f64 = 0.02;
@@ -419,15 +422,81 @@ fn phase_error(wanted: f64, actual: f64) -> f64 {
     error
 }
 
-/// Decide how to join `estimate` from where the scheduler is now, and whether
-/// that counts as locked. Bend the tempo a little while the phase is close,
-/// jump when it is far.
+/// Follows an outside clock at a steady pace. The studio and the live command
+/// follow with the same arithmetic, and neither has to restate it.
 ///
-/// Pure, and deliberately so: the studio and the live command follow the same
-/// clock with the same arithmetic, and neither has to restate the thresholds.
-/// Applying the decision needs `Session::retime` and a re-query, which only
-/// the caller has.
-pub fn steer(estimate: ClockEstimate, cycle_now: f64, cps_now: f64) -> (Steer, bool) {
+/// The device clock moves by one callback at a time, so one reading of the
+/// phase is off by up to a callback, a new amount each time. A step that took
+/// one reading would bend the tempo forever. It takes the mean of the readings
+/// over whole callbacks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Follower {
+    stepped_at: Option<Instant>,
+    /// The scheduler's cycle in the last reading.
+    cycle: f64,
+    /// The phase errors since the last step: the first, the sum of how far
+    /// each is from it, and their count. Close to half a cycle an error folds
+    /// to the other sign, and its distance to the first does not.
+    first_error: f64,
+    apart: f64,
+    readings: u32,
+}
+
+impl Follower {
+    /// Read where the scheduler is against the clock, on every turn. Once per
+    /// [`FOLLOW_INTERVAL`] this gives what the scheduler should do, and
+    /// whether that counts as locked. Applying it needs `Session::retime` and
+    /// a re-query, which only the caller has.
+    pub fn read(
+        &mut self,
+        estimate: ClockEstimate,
+        cycle_now: f64,
+        cps_now: f64,
+        now: Instant,
+    ) -> Option<(Steer, bool)> {
+        let error = if estimate.positioned {
+            phase_error(estimate.cycle, cycle_now)
+        } else {
+            0.0
+        };
+        // The first reading of a callback belongs to the next step.
+        let in_new_callback = std::mem::replace(&mut self.cycle, cycle_now) != cycle_now;
+        let due = self
+            .stepped_at
+            .is_none_or(|at| in_new_callback && now.duration_since(at) >= FOLLOW_INTERVAL);
+        let apart = phase_error(error, self.first_error);
+        if self.readings == 0 || apart.abs() > JUMP_CYCLES {
+            // A change this large is a new position of the clock or of the
+            // score, and the readings before it say nothing about it.
+            (self.first_error, self.apart, self.readings) = (error, 0.0, 1);
+        } else if !due {
+            self.apart += apart;
+            self.readings += 1;
+        }
+        if !due {
+            return None;
+        }
+        let error = self.first_error + self.apart / f64::from(self.readings);
+        *self = Self {
+            stepped_at: Some(now),
+            cycle: cycle_now,
+            ..Self::default()
+        };
+        Some(steer(estimate, error, cycle_now, cps_now))
+    }
+
+    /// Take the next step on the next reading: something else has set the
+    /// tempo.
+    pub fn hurry(&mut self) {
+        self.stepped_at = None;
+    }
+}
+
+/// Decide how to join `estimate` from where the scheduler is now, `error`
+/// cycles behind it, and whether that counts as locked. Bend the tempo a
+/// little while the phase is close, jump when it is far.
+fn steer(estimate: ClockEstimate, error: f64, cycle_now: f64, cps_now: f64) -> (Steer, bool) {
+    let same_tempo = |cps: f64| (cps / cps_now.max(1e-9) - 1.0).abs() < LOCK_TEMPO;
     // A clock joined mid-run has a tempo but no declared position, so there
     // is no phase to agree with: match its rate and leave the score's own
     // position alone rather than jumping onto a count that began at an
@@ -451,22 +520,32 @@ pub fn steer(estimate: ClockEstimate, cycle_now: f64, cps_now: f64) -> (Steer, b
             false,
         );
     }
-    let error = phase_error(estimate.cycle, cycle_now);
-    let jump = error.abs() > JUMP_CYCLES;
-    let cps = if jump {
+    if same_tempo(estimate.cps) && error.abs() < LOCK_PHASE {
+        return (Steer::Hold, true);
+    }
+    let locked = error.abs() < LOCKED_PHASE;
+    if error.abs() > JUMP_CYCLES {
+        let steer = Steer::To {
+            cps: estimate.cps,
+            cycle: cycle_now + error,
+        };
+        return (steer, locked);
+    }
+    let bend = (error * 0.5).clamp(-MAX_BEND, MAX_BEND);
+    let cps = if bend.abs() < LOCK_TEMPO {
         estimate.cps
     } else {
-        estimate.cps * (1.0 + (error * 0.5).clamp(-MAX_BEND, MAX_BEND))
+        estimate.cps * (1.0 + bend)
     };
-    let tempo_off = (cps / cps_now.max(1e-9) - 1.0).abs();
-    if tempo_off < LOCK_TEMPO && error.abs() < LOCK_PHASE {
-        return (Steer::Hold, true);
+    // The bend that runs is still the right one.
+    if same_tempo(cps) {
+        return (Steer::Hold, locked);
     }
     let steer = Steer::To {
         cps,
-        cycle: if jump { cycle_now + error } else { cycle_now },
+        cycle: cycle_now,
     };
-    (steer, error.abs() < LOCKED_PHASE)
+    (steer, locked)
 }
 
 #[cfg(test)]
@@ -695,6 +774,13 @@ mod tests {
         }
     }
 
+    /// The step a follower takes on its first reading.
+    fn steer(estimate: ClockEstimate, cycle_now: f64, cps_now: f64) -> (Steer, bool) {
+        Follower::default()
+            .read(estimate, cycle_now, cps_now, Instant::now())
+            .expect("the first reading steps")
+    }
+
     #[test]
     fn the_follower_bends_a_close_phase_and_jumps_a_far_one() {
         let at = |cps: f64, cycle: f64| ClockEstimate {
@@ -741,6 +827,40 @@ mod tests {
                 assert_eq!(a, b, "the same phase error bends the same");
             }
             _ => panic!("both should bend"),
+        }
+    }
+
+    /// The device clock moves by one callback at a time. The follower sees
+    /// past those steps: it ends on the tempo of the clock, and then leaves
+    /// the scheduler alone.
+    #[test]
+    fn a_device_clock_in_callbacks_ends_on_the_clock_s_own_tempo() {
+        for buffer in [480_u32, 1024, 4096] {
+            let callback = f64::from(buffer) / 48_000.0;
+            let start = Instant::now();
+            let mut follower = Follower::default();
+            // The scheduler: its cycle at a device time, and its tempo.
+            let (mut device, mut cycle, mut cps) = (0.0, 0.004, 0.5);
+            let mut last_step = 0.0;
+            for turn in 0..30_000 {
+                let at = f64::from(turn) * 0.002;
+                let device_now = (at / callback).floor() * callback;
+                let cycle_now = cycle + (device_now - device) * cps;
+                let estimate = ClockEstimate {
+                    cps: 0.5,
+                    cycle: at * 0.5,
+                    running: true,
+                    positioned: true,
+                };
+                let now = start + Duration::from_secs_f64(at);
+                if let Some((Steer::To { cps: to, cycle: on }, _)) =
+                    follower.read(estimate, cycle_now, cps, now)
+                {
+                    (device, cycle, cps, last_step) = (device_now, on, to, at);
+                }
+            }
+            assert_eq!(cps, 0.5, "{buffer} frames");
+            assert!(last_step < 20.0, "{buffer} frames: a step at {last_step} s");
         }
     }
 

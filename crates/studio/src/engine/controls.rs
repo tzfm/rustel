@@ -219,6 +219,7 @@ impl StudioEngine {
     /// Follow MIDI clock from a port, or from none.
     pub fn set_clock_in(&mut self, port: Option<&str>) -> Result<(), String> {
         let released = self.clock_in.take().is_some();
+        self.follower = midi_clock::Follower::default();
         self.clock_locked = false;
         self.clock_external_cps = None;
         self.clock_led = false;
@@ -313,7 +314,7 @@ impl StudioEngine {
         }
     }
 
-    /// The MIDI clock in, unless Link is being followed instead.
+    /// The MIDI clock in.
     pub(super) fn follow_clock_in(&mut self) {
         let Some(clock) = self.clock_in.as_ref() else {
             return;
@@ -346,24 +347,20 @@ impl StudioEngine {
     /// re-query so the device hears the change. The arithmetic itself is
     /// shared with the live command, so both follow a clock identically.
     pub(super) fn steer_to(&mut self, estimate: ClockEstimate, now_instant: Instant) {
-        if !estimate.running
-            || now_instant.duration_since(self.clock_followed_at) < midi_clock::FOLLOW_INTERVAL
-        {
-            return;
-        }
-        self.clock_followed_at = now_instant;
-        if self.is_stopping() || self.session.transport().is_stopped() {
-            return;
-        }
-        let Some(live) = self.live.as_mut() else {
+        let stopped = self.is_stopping() || self.session.transport().is_stopped();
+        let Some(live) = self.live.as_mut().filter(|_| estimate.running && !stopped) else {
+            self.follower = midi_clock::Follower::default();
             return;
         };
         let now = live.device.clock_seconds();
-        let (steer, locked) = midi_clock::steer(
-            estimate,
-            self.session.cycle_at_time(now),
-            self.session.cps(),
-        );
+        let cycle_now = self.session.cycle_at_time(now);
+        let cps_now = self.session.cps();
+        let step = self
+            .follower
+            .read(estimate, cycle_now, cps_now, now_instant);
+        let Some((steer, locked)) = step else {
+            return;
+        };
         self.clock_locked = locked;
         let midi_clock::Steer::To { cps, cycle } = steer else {
             return;

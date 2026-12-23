@@ -38,10 +38,8 @@ impl super::StudioEngine {
         let link = Link::start(bpm, cycle).map_err(|error| format!("Link: {error}"))?;
         self.link = Some(link);
         self.link_playing_sent = None;
+        self.follower = midi_clock::Follower::default();
         self.update_pattern_tempo();
-        // The first turn may follow at once; a session just joined has
-        // a grid worth hearing immediately.
-        self.link_followed_at = Instant::now() - midi_clock::FOLLOW_INTERVAL;
         Ok(())
     }
 
@@ -70,26 +68,19 @@ impl super::StudioEngine {
     /// Retime the parked score onto the session's grid, at the same
     /// cadence the playing follow bends. `steer_to` declines a stopped
     /// transport, and rightly so; a parked grid can still be moved
-    /// without a sound. Whether the interval allowed it.
-    fn follow_link_stopped(&mut self, estimate: ClockEstimate) -> bool {
-        let now_instant = Instant::now();
-        if now_instant.duration_since(self.link_followed_at) < midi_clock::FOLLOW_INTERVAL {
-            return false;
-        }
-        self.link_followed_at = now_instant;
+    /// without a sound.
+    fn follow_link_stopped(&mut self, estimate: ClockEstimate) {
         let Some(live) = self.live.as_ref() else {
-            return true;
+            return;
         };
         let now = live.device.clock_seconds();
-        let (steer, _) = midi_clock::steer(
-            estimate,
-            self.session.cycle_at_time(now),
-            self.session.cps(),
-        );
-        if let midi_clock::Steer::To { cps, cycle } = steer {
+        let cycle_now = self.session.cycle_at_time(now);
+        let step = self
+            .follower
+            .read(estimate, cycle_now, self.session.cps(), Instant::now());
+        if let Some((midi_clock::Steer::To { cps, cycle }, _)) = step {
             self.session.retime(now, cps, cycle);
         }
-        true
     }
 
     /// Tell the session this studio started or stopped, once per change.

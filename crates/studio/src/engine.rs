@@ -1601,14 +1601,14 @@ pub struct StudioEngine {
     orbit_routing: [u8; rustel_audio::scalar::MAX_ORBITS],
     clock_out: Option<ClockOut>,
     clock_in: Option<ClockIn>,
-    clock_followed_at: Instant,
+    /// Follows the outside clock that leads: the clock in, or Link.
+    follower: midi_clock::Follower,
     clock_locked: bool,
     clock_external_cps: Option<f64>,
     /// The clock in has led the tempo since the score's own tempo last
     /// played, so a drop of it owes the score's tempo.
     clock_led: bool,
     link: Option<rustel_runtime::link::Link>,
-    link_followed_at: Instant,
     link_playing_sent: Option<bool>,
     /// Each pad's buttons as last read, for telling a press or a release
     /// from a value that was already there. Seeded at rest: a pad found
@@ -2037,12 +2037,11 @@ impl StudioEngine {
             orbit_routing: [0; rustel_audio::scalar::MAX_ORBITS],
             clock_out: None,
             clock_in: None,
-            clock_followed_at: Instant::now(),
+            follower: midi_clock::Follower::default(),
             clock_locked: false,
             clock_external_cps: None,
             clock_led: false,
             link: None,
-            link_followed_at: Instant::now(),
             link_playing_sent: None,
             #[cfg(feature = "gamepad")]
             gamepad_buttons_seen: [[0.0; rustel_core::gamepad::BUTTONS];

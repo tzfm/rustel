@@ -245,7 +245,7 @@ impl StudioEngine {
         // followed the next tick puts it straight back, not a fifth of a
         // second later.
         if self.clock_in.is_some() {
-            self.clock_followed_at = Instant::now() - midi_clock::FOLLOW_INTERVAL;
+            self.follower.hurry();
         }
         self.shield_evaluation()?;
         #[cfg(feature = "vst")]
