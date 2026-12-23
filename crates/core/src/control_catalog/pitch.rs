@@ -12,7 +12,7 @@ pub(super) const I: ControlRow = ControlRow {
             ReferenceParam {
                 name: "value",
                 r#type: "number | Pattern",
-                description: "",
+                description: "the degree, a whole number: a scale has no pitch between two degrees",
             },
         ],
         examples: &[

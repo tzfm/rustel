@@ -352,13 +352,13 @@ pub(super) const PAN: ControlRow = ControlRow {
 };
 
 pub(super) const ROOM: ControlRow = ControlRow {
-    names: &["room", "roomsize"],
+    names: &["room", "size"],
     aliases: &[],
     reference: ReferenceEntry {
         name: "room",
         synonyms: &[],
         summary: "Send a voice to its orbit's convolution reverb.",
-        description: "Absent by default; a positive room amount enables the send. Secondary room/IR controls alone do not enable it. The generated response defaults to roomsize(2), roomfade(0.1), roomlp(15000), and roomdim(1000). Offline rendering can replace it with a loaded ir sample; unavailable IR samples fall back to the generated response. Live device audio currently prepares generated responses only, so ir, irspeed, and irbegin do not select a custom live response. dry controls the separate direct-output level, default 1. These are effects on any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
+        description: "Absent by default; a positive room amount enables the send. Secondary room/IR controls alone do not enable it. The second number of `room(\"0.9:4\")` sets `size`, which the reverb does not read: set the size with roomsize. The generated response defaults to roomsize(2), roomfade(0.1), roomlp(15000), and roomdim(1000). Offline rendering can replace it with a loaded ir sample; unavailable IR samples fall back to the generated response. Live device audio currently prepares generated responses only, so ir, irspeed, and irbegin do not select a custom live response. dry controls the separate direct-output level, default 1. These are effects on any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
         params: &[
             ReferenceParam {
                 name: "level",
@@ -368,7 +368,7 @@ pub(super) const ROOM: ControlRow = ControlRow {
         ],
         examples: &[
             "s(\"bd sd [~ bd] sd\").room(\"<0 .2 .4 .6 .8 1>\")",
-            "s(\"bd sd [~ bd] sd\").room(\"<0.9:1 0.9:4>\")",
+            "s(\"bd sd [~ bd] sd\").room(.9).roomsize(\"<1 4>\")",
         ],
         tags: &["orbit", "audio"],
         no_autocomplete: false,

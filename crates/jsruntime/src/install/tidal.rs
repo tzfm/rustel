@@ -69,7 +69,7 @@ pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = 
         name: "tidal",
         synonyms: &[],
         summary: "Evaluates a TidalCycles / Haskell-style pattern snippet.",
-        description: "Parses and evaluates Haskell-style Tidal notation with curried function application, lambdas, `do` blocks, `let` and `where` bindings, `if`/`then`/`else`, tuples, list cons and concat (`:`, `++`), backtick infix application, negative arguments, `d1`..`d16` and `p \"name\"` lanes, operator sections, and Tidal combination operators (`$`, `&`, `.`, `#`, `>`, `+`, `-`, `*`, `/`, `|+`, `+|`, `|+|`, `~>`, `<~`, `<$>`). Use as a tagged template ``tidal`...` `` or function call `tidal('...')`.",
+        description: "Parses and evaluates Haskell-style Tidal notation with curried function application, lambdas, `do` blocks, `let` and `where` bindings, `if`/`then`/`else`, tuples, list cons and concat (`:`, `++`), backtick infix application, negative arguments, `d1`..`d16` and `p \"name\"` lanes, operator sections, and Tidal combination operators (`$`, `&`, `.`, `#`, `>`, `+`, `-`, `*`, `/`, `|+`, `+|`, `|+|`, `~>`, `<~`, `<$>`). A `d1` lane plays by itself: with `$:` before the template it plays twice. Use as a tagged template ``tidal`...` `` or function call `tidal('...')`.",
         params: &[
             rustel_core::reference::ReferenceParam {
                 name: "code",

@@ -258,23 +258,6 @@ fn graph_input_timing_preserves_outer_wholes() {
     );
 }
 
-/// A continuous input follows its signal through the cycle, as a control does.
-#[test]
-fn each_event_samples_a_continuous_graph_input() {
-    let runtime = runtime();
-    let haps = evaluate(
-        &runtime,
-        "note(\"c3 e3 g3 e3\").gain(sine.slow(4)).K(n(S(sine.slow(4))).out())",
-    );
-    let inputs: Vec<_> = haps.iter().map(|hap| output(&hap.value)[0]).collect();
-    let gains: Vec<_> = haps
-        .iter()
-        .map(|hap| hap.value.get("gain").and_then(Value::as_f64).expect("gain"))
-        .collect();
-    assert_eq!(inputs, gains);
-    assert!(gains.windows(2).all(|pair| pair[0] < pair[1]), "{gains:?}");
-}
-
 #[test]
 fn ordinary_callback_effects_do_not_resolve_a_graph_pitch() {
     let runtime = runtime();

@@ -816,10 +816,10 @@ pub(super) fn modulator_controls_with_samples(
             }
             // The distortion worklet, like the others, is only in the chain
             // when `distort` or `diode` is set. Its param is the raw amount;
-            // the worklet takes expm1 of it per sample. `diode` names the same
-            // worklet on the diode algorithm, so it finds no param on another
-            // one.
-            "distort" | "diode" => {
+            // the worklet takes expm1 of it per sample. `distorttype` names
+            // that param too. `diode` names the same worklet on the diode
+            // algorithm, so it finds no param on another one.
+            "distort" | "distorttype" | "diode" => {
                 let distort = distort_controls(object).ok().flatten()?;
                 if control == "diode" && distort.algorithm != diode_algorithm() {
                     return None;

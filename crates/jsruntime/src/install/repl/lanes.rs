@@ -60,9 +60,6 @@ fn collect<'js>(
         .filter(|number| *number >= 0.0 && number.fract() == 0.0)
         .map(|number| format!("#{}", number as u64));
     let quieted = quieted(&ctx, &state, &this.0)?;
-    if tag.is_some() {
-        drop_named(&ctx, &state, quieted.as_ref().unwrap_or(&this.0))?;
-    }
     let mut id = js_util::argument(&ctx, &args.0, 0);
     if let Some(name) = id.as_string() {
         let mut name = name.to_string()?;
@@ -97,27 +94,6 @@ fn collect<'js>(
     let tags: rquickjs::Object = state.get(TAGS)?;
     tags.set(id, tag)?;
     Ok(this.0)
-}
-
-/// Drops each lane that the score made of `pattern` with `.p(name)`. Under a
-/// label, as in `$: s("bd").p("x")`, the pattern is the lane of the label and
-/// plays once. The label then also mutes it or plays it solo.
-fn drop_named<'js>(
-    ctx: &Ctx<'js>,
-    state: &rquickjs::Array<'js>,
-    pattern: &rquickjs::Value<'js>,
-) -> rquickjs::Result<()> {
-    let patterns: rquickjs::Object = state.get(PATTERNS)?;
-    let tags: rquickjs::Object = state.get(TAGS)?;
-    for entry in patterns.props::<String, rquickjs::Value>() {
-        let (name, lane) = entry?;
-        if js_util::strict_equal(ctx, &lane, pattern)
-            && tags.get::<_, Option<String>>(name.as_str())?.is_none()
-        {
-            patterns.remove(name)?;
-        }
-    }
-    Ok(())
 }
 
 /// The pattern of the `.q()` right before this lane call, when the lane

@@ -1470,7 +1470,7 @@ mod tests {
             (matrix, "fmh8", Some((ModTarget::FmFreq(7), 330.0))),
             (matrix, "fmi8", None),
             (diode, "diode", Some((ModTarget::Distort, 2.0))),
-            (diode, "distorttype", None),
+            (diode, "distorttype", Some((ModTarget::Distort, 2.0))),
             (pair, "distort", Some((ModTarget::Distort, 2.0))),
             (pair, "distortvol", Some((ModTarget::DistortVol, 0.5))),
             (r#""distort": 2"#, "diode", None),

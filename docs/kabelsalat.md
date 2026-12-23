@@ -20,6 +20,7 @@ have independent oscillators, envelopes, noise generators and delay lines.
 Double-quoted mini-notation inside `K` becomes a graph input. `S(pattern)`
 lifts an existing pattern expression into the same input list. Each event
 receives numeric values. Ordinary JavaScript arithmetic works on them.
+A signal such as `sine` gives one value for each cycle, the one at its start.
 A slider goes in as a pattern too: `lpf(S(slider(0.5)))`.
 
 ```javascript

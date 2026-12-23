@@ -47,9 +47,9 @@ fn build<'js>(
             "KabelSalat source or input limit exceeded",
         ));
     }
-    // A list with no whole, so that each event samples a continuous input at
-    // its own time.
-    let mut inputs = rustel_core::steady(Value::list(Vec::new()));
+    // A list with the cycle as its whole: a signal such as `sine` gives one
+    // value for each cycle.
+    let mut inputs = rustel_core::pure(Value::list(Vec::new()));
     for argument in args.iter().skip(1) {
         let (pattern, owner) = reify_bridged(&ctx, argument)?;
         sidecars.push(owner);

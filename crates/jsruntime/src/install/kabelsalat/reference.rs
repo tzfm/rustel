@@ -1285,7 +1285,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         [],
         "inputs",
         "Lift a pattern into a numeric KabelSalat event input.",
-        "Inside a K() callback, the score transpiler evaluates this pattern outside the graph and substitutes its numeric event value. Use it to pattern graph parameters. pat exposes the lifted values by index. This special form is not a runtime graph constructor.",
+        "Inside a K() callback, the score transpiler evaluates this pattern outside the graph and substitutes its numeric event value. Use it to pattern graph parameters. A signal such as sine gives one value for each cycle, the one at its start. pat exposes the lifted values by index. This special form is not a runtime graph constructor.",
         [param!(
             "pattern",
             "Pattern | string | number",
