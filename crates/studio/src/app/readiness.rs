@@ -655,12 +655,19 @@ impl App {
             .diagnostics
             .iter()
             .find(|diagnostic| diagnostic.level != LintLevel::Note)?;
-        let location = scene
-            .editor
-            .map_range_since(result.revision, diagnostic.from..diagnostic.to)
-            .and_then(|range| {
-                let document = scene.editor.document();
-                let at = ByteOffset(range.start);
+        let document = scene.editor.document();
+        // A problem at the end of the text covers no characters, so it has a place and no range.
+        let at = if result.revision == document.revision() {
+            Some(diagnostic.from)
+        } else {
+            scene
+                .editor
+                .map_range_since(result.revision, diagnostic.from..diagnostic.to)
+                .map(|range| range.start)
+        };
+        let location = at
+            .map(ByteOffset)
+            .and_then(|at| {
                 let line = document.line_of(at).ok()?;
                 let column = document
                     .slice(document.line_start(line)..at)
