@@ -71,8 +71,9 @@ fn vim_modes_and_commands_stay_visible_beside_a_diagnostic() {
             studio.type_text(keys);
             let rows = studio.rows();
             assert!(
-                rows.iter()
-                    .any(|row| row.contains(&format!("VIM {label}")) && row.contains("✗ Expected")),
+                rows.iter().any(
+                    |row| row.contains(&format!("VIM {label}")) && row.contains("✗ 1:10 · Exp")
+                ),
                 "{width} columns, {label}:\n{}",
                 rows.join("\n")
             );
