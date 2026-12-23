@@ -1687,6 +1687,7 @@ struct InstrumentGain {
     /// The place of the pan from 0 to 1. A note with no pan has the
     /// middle, where the pan changes nothing.
     pan_at: crate::live_control::Ramp,
+    bus_send: BusSend,
     moved: InstrumentMove,
     /// The frame of the note at the output of the instrument: its frame plus
     /// the start delay of the note plus the latency of the instrument. See
@@ -1699,6 +1700,24 @@ struct InstrumentGain {
     /// The sends of the instrument wait that long in the send lines: see
     /// [`SendLines`].
     send_lead: u32,
+}
+
+/// The bus the last note of an instrument feeds, with its level there. The
+/// bus of the note before fades out while the instrument sounds.
+#[derive(Clone, Copy, Default)]
+struct BusSend {
+    bus: Option<u8>,
+    level: crate::live_control::Ramp,
+    before: Option<u8>,
+    fade: crate::live_control::Ramp,
+}
+
+/// What the instruments feed to the buses in one sub-block.
+#[derive(Default)]
+struct BusFeeds {
+    blocks: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
+    /// The buses with a feed, one bit for each.
+    fed: u16,
 }
 
 struct InstrumentGainChange {
@@ -1717,6 +1736,8 @@ struct InstrumentOutputs {
     /// bus, and those of them a plugin worker renders.
     submitted: u64,
     pooled: u64,
+    /// The instruments whose block is silent, one bit for each bus.
+    silent: u64,
     /// A shared instrument's latest onset controls its output and tail.
     gains: Vec<InstrumentGain>,
     filters: Vec<[FilterChain; 2]>,
@@ -1733,6 +1754,7 @@ struct InstrumentOutputs {
     /// The post gain of each frame of an instrument through its effects: the
     /// chain applies it after them.
     levels: Vec<[f32; crate::reverb::REVERB_BLOCK]>,
+    feeds: BusFeeds,
 }
 
 /// The chain an instrument goes on to through its effects.

@@ -265,6 +265,23 @@ fn plain_sample_voice(v: &Voice) -> bool {
     v.plain_base && !v.end.has_fade() && v.fm_state.as_deref().is_none_or(|s| s.quantum_skip == 0)
 }
 
+/// Puts the voices that are `first` before the others and keeps the order
+/// within each group. Gives their count.
+///
+/// By rotation rather than `sort_by_key`, which allocates a merge buffer above
+/// ~20 elements - not allowed on the audio callback. Already-ordered voices
+/// cost one no-op rotate each, which is the steady state.
+fn put_voices_first(voices: &mut [Voice], first: impl Fn(&Voice) -> bool) -> usize {
+    let mut count = 0;
+    for at in 0..voices.len() {
+        if first(&voices[at]) {
+            voices[count..=at].rotate_right(1);
+            count += 1;
+        }
+    }
+    count
+}
+
 /// The delay line of the room of the chain of `v`, when the delay send of
 /// the voice goes there: see [`ChainRoom`].
 #[inline]
@@ -4217,6 +4234,7 @@ impl ScalarBackend {
                         resonance: live_resonance,
                         pan: e.controls.pan,
                         pan_at: crate::live_control::Ramp::new(0, e.controls.pan.unwrap_or(0.5)),
+                        bus_send: BusSend::new(e.controls.bus, e.controls.busgain),
                         moved: InstrumentMove::new(self.next_voice_id + 1),
                         onset,
                         duration_secs: e.duration_secs,
@@ -4719,6 +4737,10 @@ impl ScalarBackend {
                     coarse_hold: [0.0; 2],
                     fx_mod_hold: FxParamHold::default(),
                 };
+                if e.controls.instrument.is_some() {
+                    // The output of the instrument feeds the bus: see `BusSend`.
+                    voice.controls.bus = None;
+                }
                 voice.plain_base = compute_plain_base(&voice);
                 // A voice of its cut group with a later musical onset chokes
                 // this one: see `choke_previous`.
@@ -4948,17 +4970,18 @@ impl ScalarBackend {
         // A voice that both sends and receives sorts with the receivers and
         // so sees whatever landed before it - that is a graph cycle, which
         // has no same-quantum answer anyway.
+        //
+        // An instrument that feeds a bus renders after its own notes and
+        // before the other voices, so its notes come first of all.
+        let mut instrument_notes = 0;
         if any_reads_bus {
-            // Stable partition by rotation rather than `sort_by_key`, which
-            // allocates a merge buffer above ~20 elements - not allowed on the
-            // audio callback. Already-ordered voices cost one no-op rotate
-            // each, which is the steady state.
-            let mut senders = 0;
-            for at in 0..self.voices.len() {
-                if !self.voices[at].reads_a_bus() {
-                    self.voices[senders..=at].rotate_right(1);
-                    senders += 1;
-                }
+            let senders = put_voices_first(&mut self.voices, |voice| !voice.reads_a_bus());
+            let effect_slots = crate::insert::EFFECT_CHAIN * crate::insert::MAX_INSERT_BUSES;
+            let instruments = inserts.get(effect_slots..).unwrap_or_default();
+            if instrument_outputs.feeding(instruments, start + frames as u64) != 0 {
+                instrument_notes = put_voices_first(&mut self.voices[..senders], |voice| {
+                    voice.instrument_bus.is_some()
+                });
             }
         }
 
@@ -5240,10 +5263,16 @@ impl ScalarBackend {
                 // Instruments can render while native voices produce their input,
                 // except instruments whose parameters are modulated by active
                 // voices (submitted right after the voice loop once modulator
-                // points are computed).
-                instrument_outputs.begin();
+                // points are computed). An instrument that feeds a bus renders in
+                // the voice loop, before the voices that hear the bus.
+                let feeding = if any_reads_bus {
+                    instrument_outputs.feeding(instruments, start + (sub_start + sub_len) as u64)
+                } else {
+                    0
+                };
+                instrument_outputs.begin(feeding);
                 for bus in 0..instruments.len() {
-                    if instrument_mod_buses & (1u64 << bus) != 0 {
+                    if (instrument_mod_buses | feeding) & (1u64 << bus) != 0 {
                         continue;
                     }
                     instrument_outputs.submit(
@@ -5263,7 +5292,8 @@ impl ScalarBackend {
                     && level_changes.is_empty()
                     && send_lines.is_none()
                     && !any_param_modulators
-                    && !any_bus_writer;
+                    && !any_bus_writer
+                    && feeding == 0;
                 let voice_count = self.voices.len();
                 if can_voice_outer && all_plain {
                     render_plain_voice_slice(
@@ -5344,17 +5374,65 @@ impl ScalarBackend {
                                 voice_cursor += 1;
                             }
                             (s, voice_cursor, false)
+                        } else if feeding != 0 && voice_cursor < instrument_notes {
+                            voice_cursor = instrument_notes;
+                            (0, instrument_notes, false)
                         } else {
                             if ran_once {
                                 break;
                             }
                             ran_once = true;
-                            (0, voice_count, true)
+                            (voice_cursor, voice_count, true)
                         };
+                        if full_pass && feeding != 0 {
+                            insert_mods.take_instruments(feeding, |point| {
+                                if let Some(instrument) = &mut instruments[usize::from(point.bus)] {
+                                    instrument.set_param(point.param(), u32::from(point.offset));
+                                }
+                            });
+                            let mut buses = feeding;
+                            while buses != 0 {
+                                let bus = buses.trailing_zeros() as usize;
+                                buses &= buses - 1;
+                                let through_effect = instrument_to_effect[bus]
+                                    && effect_order[bus][0] != crate::insert::NO_STAGE;
+                                instrument_outputs.submit(
+                                    bus,
+                                    &mut instruments[bus],
+                                    &mut leaving_instruments[bus],
+                                    instrument_mixes[bus].leaving.is_moving(),
+                                    insert_idle_frames[effect_slots + bus] >= insert_idle_limit,
+                                    sub_len,
+                                    None,
+                                );
+                                instrument_outputs.finish(
+                                    bus,
+                                    &mut instruments[bus],
+                                    &mut leaving_instruments[bus],
+                                    &mut insert_leaving_blocks[bus],
+                                    &mut instrument_mixes[bus],
+                                    insert_fade_from[bus],
+                                    start + sub_start as u64,
+                                    sub_len,
+                                    sample_rate,
+                                    offline,
+                                    through_effect.then(|| {
+                                        InstrumentChain::new(
+                                            chain_rooms[bus].as_deref_mut(),
+                                            &insert_postgains[bus],
+                                        )
+                                    }),
+                                    None,
+                                );
+                            }
+                        }
                         for i in 0..sub_len {
                             let abs = start + (sub_start + i) as u64;
-                            if full_pass && any_param_modulators && abs & 127 == 0 {
+                            if run_start == 0 && any_param_modulators && abs & 127 == 0 {
                                 djf_mods = [0.0; MAX_ORBITS];
+                            }
+                            if full_pass && feeding != 0 {
+                                instrument_outputs.feeds.sum(i, bus_now);
                             }
                             let updates = if group_changes.is_empty() {
                                 &[][..]
@@ -6989,10 +7067,7 @@ impl ScalarBackend {
                 for point in insert_mods.points() {
                     let bus = usize::from(point.bus);
                     let stage = usize::from(point.stage);
-                    let param = crate::insert::InsertParam {
-                        id: point.param_id,
-                        value: (point.base + point.delta).clamp(0.0, 1.0),
-                    };
+                    let param = point.param();
                     if stage == crate::insert::EFFECT_CHAIN {
                         if let Some(instrument) = instruments[bus].as_mut() {
                             instrument.set_param(param, u32::from(point.offset));
@@ -7004,7 +7079,7 @@ impl ScalarBackend {
                         }
                     }
                 }
-                let mut deferred = instrument_mod_buses;
+                let mut deferred = instrument_mod_buses & !feeding;
                 while deferred != 0 {
                     let bus = deferred.trailing_zeros() as usize;
                     deferred &= deferred - 1;
@@ -7291,38 +7366,32 @@ impl ScalarBackend {
                         buses &= !(1u64 << bus);
                         let through_effect = instrument_to_effect[bus]
                             && effect_order[bus][0] != crate::insert::NO_STAGE;
-                        let mix = &mut instrument_mixes[bus];
-                        let leaving_block = &mut insert_leaving_blocks[bus];
-                        instrument_outputs.collect(
-                            bus,
-                            &mut instruments[bus],
-                            &mut leaving_instruments[bus],
-                            leaving_block,
-                            mix.leaving.is_moving(),
-                            sub_len,
-                            offline,
-                            jobs.as_mut(),
-                        );
-                        let Some(instrument) = &instruments[bus] else {
+                        // An instrument that feeds a bus is ready.
+                        if feeding & (1u64 << bus) == 0 {
+                            instrument_outputs.finish(
+                                bus,
+                                &mut instruments[bus],
+                                &mut leaving_instruments[bus],
+                                &mut insert_leaving_blocks[bus],
+                                &mut instrument_mixes[bus],
+                                insert_fade_from[bus],
+                                start + sub_start as u64,
+                                sub_len,
+                                sample_rate,
+                                offline,
+                                through_effect.then(|| {
+                                    InstrumentChain::new(
+                                        chain_rooms[bus].as_deref_mut(),
+                                        &insert_postgains[bus],
+                                    )
+                                }),
+                                jobs.as_mut(),
+                            );
+                        }
+                        if instruments[bus].is_none() {
                             continue;
-                        };
+                        }
                         collected_instruments |= 1u64 << bus;
-                        let silent = instrument_outputs.run(
-                            bus,
-                            instrument.key(),
-                            start + sub_start as u64,
-                            sub_len,
-                            sample_rate,
-                            mix,
-                            leaving_block,
-                            insert_fade_from[bus],
-                            through_effect.then(|| {
-                                InstrumentChain::new(
-                                    chain_rooms[bus].as_deref_mut(),
-                                    &insert_postgains[bus],
-                                )
-                            }),
-                        );
                         if through_effect {
                             // On a chain whose newest note has an output lead, a
                             // note gives its level at its output: see
@@ -7342,7 +7411,7 @@ impl ScalarBackend {
                         }
                         let idle = &mut insert_idle_frames
                             [crate::insert::EFFECT_CHAIN * crate::insert::MAX_INSERT_BUSES + bus];
-                        *idle = if silent {
+                        *idle = if instrument_outputs.silent & (1u64 << bus) != 0 {
                             idle.saturating_add(sub_len as u32)
                         } else {
                             0

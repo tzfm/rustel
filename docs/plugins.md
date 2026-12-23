@@ -254,6 +254,10 @@ it leaves the output.
   `note("c3").vsti("serum 2").lpf(800).lfo({ c: "lpf", rate: 2, depth: .5 })`.
   The modulators of the last note count. After the note, each value stays
   where its modulator left it, until the next note.
+- `bus` sends the instrument output to a bus after `postgain`, in front of the
+  `.vst()` effects. With `note("c3").vsti("serum 2").bus(0).dry(0)` you hear
+  the plugin only through `s("bus:0")` and `bmod`. The last note sets the bus
+  and the `busgain`.
 - Everything before `.vst()` goes through the plugin, also `room` and
   `delay`. Each chain has a reverb and a delay of its own, in front of its
   effects, so the plugin processes the reverb and the echoes with the dry
@@ -707,6 +711,8 @@ other presets of its plugin until its copy is ready.
   `spectrum` of its lane show its notes early by that latency.
 - A modulator on the output of an instrument with latency acts early by that
   latency.
+- While a voice reads a bus, an instrument with `bus` runs on the audio thread
+  and not on a plugin worker. A `bmod` on that instrument acts 128 frames late.
 - When a chain that sounds changes a plugin with latency, in play and in a
   render, the sound of the chain has a gap up to that latency.
 - In the async mode, rustel knows the latency of a plugin once its first copy

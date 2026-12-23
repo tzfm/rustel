@@ -16,6 +16,15 @@ pub(super) struct InsertModPoint {
     voice_id: u64,
 }
 
+impl InsertModPoint {
+    pub(super) fn param(&self) -> crate::insert::InsertParam {
+        crate::insert::InsertParam {
+            id: self.param_id,
+            value: (self.base + self.delta).clamp(0.0, 1.0),
+        }
+    }
+}
+
 /// Stack-allocated collector of VST3 insert parameter modulation updates for one
 /// sub-block. Multiple modulators on the same voice sum together; a newer voice
 /// on the same shared insert parameter replaces an older voice so chords do not
@@ -82,6 +91,24 @@ impl InsertModBuffer {
 
     pub(super) fn points(&self) -> &[InsertModPoint] {
         &self.points[..self.len]
+    }
+
+    /// Takes out the points of the instruments on `buses`, one bit for each
+    /// bus, and gives them to `set`.
+    pub(super) fn take_instruments(&mut self, buses: u64, mut set: impl FnMut(&InsertModPoint)) {
+        let mut kept = 0;
+        for at in 0..self.len {
+            let point = self.points[at];
+            if usize::from(point.stage) == crate::insert::EFFECT_CHAIN
+                && buses & (1 << point.bus) != 0
+            {
+                set(&point);
+            } else {
+                self.points[kept] = point;
+                kept += 1;
+            }
+        }
+        self.len = kept;
     }
 }
 
@@ -153,8 +180,10 @@ impl InstrumentMods {
         }
     }
 
-    pub(super) fn clear(&mut self) {
-        self.moved = 0;
+    /// Drops the adds of each instrument, but not of those on the buses
+    /// `kept`.
+    pub(super) fn clear(&mut self, kept: u64) {
+        self.moved &= kept;
     }
 
     /// Keeps the adds of `voice`, a note of an instrument.
