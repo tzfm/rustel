@@ -63,7 +63,7 @@ const MIDI: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     ],
     examples: &[
         "note(\"c4\").midichan(1).midi('IAC Driver Bus 1')",
-        "note(\"c4\").midichan(1).midi('IAC Driver Bus 1', { isController: true, latencyMs: 50 })",
+        "note(\"c4*4\").ccn(74).ccv(\"0 0.3 0.6 1\").midi('IAC Driver Bus 1', { isController: true, latencyMs: 50 })",
     ],
     tags: &["external_io"],
     no_autocomplete: false,
