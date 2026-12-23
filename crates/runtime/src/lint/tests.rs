@@ -696,6 +696,13 @@ fn a_slider_with_impossible_numbers_is_refused_with_its_fault_named() {
             .any(|d| d.message.contains("step 0 is not above zero")),
         "{bad_step:?}"
     );
+    let endless = check("$: s(\"bd\").gain(slider(0.5, 0, 1e309))");
+    assert!(
+        endless
+            .iter()
+            .any(|d| d.message.contains("max is not a finite number")),
+        "{endless:?}"
+    );
 
     // One lifted out of a graph is a slider like any other.
     let lifted = check("$: K(saw(sFreq).lpf(S(slider(0.5, 1, 0))).out())");

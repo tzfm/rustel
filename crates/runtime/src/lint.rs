@@ -369,7 +369,16 @@ fn lint_with_scan(
         let (Some(min), Some(max)) = (widget.min, widget.max) else {
             continue;
         };
-        let fault = if min >= max {
+        let infinite = [
+            ("min", Some(min)),
+            ("max", Some(max)),
+            ("step", widget.step),
+        ]
+        .into_iter()
+        .find(|(_, number)| number.is_some_and(f64::is_infinite));
+        let fault = if let Some((name, _)) = infinite {
+            Some(format!("{name} is not a finite number"))
+        } else if min >= max {
             Some(format!("min {min} is not below max {max}"))
         } else if value < min || value > max {
             Some(format!("value {value} is outside {min} to {max}"))

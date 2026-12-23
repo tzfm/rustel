@@ -4542,17 +4542,21 @@ fn collect_widgets(
             let value_from = open + 1 + leading + options.block_offset;
             let value_to = value_from + args.first().map_or(0, |value| value.trim().len());
             let id = slider_widget_id(value_from..value_to);
-            // Missing bounds default to the 0..1 range. An explicit bound
-            // that is not a finite numeric literal must remain `None`, though:
-            // treating `slider(.5, low, high)` as 0..1 would advertise a UI
-            // control whose range does not describe the score. `inf` and
-            // `NaN` parse as floats but are not finite numeric literals.
-            let numeric_bound = |index: usize, default: f64| match args.get(index) {
-                Some(value) => value
-                    .trim()
-                    .parse::<f64>()
+            // `inf` and `NaN` parse as floats but are not numeric literals.
+            // `1e309` is one, past the largest float: it stays infinite for
+            // the check to refuse.
+            let literal = |text: &str| {
+                let text = text.trim();
+                text.parse::<f64>()
                     .ok()
-                    .filter(|bound| bound.is_finite()),
+                    .filter(|_| !text.ends_with(|end: char| end.is_ascii_alphabetic()))
+            };
+            // Missing bounds default to the 0..1 range. An explicit bound
+            // that is not a numeric literal must remain `None`, though:
+            // treating `slider(.5, low, high)` as 0..1 would advertise a UI
+            // control whose range does not describe the score.
+            let numeric_bound = |index: usize, default: f64| match args.get(index) {
+                Some(value) => literal(value),
                 None => Some(default),
             };
             let record = WidgetRecord {
@@ -4567,10 +4571,7 @@ fn collect_widgets(
                 value: args.first().map(|value| value.trim().to_string()),
                 min: numeric_bound(1, 0.0),
                 max: numeric_bound(2, 1.0),
-                step: args
-                    .get(3)
-                    .and_then(|value| value.trim().parse::<f64>().ok())
-                    .filter(|step| step.is_finite()),
+                step: args.get(3).and_then(|value| literal(value)),
                 options: None,
                 deferred_rendering: true,
                 frequency: false,
