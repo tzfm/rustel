@@ -217,8 +217,12 @@ impl StudioEngine {
         self.midi_offsets.effective_secs(port)
     }
 
-    /// Follow MIDI clock from a port, or from none.
+    /// Follow MIDI clock from a port, or from none. A port leaves the Link
+    /// session: one outside clock leads at a time.
     pub fn set_clock_in(&mut self, port: Option<&str>) -> Result<(), String> {
+        if port.is_some() {
+            self.set_link(false)?;
+        }
         let released = self.clock_in.take().is_some();
         self.follower = midi_clock::Follower::default();
         self.clock_echo_said = false;
@@ -344,13 +348,9 @@ impl StudioEngine {
         let Some(estimate) = heard.filter(|heard| heard.running && !echo) else {
             self.clock_locked = false;
             self.clock_external_cps = None;
-            // A dropped clock leads no more, unless Link does. Stopped, the
-            // score's tempo waits for the next play.
-            if self.clock_led
-                && self.link.is_none()
-                && !self.is_stopping()
-                && !self.session.transport().is_stopped()
-            {
+            // A dropped clock leads no more. Stopped, the score's tempo waits
+            // for the next play.
+            if self.clock_led && !self.is_stopping() && !self.session.transport().is_stopped() {
                 self.clock_led = false;
                 self.play_score_tempo();
             }

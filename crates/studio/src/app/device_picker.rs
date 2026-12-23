@@ -170,6 +170,10 @@ impl App {
             && self.worker.try_clock_in(self.ui_settings.clock_in.clone())
         {
             self.applied_clock.1 = self.ui_settings.clock_in.clone();
+            // The engine leaves the Link session for a clock in.
+            if self.applied_clock.1.is_some() {
+                self.link = LinkFollow::Off;
+            }
         }
     }
 
@@ -789,11 +793,15 @@ impl App {
         };
         *clock = super::super::settings::step_port(clock, &ports, forwards);
         let now = clock.clone();
+        let in_link = self.link.is_joined();
         self.prefs.set_ui_settings(&self.ui_settings);
         self.save_prefs_soon();
         self.apply_ui_settings();
         let way = direction.label();
         self.status = match (now, ports.is_empty()) {
+            (Some(port), _) if in_link && !self.link.is_joined() => {
+                format!("clock {way} → {port}, and the link session left")
+            }
             (Some(port), _) => format!("clock {way} → {port}"),
             (None, true) => format!("clock {way} - tick a port's {way} box to offer it here"),
             (None, false) => format!("clock {way} off"),

@@ -174,6 +174,7 @@ When rustel starts or stops, the session is told the same: `rustel play
 status 0. A tempo from a fresh evaluation is given to the session, and a tempo
 change made elsewhere is followed. The Link session and the MIDI clock in do
 not run at the same time: join the session, and the clock in is released.
+Select a clock in, and Studio leaves the session.
 
 macOS asks once, the first time, to let rustel take incoming network
 connections. Answer yes: that is what lets the other participants reach it.

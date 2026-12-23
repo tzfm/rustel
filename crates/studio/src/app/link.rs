@@ -24,24 +24,26 @@ impl LinkFollow {
 impl App {
     /// Join or leave the Link session. Never kept between runs: joining
     /// puts this studio on a grid other machines run, so it is a thing
-    /// done on purpose, each time.
+    /// done on purpose, each time. Joining releases the clock in: one
+    /// outside clock leads at a time.
     pub(crate) fn set_link(&mut self, on: bool) {
-        if on == self.link.is_joined() {
+        if on == self.link.is_joined() || !self.worker.try_link(on) {
             return;
         }
-        if self.worker.try_link(on) {
-            self.link = if on {
-                LinkFollow::Joined { seen_playing: None }
-            } else {
-                LinkFollow::Off
-            };
-            self.status = if on {
-                "link session joined - tempo and transport follow it"
-            } else {
-                "link session left"
-            }
-            .into();
+        if !on {
+            self.link = LinkFollow::Off;
+            self.status = "link session left".into();
+            return;
         }
+        self.link = LinkFollow::Joined { seen_playing: None };
+        self.status = if self.ui_settings.clock_in.take().is_some() {
+            self.prefs.set_ui_settings(&self.ui_settings);
+            self.save_prefs_soon();
+            "link session joined, and clock in off - tempo and transport follow the session"
+        } else {
+            "link session joined - tempo and transport follow it"
+        }
+        .into();
     }
 
     /// The Link session once a turn: a session that starts playing
@@ -127,6 +129,37 @@ mod tests {
                 .expect("handled");
             assert!(!app.link.is_joined(), "left");
             assert!(app.status.contains("left"), "{}", app.status);
+        }
+
+        /// One outside clock leads at a time: a joined session releases the
+        /// clock in, and a clock in that is chosen leaves the session.
+        #[test]
+        fn the_link_session_and_the_clock_in_release_each_other() {
+            rustel_runtime::link::keep_the_session_off_the_wire();
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, _scene) = plain_app(directory.path(), "$: s(\"bd\")\n");
+            // The engine takes what waits first, so its queue has room.
+            let turn = |app: &mut App| {
+                app.worker.wait_until_taken();
+                app.pump_turn();
+                app.worker.wait_until_taken();
+            };
+            app.ui_settings.clock_in = Some("no such port".into());
+            turn(&mut app);
+            assert!(app.applied_clock.1.is_some(), "the engine has the clock in");
+
+            app.set_link(true);
+            assert!(app.link.is_joined(), "{}", app.status);
+            assert_eq!(app.ui_settings.clock_in, None);
+            assert_eq!(app.prefs.clock_in, None);
+            turn(&mut app);
+            assert_eq!(app.applied_clock.1, None);
+            assert!(app.link.is_joined(), "the release is no choice of a clock");
+
+            app.ui_settings.clock_in = Some("no such port".into());
+            turn(&mut app);
+            assert!(app.applied_clock.1.is_some());
+            assert!(!app.link.is_joined());
         }
 
         #[test]

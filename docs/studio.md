@@ -593,7 +593,8 @@ Two players on the same computer can share a Link clock even when the
 computer has no default network route.
 
 The Link session and the MIDI clock in are two outside clocks. Only one of
-them leads. Join the Link session, and the clock in is released.
+them leads. Join the Link session, and the clock in is released. Select a
+clock in, and Studio leaves the session.
 
 ## Reference
 
