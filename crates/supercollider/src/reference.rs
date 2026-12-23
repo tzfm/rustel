@@ -1098,12 +1098,19 @@ pub const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "Ppar",
         synonyms: &["Pkey", "Pfuncn", "TempoClock"],
         summary: "Plays multiple event patterns in parallel (`Ppar([...]).play(TempoClock(...))`).",
-        description: "Merges an array of `Pbind` patterns so they run simultaneously. Pass `TempoClock(bps)` to `.play(...)` to set tempo in beats per second.",
-        params: &[ReferenceParam {
-            name: "list",
-            r#type: "array",
-            description: "array of event patterns such as `Pbind(...)`",
-        }],
+        description: "Merges an array of event patterns so they run simultaneously. Pass `TempoClock(bps)` to `.play(...)` to set tempo in beats per second.",
+        params: &[
+            ReferenceParam {
+                name: "list",
+                r#type: "array",
+                description: "array of event patterns such as `Pbind(...)`",
+            },
+            ReferenceParam {
+                name: "repeats",
+                r#type: "number",
+                description: "how many times the whole array plays (default 1)",
+            },
+        ],
         examples: &[
             "Ppar([Pbind(\\midinote, 60, \\dur, 1), Pbind(\\midinote, 67, \\dur, 0.5)]).play(TempoClock(140 / 60));",
         ],

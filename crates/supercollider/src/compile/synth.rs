@@ -239,10 +239,7 @@ impl ProgramCompiler {
             }
             ExprKind::EnvVar(name)
                 if self.jit.proxy_space_active
-                    && !matches!(
-                        self.env_vars.get(name),
-                        Some(TopVal::EventPattern(_) | TopVal::RoutineEvents(_))
-                    ) =>
+                    && !matches!(self.env_vars.get(name), Some(TopVal::RoutineEvents(_))) =>
             {
                 Some(name.clone())
             }

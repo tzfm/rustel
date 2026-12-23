@@ -118,20 +118,11 @@ impl ProgramCompiler {
                     return Ok(());
                 }
                 let val = self.eval_top_value(value)?;
+                // Any other source replaces the function. `play_proxies` plays it.
                 if self.jit.proxy_space_active
-                    && self.jit.ndefs.get(name).is_some_and(|e| e.playing)
+                    && let Some(proxy) = self.jit.ndefs.get_mut(name)
                 {
-                    match &val {
-                        TopVal::EventPattern(spec) => {
-                            let lane = self.materialize_spec_to_pattern(spec);
-                            self.push_lane(lane, value.span)?;
-                            self.push_span(value.span);
-                        }
-                        TopVal::Expr(pe) => {
-                            let _ = self.emit_playable(pe, value.span, None);
-                        }
-                        _ => {}
-                    }
+                    proxy.graph = None;
                 }
                 self.env_vars.insert(name.clone(), val);
                 Ok(())
@@ -146,7 +137,11 @@ impl ProgramCompiler {
                         .filter(|n| n.is_finite() && *n >= 0.0)
                         .map_or(1usize, |n| n as usize);
                     if matches!(value.kind, ExprKind::Nil) {
-                        self.jit.ensure_ndef(&ndef_name, span)?.clear_filter(slot);
+                        let proxy = self.jit.ensure_ndef(&ndef_name, span)?;
+                        proxy.clear_filter(slot);
+                        if slot == 0 {
+                            proxy.graph = None;
+                        }
                         return Ok(());
                     }
                     if let ExprKind::Binary {
@@ -174,36 +169,10 @@ impl ProgramCompiler {
                             return Ok(());
                         }
                         if role == "set" || role == "xset" {
-                            // `Ndef(\x)[1] = \set -> Pbind(...)`: schedule a mono pattern
-                            // controlling this Ndef's DSP graph, preserving any `\filter` slots.
-                            if let Some(graph) =
-                                self.jit.ndefs.get(&ndef_name).and_then(|e| e.graph.clone())
-                            {
-                                let synth_name = format!("{NDEF_SYNTH}{ndef_name}");
-                                self.program_cache
-                                    .retain(|(name, _, _), _| name != &synth_name);
-                                self.synth_defs.insert(
-                                    synth_name.clone(),
-                                    SynthDef {
-                                        name: synth_name.clone(),
-                                        controls: Vec::new(),
-                                        graph,
-                                    },
-                                );
-                                let mut spec = self.compile_event_pattern(right, 0)?;
-                                spec.mono = true;
-                                spec.pairs.insert(
-                                    0,
-                                    (
-                                        "instrument".to_owned(),
-                                        ValueStream::Const(PatVal::Sym(synth_name.clone())),
-                                    ),
-                                );
-                                let lane = self.materialize_spec_to_pattern(&spec);
-                                self.push_lane(lane, span)?;
-                                self.jit.ensure_ndef(&ndef_name, span)?.playing = false;
-                                self.push_span(span);
-                            }
+                            let pattern = self.compile_event_pattern(right, 0)?;
+                            self.jit
+                                .ensure_ndef(&ndef_name, span)?
+                                .set_pattern(slot, pattern);
                             return Ok(());
                         }
                     }
@@ -346,11 +315,7 @@ impl ProgramCompiler {
             .unwrap_or(12.0);
         let tuning = find_arg(args, 2, "tuning")
             .and_then(|e| self.eval_top_value(e).ok())
-            .and_then(|v| match v {
-                TopVal::Tuning(t) => Some(t),
-                TopVal::Sym(name) | TopVal::Str(name) => Some(ScTuning::from_name(&name)),
-                _ => None,
-            });
+            .and_then(TopVal::into_tuning);
         Ok(TopVal::Scale(ScScale::new(degrees, ppo, tuning)))
     }
 
@@ -626,22 +591,34 @@ impl ProgramCompiler {
                         if method == "clear" {
                             entry.graph = None;
                             entry.filters.clear();
+                            entry.patterns.clear();
                             entry.routed_out_bus = None;
                             entry.routed_in_bus = None;
                             entry.params.clear();
                         }
                     }
+                    if method == "clear"
+                        && let ExprKind::EnvVar(name) = &receiver.kind
+                    {
+                        self.env_vars.remove(name);
+                    }
                     self.post(format!("-> Ndef('{ndef_name}') {method}"));
                     return Ok(());
                 }
                 if let Some(pdef_name) = self.extract_pdef_name(receiver) {
-                    self.deferred_pdef_plays.retain(|e| e.name != pdef_name);
+                    self.deferred_plays.retain(|play| !play.is_pdef(&pdef_name));
                     if method == "clear" {
                         self.jit.pdefs.remove(&pdef_name);
-                        self.pdef_composites.remove(&pdef_name);
-                        self.pdef_composite_weights.remove(&pdef_name);
                     }
                     self.post(format!("-> Pdef('{pdef_name}') {method}"));
+                    return Ok(());
+                }
+                if let Some(tdef_name) = self.tdef_name(receiver) {
+                    self.playing_tdefs.remove(&tdef_name);
+                    if method == "clear" {
+                        self.jit.tdefs.remove(&tdef_name);
+                    }
+                    self.post(format!("-> Tdef('{tdef_name}') {method}"));
                     return Ok(());
                 }
                 if let Some(id) = self.extract_node_id(receiver) {

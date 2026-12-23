@@ -271,7 +271,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(bufs))
             }
             ("Scale", "new") => self.eval_scale_new(args),
-            ("Scale", scale_name) => Ok(TopVal::Scale(ScScale::from_name(scale_name))),
+            ("Scale", scale_name) => self.eval_scale_tuning(ScScale::from_name(scale_name), args),
             ("Tuning", "new") => self.eval_tuning_new(args),
             ("Tuning", "et") => {
                 let n = self
@@ -473,7 +473,27 @@ impl ProgramCompiler {
             .clamp(0.0, 256.0) as usize
     }
 
-    fn eval_instance_method(
+    /// Apply the tuning in the first argument, if there is one, to `scale`.
+    fn eval_scale_tuning(
+        &mut self,
+        mut scale: ScScale,
+        args: &[Arg],
+    ) -> Result<TopVal, Diagnostic> {
+        if let Some(arg) = args.first()
+            && let Some(tuning) = self.eval_top_value(&arg.value)?.into_tuning()
+        {
+            let steps = tuning.semitones.len();
+            if !scale.set_tuning(tuning) {
+                self.post(format!(
+                    "WARNING: a tuning of {steps} steps does not fit {} steps per octave",
+                    scale.pitches_per_octave
+                ));
+            }
+        }
+        Ok(TopVal::Scale(scale))
+    }
+
+    pub(super) fn eval_instance_method(
         &mut self,
         receiver: &Expr,
         recv: TopVal,
@@ -941,18 +961,7 @@ impl ProgramCompiler {
                 }
                 Ok(TopVal::Buffer(id))
             }
-            (TopVal::Scale(mut sc), "tuning_") => {
-                if let Some(arg) = args.first() {
-                    match self.eval_top_value(&arg.value)? {
-                        TopVal::Tuning(t) => sc.tuning = t,
-                        TopVal::Sym(name) | TopVal::Str(name) => {
-                            sc.tuning = ScTuning::from_name(&name);
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(TopVal::Scale(sc))
-            }
+            (TopVal::Scale(sc), "tuning_") => self.eval_scale_tuning(sc, args),
             (TopVal::Scale(sc), "tuning") => Ok(TopVal::Tuning(sc.tuning)),
             (TopVal::Scale(sc), "pitchesPerOctave") => Ok(TopVal::Num(sc.pitches_per_octave)),
             (TopVal::Scale(sc), "semitones") => Ok(TopVal::Array(

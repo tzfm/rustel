@@ -21,7 +21,7 @@ pub(super) enum TopVal {
     Tuning(ScTuning),
     NetAddr(NetAddrHandle),
     MidiOut(MidiOutHandle),
-    EventPattern(EventPatternSpec),
+    EventPattern(Arc<EventPattern>),
     ValueStream(Box<ValueStream>),
     RoutineEvents(Vec<MaterializedEvent>),
     Closure {
@@ -55,6 +55,15 @@ impl TopVal {
             Self::Bool(b) => *b,
             Self::Num(n) => *n != 0.0,
             _ => false,
+        }
+    }
+
+    /// The tuning that an argument gives as a `Tuning` or by its name.
+    pub(super) fn into_tuning(self) -> Option<ScTuning> {
+        match self {
+            Self::Tuning(t) => Some(t),
+            Self::Sym(name) | Self::Str(name) => Some(ScTuning::from_name(&name)),
+            _ => None,
         }
     }
 
@@ -373,7 +382,7 @@ fn top_val_weight_inner(val: &TopVal, depth: usize, limit: usize) -> usize {
             acc
         }
         TopVal::ValueStream(vs) => vs.node_count_capped(limit),
-        TopVal::EventPattern(spec) => spec.stream_node_count_capped(limit).max(1),
+        TopVal::EventPattern(pattern) => pattern.node_count_capped(limit),
         TopVal::RoutineEvents(evs) => 1usize.saturating_add(evs.len()).min(limit),
         TopVal::Scale(sc) => 1usize
             .saturating_add(sc.degrees.len())
@@ -462,13 +471,6 @@ pub(super) fn checked_array_index(val: &TopVal, len: usize) -> Option<usize> {
     }
     let idx = n.floor() as usize;
     (idx < len).then_some(idx)
-}
-
-pub(super) fn wrap_index_f64(raw: f64, len: usize) -> usize {
-    if len == 0 || !raw.is_finite() {
-        return 0;
-    }
-    (raw.clamp(-1e15, 1e15) as i64).rem_euclid(len as i64) as usize
 }
 
 pub(super) fn parse_repeat_count(val: f64, default: usize, max: usize) -> usize {
@@ -704,13 +706,7 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
     match val {
         TopVal::Num(n) => PatVal::Num(n),
         TopVal::Bool(b) => PatVal::Num(if b { 1.0 } else { 0.0 }),
-        TopVal::Sym(s) | TopVal::Str(s) => {
-            if s == "rest" {
-                PatVal::Rest(0.25)
-            } else {
-                PatVal::Sym(s)
-            }
-        }
+        TopVal::Sym(s) | TopVal::Str(s) => PatVal::Sym(s),
         TopVal::Scale(sc) => PatVal::Scale(Box::new(sc)),
         TopVal::Tuning(t) => PatVal::Tuning(Box::new(t)),
         TopVal::Bus(b) => PatVal::Num(b.index as f64),
@@ -727,8 +723,21 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
             }
             PatVal::Array(out)
         }
-        TopVal::Nil => PatVal::Rest(0.25),
+        TopVal::Nil => PatVal::Nil,
         _ => PatVal::Num(0.0),
+    }
+}
+
+/// The value that a constant pattern item has outside a pattern.
+pub(super) fn pat_val_to_top_val(val: PatVal) -> TopVal {
+    match val {
+        PatVal::Num(n) => TopVal::Num(n),
+        PatVal::Sym(s) => TopVal::Sym(s),
+        PatVal::Rest(_) => TopVal::Sym("rest".to_owned()),
+        PatVal::Nil => TopVal::Nil,
+        PatVal::Array(items) => TopVal::Array(items.into_iter().map(pat_val_to_top_val).collect()),
+        PatVal::Scale(sc) => TopVal::Scale(*sc),
+        PatVal::Tuning(t) => TopVal::Tuning(*t),
     }
 }
 
@@ -805,6 +814,19 @@ pub(super) fn eval_top_binary(
             }
             a.push(b);
             Ok(TopVal::Array(a))
+        }
+        // A function would have to run for each copy.
+        (BinOp::Dup, value, TopVal::Num(n))
+            if !matches!(value, TopVal::Expr(_) | TopVal::Closure { .. }) =>
+        {
+            let copies = n.clamp(0.0, 256.0) as usize;
+            if top_val_weight(&value).saturating_mul(copies) > MAX_EVAL_VALUES {
+                return Err(value_limit_err(orig.span));
+            }
+            if top_val_depth(&value) >= MAX_VALUE_DEPTH {
+                return Err(depth_limit_err(orig.span));
+            }
+            Ok(TopVal::Array(vec![value; copies]))
         }
         (BinOp::Range, TopVal::Num(a), TopVal::Num(b)) if a.is_finite() && b.is_finite() => {
             let start = a.round() as i64;

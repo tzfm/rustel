@@ -7,9 +7,12 @@
 //! `Plazy`, `Pchain`, `Pbindef`, `Pmono`, `PmonoArtic`) into deterministic
 //! event sequences and lowers them directly into `rustel_core::Pattern`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::event_tree::EventPattern;
+use crate::jitlib::JitState;
 pub use crate::tuning::scale_intervals;
 use crate::tuning::{ScScale, ScTuning};
 use rustel_core::{OrderedMap, Pattern, Value};
@@ -19,7 +22,7 @@ use rustel_fraction::Fraction;
 pub const MAX_PATTERN_EVENTS: usize = 512;
 
 /// Maximum recursive stream pull steps per event to prevent unbounded loops.
-const MAX_CURSOR_STEPS: usize = 65_536;
+pub(crate) const MAX_CURSOR_STEPS: usize = 65_536;
 /// Maximum structural nesting depth of a [`ValueStream`] tree.
 pub(crate) const MAX_STREAM_DEPTH: usize = 32;
 /// Maximum total AST/value nodes inside a single [`ValueStream`].
@@ -72,12 +75,19 @@ impl PatRng {
     }
 }
 
+/// The beats that a rest without a length of its own takes as a `\dur`.
+const REST_BEATS: f64 = 0.25;
+
 /// Runtime value produced by a SuperCollider value stream inside an `Event`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PatVal {
     Num(f64),
+    /// A symbol. `\rest` stays one, because its meaning depends on the key.
     Sym(String),
+    /// `Rest(beats)`.
     Rest(f64),
+    /// `nil`, no value. It is no rest, but a note without a pitch is silent.
+    Nil,
     Array(Vec<PatVal>),
     Scale(Box<ScScale>),
     Tuning(Box<ScTuning>),
@@ -88,6 +98,7 @@ impl PatVal {
         match self {
             Self::Num(n) if n.is_finite() => Some(*n),
             Self::Rest(n) if n.is_finite() => Some(*n),
+            Self::Sym(_) if self.is_rest() => Some(REST_BEATS),
             Self::Array(items) => items.first().and_then(Self::as_f64),
             _ => None,
         }
@@ -96,7 +107,7 @@ impl PatVal {
     pub fn is_rest(&self) -> bool {
         match self {
             Self::Rest(_) => true,
-            Self::Sym(s) => s == "rest" || s.is_empty(),
+            Self::Sym(s) => matches!(s.as_str(), "rest" | "r" | ""),
             _ => false,
         }
     }
@@ -104,7 +115,11 @@ impl PatVal {
     pub fn as_num_list(&self) -> Vec<f64> {
         match self {
             Self::Num(n) if n.is_finite() => vec![*n],
-            Self::Array(items) => items.iter().filter_map(Self::as_f64).collect(),
+            Self::Array(items) => items
+                .iter()
+                .filter(|item| !item.is_rest())
+                .filter_map(Self::as_f64)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -282,7 +297,7 @@ pub enum ValueStream {
         repeats: usize,
         len: usize,
         step: isize,
-        start: usize,
+        start: isize,
         wrap_at_end: bool,
     },
     Patlace {
@@ -294,7 +309,7 @@ pub enum ValueStream {
         items: Vec<ValueStream>,
         step: Box<ValueStream>,
         direction: Box<ValueStream>,
-        start: usize,
+        start: isize,
     },
     Clutch {
         inner: Box<ValueStream>,
@@ -417,6 +432,163 @@ pub enum UnaryStreamOp {
 }
 
 impl ValueStream {
+    /// The items of a pattern that plays its list one item after the other.
+    fn list_items(&self) -> &[Self] {
+        match self {
+            Self::Seq { items, .. }
+            | Self::Ser { items, .. }
+            | Self::Rand { items, .. }
+            | Self::Xrand { items, .. }
+            | Self::Wrand { items, .. }
+            | Self::Shuf { items, .. }
+            | Self::Slide { items, .. }
+            | Self::Walk { items, .. }
+            | Self::Switch { items, .. } => items,
+            _ => &[],
+        }
+    }
+
+    /// Turn an operator or a method of values into the value it makes. In sclang
+    /// it is a value before a pattern sees it, and as a stream it would never end.
+    pub(crate) fn folded(self) -> Self {
+        let constant = match &self {
+            Self::UnaryTransform { inner, .. } | Self::LinMap { inner, .. } => {
+                matches!(**inner, Self::Const(_))
+            }
+            Self::Binary { left, right, .. } => {
+                matches!((&**left, &**right), (Self::Const(_), Self::Const(_)))
+            }
+            _ => false,
+        };
+        if !constant {
+            return self;
+        }
+        let mut rng = PatRng::new(1);
+        let mut cursor = StreamCursor::new(self, &mut rng);
+        match cursor.next(&HashMap::new(), 0.0, &mut rng) {
+            Some(value) => Self::Const(value),
+            None => cursor.stream,
+        }
+    }
+
+    /// True when the stream never ends by itself.
+    pub(crate) fn endless(&self) -> bool {
+        // A value in a list is one item, and as an argument it repeats for ever.
+        let item = |s: &Self| !matches!(s, Self::Const(_) | Self::Key(_)) && s.endless();
+        let forever = |count: usize| count == usize::MAX;
+        match self {
+            Self::Const(_) | Self::Key(_) => true,
+            Self::Seq { repeats: n, .. }
+            | Self::Ser { length: n, .. }
+            | Self::Rand { repeats: n, .. }
+            | Self::Xrand { repeats: n, .. }
+            | Self::Wrand { repeats: n, .. }
+            | Self::Shuf { repeats: n, .. }
+            | Self::Slide { repeats: n, .. } => forever(*n) || self.list_items().iter().any(item),
+            Self::Walk { step, items, .. } => step.endless() || items.iter().any(item),
+            Self::Switch {
+                items,
+                which,
+                single_step,
+            } => match single_step {
+                true => which.endless() && items.iter().all(Self::endless),
+                false => which.endless() || items.iter().any(item),
+            },
+            Self::White { lo, hi, length }
+            | Self::Exprand { lo, hi, length }
+            | Self::Gauss {
+                mean: lo,
+                dev: hi,
+                length,
+            } => forever(*length) && lo.endless() && hi.endless(),
+            Self::Meanrand { length, .. }
+            | Self::Lprand { length, .. }
+            | Self::Hprand { length, .. }
+            | Self::Beta { length, .. }
+            | Self::Cauchy { length, .. }
+            | Self::Poisson { length, .. }
+            | Self::Brown { length, .. }
+            | Self::Geom { length, .. }
+            | Self::Series { length, .. } => forever(*length),
+            Self::Patlace { items, repeats, .. } => {
+                forever(*repeats) && items.iter().any(Self::endless)
+            }
+            Self::Tuple { items, repeats } => forever(*repeats) || items.iter().all(Self::endless),
+            Self::Clutch {
+                inner: a,
+                connected: b,
+            }
+            | Self::Prorate {
+                proportion: a,
+                inner: b,
+            }
+            | Self::Stutter { n: a, inner: b }
+            | Self::Binary {
+                left: a, right: b, ..
+            } => a.endless() && b.endless(),
+            Self::If {
+                cond,
+                if_true,
+                if_false,
+                default,
+            } => cond.endless() && (default.is_some() || if_true.endless() && if_false.endless()),
+            Self::ConstSum { sum, inner, .. } => sum.is_infinite() && inner.endless(),
+            Self::Fin { count, inner } => forever(*count) && inner.endless(),
+            Self::Filter { inner, .. }
+            | Self::Drop { inner, .. }
+            | Self::Clump { inner, .. }
+            | Self::LinMap { inner, .. }
+            | Self::UnaryTransform { inner, .. }
+            | Self::Diff { inner } => inner.endless(),
+            Self::Seg {
+                levels, repeats, ..
+            } => levels.len() == 1 || forever(*repeats),
+            Self::Step { repeats, .. } | Self::Time { repeats } => forever(*repeats),
+            Self::Index { index, repeats, .. } => forever(*repeats) || index.endless(),
+            Self::Repeat { inner, repeats } => forever(*repeats) || item(inner),
+            Self::Func { repeats, input, .. } => {
+                forever(*repeats) && input.as_ref().is_none_or(|input| input.endless())
+            }
+        }
+    }
+
+    /// How many values a list gives before it starts over. A stream without a list
+    /// starts over with every value.
+    pub(crate) fn pass_len(&self) -> usize {
+        let len = match self {
+            Self::Seq { items, .. } | Self::Ser { items, .. } | Self::Shuf { items, .. } => {
+                items.iter().map(Self::value_count).sum()
+            }
+            Self::Slide { len, .. } => *len,
+            Self::Repeat { inner, .. } => inner.value_count(),
+            _ => 1,
+        };
+        len.max(1)
+    }
+
+    /// How many values the stream gives as an item of a list.
+    fn value_count(&self) -> usize {
+        match self {
+            Self::Seq { repeats, .. }
+            | Self::Shuf { repeats, .. }
+            | Self::Repeat { repeats, .. } => repeats.saturating_mul(self.pass_len()),
+            Self::Ser { length: n, .. }
+            | Self::Rand { repeats: n, .. }
+            | Self::Xrand { repeats: n, .. }
+            | Self::Wrand { repeats: n, .. } => *n,
+            _ => 1,
+        }
+    }
+
+    /// True when the stream can give one value only, as `Pseq([x], inf)` does.
+    pub(crate) fn is_single(&self) -> bool {
+        match self {
+            Self::Const(_) => true,
+            Self::Repeat { inner, .. } | Self::Fin { inner, .. } => inner.is_single(),
+            _ => matches!(self.list_items(), [item] if item.is_single()),
+        }
+    }
+
     pub(crate) fn node_count_capped(&self, limit: usize) -> usize {
         self.node_count_inner(limit, 0)
     }
@@ -671,7 +843,7 @@ pub struct StreamCursor {
     cached: Option<PatVal>,
     stutter_left: usize,
     start_beat: Option<f64>,
-    /// Active embedded child stream for `Pseq`/`Pser`/`Prand`/`Pxrand`/`Pwrand`/`Pshuf`/`Pswitch`.
+    /// The pattern item that a list pattern plays now.
     active_child: Option<Box<StreamCursor>>,
     children: Vec<StreamCursor>,
     which_cursor: Option<Box<StreamCursor>>,
@@ -754,7 +926,7 @@ impl StreamCursor {
                     rng,
                     child_depth,
                 )));
-                walk_pos = (*start).min(i64::MAX as usize) as i64;
+                walk_pos = *start as i64;
             }
             ValueStream::Clutch { inner, connected } => {
                 input_cursor = Some(Box::new(StreamCursor::new_at_depth(
@@ -963,7 +1135,178 @@ impl StreamCursor {
         Some(Self::new_at_depth(stream.clone(), rng, 0))
     }
 
-    fn next_budgeted(
+    /// Play the items of a list pattern as `embedInStream` does. A value plays once,
+    /// and a pattern plays to its end before the list chooses the next item.
+    fn next_embedded(
+        &mut self,
+        event: &HashMap<String, PatVal>,
+        beat_time: f64,
+        rng: &mut PatRng,
+        budget: &mut usize,
+    ) -> Option<PatVal> {
+        // An item can be an empty pattern, so a list of only such items has to end.
+        for _ in 0..self.stream.list_items().len() + 4 {
+            if let Some(child) = &mut self.active_child {
+                if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
+                    return Some(v);
+                }
+                self.active_child = None;
+            }
+            let slot = self.next_slot(event, beat_time, rng, budget)?;
+            let item = self.stream.list_items().get(slot)?;
+            if matches!(item, ValueStream::Const(_) | ValueStream::Key(_)) {
+                return self
+                    .children
+                    .get_mut(slot)?
+                    .next_budgeted(event, beat_time, rng, budget);
+            }
+            self.active_child = Some(Box::new(Self::rebuild_cursor(item, rng, budget)?));
+        }
+        None
+    }
+
+    /// Choose the list item that plays next. `None` ends the pattern.
+    fn next_slot(
+        &mut self,
+        event: &HashMap<String, PatVal>,
+        beat_time: f64,
+        rng: &mut PatRng,
+        budget: &mut usize,
+    ) -> Option<usize> {
+        let len = self.stream.list_items().len();
+        if len == 0 {
+            return None;
+        }
+        let slot = match &self.stream {
+            ValueStream::Seq {
+                repeats, offset, ..
+            } => {
+                if self.index >= repeats.saturating_mul(len) {
+                    return None;
+                }
+                self.index.wrapping_add(*offset) % len
+            }
+            ValueStream::Ser { length, offset, .. } => {
+                if self.index >= *length {
+                    return None;
+                }
+                self.index.wrapping_add(*offset) % len
+            }
+            ValueStream::Rand { repeats, .. } => {
+                if self.index >= *repeats {
+                    return None;
+                }
+                rng.index(len)
+            }
+            ValueStream::Xrand { repeats, .. } => {
+                if self.index >= *repeats {
+                    return None;
+                }
+                let pick = match self.last_pick {
+                    _ if len == 1 => 0,
+                    Some(last) => {
+                        let p = rng.index(len - 1);
+                        p + usize::from(p >= last)
+                    }
+                    None => rng.index(len),
+                };
+                self.last_pick = Some(pick);
+                pick
+            }
+            ValueStream::Wrand {
+                weights, repeats, ..
+            } => {
+                if self.index >= *repeats {
+                    return None;
+                }
+                let total: f64 = weights.iter().copied().filter(|w| *w > 0.0).sum();
+                let mut target = rng.unit() * total.max(1e-9);
+                let mut pick = len - 1;
+                for (i, w) in weights.iter().enumerate() {
+                    let w = w.max(0.0);
+                    if target <= w {
+                        pick = i.min(len - 1);
+                        break;
+                    }
+                    target -= w;
+                }
+                pick
+            }
+            ValueStream::Shuf { repeats, .. } => {
+                if self.index >= repeats.saturating_mul(len) {
+                    return None;
+                }
+                self.shuffled[self.index % len]
+            }
+            ValueStream::Slide {
+                repeats,
+                len: window,
+                step,
+                start,
+                wrap_at_end,
+                ..
+            } => {
+                if *window == 0 || self.index >= repeats.saturating_mul(*window) {
+                    return None;
+                }
+                let at = (*start as i128)
+                    .saturating_add(((self.index / window) as i128).saturating_mul(*step as i128))
+                    .saturating_add((self.index % window) as i128);
+                if *wrap_at_end {
+                    at.rem_euclid(len as i128) as usize
+                } else {
+                    usize::try_from(at).ok().filter(|slot| *slot < len)?
+                }
+            }
+            ValueStream::Walk { .. } => {
+                if self.index == 0 {
+                    self.walk_dir = self.next_direction(event, beat_time, rng, budget);
+                }
+                let step = self
+                    .input_cursor
+                    .as_mut()?
+                    .next_budgeted(event, beat_time, rng, budget)?
+                    .as_f64()?
+                    .round() as i64;
+                let at = self.walk_pos;
+                let mut next = at.saturating_add(step.saturating_mul(self.walk_dir));
+                if usize::try_from(next).map_or(true, |next| next >= len) {
+                    self.walk_dir = self.next_direction(event, beat_time, rng, budget);
+                    next = at.saturating_add(step.saturating_mul(self.walk_dir));
+                }
+                self.walk_pos = next.rem_euclid(len as i64);
+                usize::try_from(at).ok()?
+            }
+            ValueStream::Switch { .. } => {
+                let which = self
+                    .which_cursor
+                    .as_mut()?
+                    .next_budgeted(event, beat_time, rng, budget)?
+                    .as_f64()?;
+                wrap_index_f64(which, len)
+            }
+            _ => return None,
+        };
+        self.index += 1;
+        Some(slot)
+    }
+
+    /// The way `Pwalk` goes next. It goes forward unless its pattern says otherwise.
+    fn next_direction(
+        &mut self,
+        event: &HashMap<String, PatVal>,
+        beat_time: f64,
+        rng: &mut PatRng,
+        budget: &mut usize,
+    ) -> i64 {
+        self.right_cursor
+            .as_mut()
+            .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
+            .and_then(|v| v.as_f64())
+            .map_or(1, |direction| direction.round() as i64)
+    }
+
+    pub(crate) fn next_budgeted(
         &mut self,
         event: &HashMap<String, PatVal>,
         beat_time: f64,
@@ -974,8 +1317,6 @@ impl StreamCursor {
             return None;
         }
         *budget -= 1;
-        let is_const_item =
-            |s: &ValueStream| matches!(s, ValueStream::Const(_) | ValueStream::Key(_));
         match &self.stream {
             ValueStream::Const(v) => {
                 if !charge_pat_val(v, budget) {
@@ -984,254 +1325,25 @@ impl StreamCursor {
                 Some(v.clone())
             }
             ValueStream::Key(k) => {
-                let v = event.get(k)?;
-                if !charge_pat_val(v, budget) {
-                    return None;
-                }
-                Some(v.clone())
+                let v = event_value(event, k)?;
+                charge_pat_val(&v, budget).then(|| v.into_owned())
             }
-            ValueStream::Seq {
-                items,
-                repeats,
-                offset,
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let len = items.len();
-                let limit = repeats.saturating_mul(len);
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= limit {
-                        return None;
-                    }
-                    let slot = (self.index.wrapping_add(*offset)) % len;
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > len.saturating_add(2) {
-                        return None;
-                    }
-                    if is_const_item(&items[slot]) {
-                        return self
-                            .children
-                            .get_mut(slot)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[slot], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Ser {
-                items,
-                length,
-                offset,
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let len = items.len();
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *length != usize::MAX && self.index >= *length {
-                        return None;
-                    }
-                    let slot = (self.index.wrapping_add(*offset)) % len;
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > len.saturating_add(2) {
-                        return None;
-                    }
-                    if is_const_item(&items[slot]) {
-                        return self
-                            .children
-                            .get_mut(slot)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[slot], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Rand { items, repeats } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= *repeats {
-                        return None;
-                    }
-                    let pick = rng.index(items.len());
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > items.len().saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[pick]) {
-                        return self
-                            .children
-                            .get_mut(pick)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[pick], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Xrand { items, repeats } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let n = items.len();
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= *repeats {
-                        return None;
-                    }
-                    let pick = if n == 1 {
-                        0
-                    } else if let Some(last) = self.last_pick {
-                        let mut p = rng.index(n - 1);
-                        if p >= last {
-                            p += 1;
-                        }
-                        p
-                    } else {
-                        rng.index(n)
-                    };
-                    self.last_pick = Some(pick);
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > n.saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[pick]) {
-                        return self
-                            .children
-                            .get_mut(pick)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[pick], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Wrand {
-                items,
-                weights,
-                repeats,
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= *repeats {
-                        return None;
-                    }
-                    let total: f64 = weights.iter().copied().filter(|w| *w > 0.0).sum();
-                    let mut target = rng.unit() * total.max(1e-9);
-                    let mut pick = items.len() - 1;
-                    for (i, w) in weights.iter().enumerate() {
-                        let w = w.max(0.0);
-                        if target <= w {
-                            pick = i.min(items.len() - 1);
-                            break;
-                        }
-                        target -= w;
-                    }
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > items.len().saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[pick]) {
-                        return self
-                            .children
-                            .get_mut(pick)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[pick], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Shuf { items, repeats } => {
-                if self.shuffled.is_empty() || items.is_empty() {
-                    return None;
-                }
-                let len = self.shuffled.len();
-                let limit = repeats.saturating_mul(len);
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= limit {
-                        return None;
-                    }
-                    let slot = self.shuffled[self.index % len];
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > len.saturating_add(2) {
-                        return None;
-                    }
-                    if is_const_item(&items[slot]) {
-                        return self
-                            .children
-                            .get_mut(slot)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[slot], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
+            ValueStream::Seq { .. }
+            | ValueStream::Ser { .. }
+            | ValueStream::Rand { .. }
+            | ValueStream::Xrand { .. }
+            | ValueStream::Wrand { .. }
+            | ValueStream::Shuf { .. }
+            | ValueStream::Slide { .. }
+            | ValueStream::Walk { .. }
+            | ValueStream::Switch {
+                single_step: false, ..
+            } => self.next_embedded(event, beat_time, rng, budget),
+            ValueStream::Switch { .. } => {
+                let slot = self.next_slot(event, beat_time, rng, budget)?;
+                self.children
+                    .get_mut(slot)?
+                    .next_budgeted(event, beat_time, rng, budget)
             }
             ValueStream::White { length, .. } => {
                 if *length != usize::MAX && self.index >= *length {
@@ -1389,42 +1501,6 @@ impl StreamCursor {
                 }
                 Some(PatVal::Num(k.saturating_sub(1) as f64))
             }
-            ValueStream::Slide {
-                items,
-                repeats,
-                len,
-                step,
-                start,
-                wrap_at_end,
-            } => {
-                if items.is_empty() || *len == 0 {
-                    return None;
-                }
-                let n = items.len();
-                let win_len = *len;
-                let max_total = if *repeats == usize::MAX {
-                    usize::MAX
-                } else {
-                    repeats.saturating_mul(win_len)
-                };
-                if self.index >= max_total {
-                    return None;
-                }
-                let win_idx = self.index / win_len;
-                let pos_in_win = self.index % win_len;
-                let base = ((*start).min(i64::MAX as usize) as i128)
-                    .saturating_add((win_idx as i128).saturating_mul(*step as i128))
-                    .saturating_add(pos_in_win as i128);
-                let slot = if *wrap_at_end {
-                    base.rem_euclid(n as i128) as usize
-                } else if base < 0 || base >= n as i128 {
-                    return None;
-                } else {
-                    base as usize
-                };
-                self.index += 1;
-                self.children[slot].next_budgeted(event, beat_time, rng, budget)
-            }
             ValueStream::Patlace {
                 items,
                 repeats,
@@ -1453,41 +1529,6 @@ impl StreamCursor {
                 }
                 None
             }
-            ValueStream::Walk { items, .. } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let n = items.len() as i64;
-                if self.index > 0 {
-                    let step_v = self
-                        .input_cursor
-                        .as_mut()?
-                        .next_budgeted(event, beat_time, rng, budget)?
-                        .as_f64()?;
-                    let step_i = step_v.round().clamp(-1e15, 1e15) as i64;
-                    let next_pos = self
-                        .walk_pos
-                        .saturating_add(step_i.saturating_mul(self.walk_dir));
-                    if next_pos < 0 || next_pos >= n {
-                        let dir_v = self
-                            .right_cursor
-                            .as_mut()
-                            .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(-self.walk_dir as f64);
-                        self.walk_dir = if dir_v < 0.0 { -1 } else { 1 };
-                        self.walk_pos = self
-                            .walk_pos
-                            .saturating_add(step_i.saturating_mul(self.walk_dir))
-                            .clamp(0, n - 1);
-                    } else {
-                        self.walk_pos = next_pos;
-                    }
-                }
-                self.index += 1;
-                let slot = self.walk_pos.clamp(0, n - 1) as usize;
-                self.children[slot].next_budgeted(event, beat_time, rng, budget)
-            }
             ValueStream::Clutch { .. } => {
                 let conn = self
                     .which_cursor
@@ -1513,11 +1554,12 @@ impl StreamCursor {
                     .which_cursor
                     .as_mut()?
                     .next_budgeted(event, beat_time, rng, budget)?;
-                let truthy = match cond_v {
-                    PatVal::Num(n) => n != 0.0,
-                    PatVal::Sym(ref s) => !s.is_empty() && s != "false" && s != "nil",
-                    PatVal::Rest(_) => false,
-                    PatVal::Array(ref a) => !a.is_empty(),
+                let truthy = match &cond_v {
+                    rest if rest.is_rest() => false,
+                    PatVal::Num(n) => *n != 0.0,
+                    PatVal::Sym(s) => s != "false" && s != "nil",
+                    PatVal::Array(a) => !a.is_empty(),
+                    PatVal::Rest(_) | PatVal::Nil => false,
                     PatVal::Scale(_) | PatVal::Tuning(_) => true,
                 };
                 let branch = if truthy {
@@ -1547,11 +1589,13 @@ impl StreamCursor {
                     .next_budgeted(event, beat_time, rng, budget)?;
                 let x = next_v.as_f64().unwrap_or(0.0).max(0.0);
                 let rem = *sum - self.const_accum;
+                if rem <= 0.0 {
+                    return None;
+                }
                 if x + *tolerance >= rem {
                     self.const_done = true;
-                    let final_val = rem.max(1e-4);
                     self.const_accum = *sum;
-                    Some(PatVal::Num(final_val))
+                    Some(PatVal::Num(rem))
                 } else {
                     self.const_accum += x;
                     Some(PatVal::Num(x))
@@ -1684,34 +1728,20 @@ impl StreamCursor {
                 repeats,
                 exp_curve,
             } => {
-                if levels.is_empty() || *repeats == 0 {
-                    return None;
+                // A number as the levels, as in `Pseg(60, 4)`, is a constant without an end.
+                if let [level] = levels[..]
+                    && durs.iter().any(|d| *d > 0.0)
+                {
+                    return Some(PatVal::Num(level));
                 }
-                if levels.len() == 1 || durs.is_empty() {
-                    return Some(PatVal::Num(levels[0]));
-                }
-                let seg_count = levels.len().saturating_sub(1).max(1);
-                let total: f64 = (0..seg_count).map(|i| durs[i % durs.len()].max(0.0)).sum();
-                if total <= 0.0 {
-                    return Some(PatVal::Num(levels[0]));
-                }
-                let start = *self.start_beat.get_or_insert(beat_time);
-                let rel_beat = (beat_time - start).max(0.0);
-                let t = if *repeats == usize::MAX {
-                    rel_beat.rem_euclid(total)
-                } else {
-                    let max_t = total * (*repeats as f64);
-                    if rel_beat > max_t {
-                        return None;
-                    }
-                    rel_beat.rem_euclid(total)
-                };
+                let seg_count = levels.len().saturating_sub(1);
+                let t = beat_in_pass(&mut self.start_beat, beat_time, durs, seg_count, *repeats)?;
                 let mut acc = 0.0;
                 for i in 0..seg_count {
-                    let dur = durs[i % durs.len()].max(1e-6);
+                    let dur = durs[i % durs.len()].max(0.0);
                     let l0 = levels[i % levels.len()];
                     let l1 = levels[(i + 1) % levels.len()];
-                    if t <= acc + dur {
+                    if t < acc + dur {
                         let frac = ((t - acc) / dur).clamp(0.0, 1.0);
                         let val = if *exp_curve && l0 > 0.0 && l1 > 0.0 {
                             l0 * libm::pow(l1 / l0, frac)
@@ -1729,35 +1759,22 @@ impl StreamCursor {
                 durs,
                 repeats,
             } => {
-                if levels.is_empty() || durs.is_empty() || *repeats == 0 {
-                    return None;
-                }
-                let seg_count = levels.len();
-                let total: f64 = (0..seg_count).map(|i| durs[i % durs.len()].max(0.0)).sum();
-                if total <= 0.0 {
-                    return charge_pat_val(&levels[0], budget).then(|| levels[0].clone());
-                }
-                let start = *self.start_beat.get_or_insert(beat_time);
-                let rel_beat = (beat_time - start).max(0.0);
-                let t = if *repeats == usize::MAX {
-                    rel_beat.rem_euclid(total)
-                } else {
-                    let max_t = total * (*repeats as f64);
-                    if rel_beat >= max_t {
-                        return None;
+                let t = beat_in_pass(
+                    &mut self.start_beat,
+                    beat_time,
+                    durs,
+                    levels.len(),
+                    *repeats,
+                )?;
+                let mut end = 0.0;
+                for (i, level) in levels.iter().enumerate() {
+                    end += durs[i % durs.len()].max(0.0);
+                    // The last level also takes what rounding leaves over.
+                    if t < end || i + 1 == levels.len() {
+                        return charge_pat_val(level, budget).then(|| level.clone());
                     }
-                    rel_beat.rem_euclid(total)
-                };
-                let mut acc = 0.0;
-                for i in 0..seg_count {
-                    let dur = durs[i % durs.len()].max(1e-6);
-                    if t < acc + dur {
-                        return charge_pat_val(&levels[i], budget).then(|| levels[i].clone());
-                    }
-                    acc += dur;
                 }
-                let last = &levels[levels.len() - 1];
-                charge_pat_val(last, budget).then(|| last.clone())
+                None
             }
             ValueStream::Stutter { .. } => {
                 while self.stutter_left == 0 {
@@ -1785,7 +1802,7 @@ impl StreamCursor {
                 Some(v.clone())
             }
             ValueStream::Clump { n, .. } => {
-                let n = (*n).clamp(1, 256);
+                let n = (*n).min(256);
                 let mut group = Vec::with_capacity(n);
                 let mut weight = 1usize;
                 for _ in 0..n {
@@ -1903,11 +1920,9 @@ impl StreamCursor {
                         return Some(idx_val);
                     };
                     return match list_val {
-                        PatVal::Array(xs) if !xs.is_empty() => {
-                            let i = (i_f.floor().clamp(-1e15, 1e15) as i64)
-                                .rem_euclid(xs.len() as i64)
-                                as usize;
-                            let elem = &xs[i];
+                        PatVal::Array(xs) if xs.is_empty() => None,
+                        PatVal::Array(xs) => {
+                            let elem = &xs[wrap_index_f64(i_f, xs.len())];
                             if !charge_pat_val(elem, budget) {
                                 return None;
                             }
@@ -1917,54 +1932,8 @@ impl StreamCursor {
                     };
                 }
             }
-            ValueStream::Switch {
-                items, single_step, ..
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                if *single_step {
-                    let which_val = self
-                        .which_cursor
-                        .as_mut()?
-                        .next_budgeted(event, beat_time, rng, budget)?
-                        .as_f64()?;
-                    let idx = (which_val.max(0.0).floor() as usize) % self.children.len();
-                    return self.children[idx].next_budgeted(event, beat_time, rng, budget);
-                }
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    let which_val = self
-                        .which_cursor
-                        .as_mut()?
-                        .next_budgeted(event, beat_time, rng, budget)?
-                        .as_f64()?;
-                    let idx = (which_val.max(0.0).floor() as usize) % items.len();
-                    attempts += 1;
-                    if attempts > items.len().saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[idx]) {
-                        return self
-                            .children
-                            .get_mut(idx)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[idx], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
             ValueStream::Repeat { inner, repeats } => {
-                if *repeats == 0 {
+                if self.sub_count >= *repeats {
                     return None;
                 }
                 if let Some(v) = self
@@ -1972,10 +1941,14 @@ impl StreamCursor {
                     .as_mut()
                     .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
                 {
+                    // A value is a whole pass. A pattern has more to give.
+                    if matches!(**inner, ValueStream::Const(_)) {
+                        self.sub_count += 1;
+                    }
                     return Some(v);
                 }
                 self.sub_count += 1;
-                if *repeats != usize::MAX && self.sub_count >= *repeats {
+                if self.sub_count >= *repeats {
                     return None;
                 }
                 // Guard against empty inner streams (e.g. `Pn(Pseq([], 1))`): if a fresh
@@ -2106,7 +2079,8 @@ impl StreamCursor {
                     return None;
                 }
                 self.index += 1;
-                Some(PatVal::Num(beat_time))
+                let start = *self.start_beat.get_or_insert(beat_time);
+                Some(PatVal::Num(beat_time - start))
             }
         }
     }
@@ -2185,7 +2159,8 @@ fn apply_stream_unary_op(kind: UnaryStreamOp, x: f64) -> f64 {
 
 fn map_pat_val_unary(val: &PatVal, f: impl Fn(f64) -> f64 + Copy) -> PatVal {
     match val {
-        PatVal::Rest(d) => PatVal::Rest(*d),
+        PatVal::Rest(d) => PatVal::Rest(f(*d)),
+        PatVal::Nil => PatVal::Nil,
         PatVal::Sym(s) => PatVal::Sym(s.clone()),
         PatVal::Num(x) => PatVal::Num(f(*x)),
         PatVal::Array(items) => {
@@ -2210,13 +2185,12 @@ fn map_pat_val_binary(
     }
     *budget -= 1;
     *weight += 1;
-    if lv.is_rest() {
-        return Some(lv.clone());
-    }
-    if rv.is_rest() {
-        return Some(rv.clone());
-    }
     match (lv, rv) {
+        // `Rest(1) * 2` is a rest of two beats.
+        (PatVal::Rest(a), PatVal::Rest(b) | PatVal::Num(b)) | (PatVal::Num(a), PatVal::Rest(b)) => {
+            Some(PatVal::Rest(f(*a, *b)))
+        }
+        (v, _) | (_, v) if v.is_rest() || *v == PatVal::Nil => Some(v.clone()),
         (PatVal::Array(la), PatVal::Array(ra)) => {
             if la.is_empty() || ra.is_empty() {
                 return Some(PatVal::Array(Vec::new()));
@@ -2277,6 +2251,47 @@ fn shuffle_indices(indices: &mut [usize], rng: &mut PatRng) {
         let j = (rng.unit() * (i + 1) as f64) as usize % (i + 1);
         indices.swap(i, j);
     }
+}
+
+/// Keys that give an event its pitch, the strongest first.
+pub(crate) const PITCH_KEYS: [&str; 4] = ["freq", "midinote", "note", "degree"];
+
+/// True for an event that plays nothing: any of its values is a rest,
+/// or its pitch or its length is `nil`.
+pub(crate) fn event_is_rest(event: &HashMap<String, PatVal>) -> bool {
+    event.values().any(PatVal::is_rest)
+        || PITCH_KEYS
+            .iter()
+            .chain(&["dur"])
+            .any(|k| event.get(*k) == Some(&PatVal::Nil))
+}
+
+/// The list index that `raw` stands for when an index past either end wraps around.
+pub(crate) fn wrap_index_f64(raw: f64, len: usize) -> usize {
+    if len == 0 || !raw.is_finite() {
+        return 0;
+    }
+    (raw.clamp(-1e15, 1e15) as i64).rem_euclid(len as i64) as usize
+}
+
+/// The beat inside the current pass of `Pseg` or `Pstep`. `None` after the last pass,
+/// and for a pass that takes no time.
+fn beat_in_pass(
+    start: &mut Option<f64>,
+    beat_time: f64,
+    durs: &[f64],
+    segments: usize,
+    repeats: usize,
+) -> Option<f64> {
+    if durs.is_empty() {
+        return None;
+    }
+    let pass: f64 = (0..segments).map(|i| durs[i % durs.len()].max(0.0)).sum();
+    if pass <= 0.0 {
+        return None;
+    }
+    let beat = (beat_time - *start.get_or_insert(beat_time)).max(0.0);
+    (beat < pass * repeats as f64).then(|| beat.rem_euclid(pass))
 }
 
 /// Resolve the full SuperCollider `Event` pitch hierarchy into one or more frequencies (Hz)
@@ -2387,50 +2402,142 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
     }
 
     // 4. `\degree` through `\scale` (+ optional `\tuning` / `\stepsPerOctave`) + `\mtranspose`
-    if let Some(dv) = event.get("degree") {
-        let degrees = dv.as_num_list();
-        if !degrees.is_empty() {
-            let mtranspose = event
-                .get("mtranspose")
-                .and_then(PatVal::as_f64)
-                .unwrap_or(0.0);
-            let mut scale = match event.get("scale") {
-                Some(PatVal::Scale(sc)) => (**sc).clone(),
-                Some(PatVal::Array(arr)) => {
-                    let degs: Vec<f64> = arr.iter().filter_map(PatVal::as_f64).collect();
-                    ScScale::new(degs, steps_per_octave.unwrap_or(12.0), None)
-                }
-                Some(PatVal::Sym(name)) => ScScale::from_name(name),
-                _ => ScScale::from_name("major"),
-            };
-            if let Some(t) = tuning_override {
-                scale.pitches_per_octave = t.semitones.len().max(1) as f64;
-                scale.tuning = t;
-            } else if let Some(spo) = steps_per_octave
-                && !matches!(event.get("scale"), Some(PatVal::Scale(_)))
-            {
-                scale.pitches_per_octave = spo;
-                scale.tuning = ScTuning::et(spo.round().clamp(1.0, 120.0) as usize);
-            }
-            let oct_semi = scale.tuning.octave_semitones();
-            let root_semi = (root + gtranspose) * (oct_semi / scale.pitches_per_octave.max(1.0));
-            return degrees
-                .into_iter()
-                .map(|deg| {
-                    let total_deg = deg + mtranspose;
-                    let semi = scale.degree_to_semitone(total_deg);
-                    let midi = 60.0 + (octave - 5.0) * oct_semi + semi + root_semi + ctranspose;
-                    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
-                    sanitize_pair(hz, midi)
-                })
-                .collect();
-        }
+    let mut degrees = event.get("degree").map_or(Vec::new(), PatVal::as_num_list);
+    if degrees.is_empty() {
+        degrees.push(0.0);
     }
+    let mtranspose = event
+        .get("mtranspose")
+        .and_then(PatVal::as_f64)
+        .unwrap_or(0.0);
+    let mut scale = match event.get("scale") {
+        Some(PatVal::Scale(sc)) => (**sc).clone(),
+        Some(PatVal::Array(arr)) => {
+            let degs: Vec<f64> = arr.iter().filter_map(PatVal::as_f64).collect();
+            ScScale::new(degs, steps_per_octave.unwrap_or(12.0), None)
+        }
+        Some(PatVal::Sym(name)) => ScScale::from_name(name),
+        _ => ScScale::from_name("major"),
+    };
+    if let Some(t) = tuning_override {
+        scale.pitches_per_octave = t.semitones.len().max(1) as f64;
+        scale.tuning = t;
+    } else if let Some(spo) = steps_per_octave
+        && !matches!(event.get("scale"), Some(PatVal::Scale(_)))
+    {
+        scale.pitches_per_octave = spo;
+        scale.tuning = ScTuning::et(spo.round().clamp(1.0, 120.0) as usize);
+    }
+    let oct_semi = scale.tuning.octave_semitones();
+    let root_semi = (root + gtranspose) * (oct_semi / scale.pitches_per_octave.max(1.0));
+    degrees
+        .into_iter()
+        .map(|deg| {
+            let semi = scale.degree_to_semitone(deg + mtranspose);
+            let midi = 60.0 + (octave - 5.0) * oct_semi + semi + root_semi + ctranspose;
+            let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
+            sanitize_pair(hz, midi)
+        })
+        .collect()
+}
 
-    // Default C4 (MIDI 60)
-    let midi = octave * 12.0 + root + ctranspose;
-    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
-    vec![sanitize_pair(hz, midi)]
+/// `\amp` and `\legato` of an event that does not set them.
+const DEFAULT_AMP: f64 = 0.1;
+pub(crate) const DEFAULT_LEGATO: f64 = 0.8;
+/// The level of a note relative to an event without `\amp`, which plays at the level of its
+/// SynthDef.
+const LEVEL_KEY: &str = "__level";
+
+fn db_level(db: f64) -> f64 {
+    crate::units::db_amp(db.clamp(-160.0, 24.0))
+}
+
+/// The value of a key of an event. A key that the event does not set has its default.
+pub(crate) fn event_value<'a>(
+    event: &'a HashMap<String, PatVal>,
+    key: &str,
+) -> Option<Cow<'a, PatVal>> {
+    match event.get(key) {
+        Some(value) => Some(Cow::Borrowed(value)),
+        None => event_default(event, key).map(Cow::Owned),
+    }
+}
+
+fn event_default(event: &HashMap<String, PatVal>, key: &str) -> Option<PatVal> {
+    let num = |key: &str| event.get(key).and_then(PatVal::as_f64);
+    // The pitch without the keys that act on it after `key`, because they act when it plays.
+    let pitch = |later: &[&str], from_pair: &dyn Fn((f64, f64)) -> f64| {
+        let mut event = event.clone();
+        event.retain(|key, _| !later.contains(&key.as_str()));
+        let pairs = resolve_event_pitches(&event).into_iter();
+        let mut values: Vec<PatVal> = pairs.map(|p| PatVal::Num(from_pair(p))).collect();
+        match values.len() {
+            1 => values.remove(0),
+            _ => PatVal::Array(values),
+        }
+    };
+    let level = |level: f64| level * DEFAULT_AMP;
+    Some(match key {
+        "degree" | "mtranspose" | "gtranspose" | "ctranspose" | "root" | "detune" | "pan"
+        | "strum" | "lag" | "timingOffset" | "out" | "chan" => PatVal::Num(0.0),
+        "dur" | "stretch" | "harmonic" => PatVal::Num(1.0),
+        "octave" => PatVal::Num(5.0),
+        "stepsPerOctave" => PatVal::Num(12.0),
+        "legato" => PatVal::Num(DEFAULT_LEGATO),
+        "sustain" => PatVal::Num(event_dur(event) * num("legato").unwrap_or(DEFAULT_LEGATO)),
+        "amp" => match (event.get("db"), event.get(LEVEL_KEY)) {
+            (Some(db), _) => map_pat_val_unary(db, db_level),
+            (None, Some(own)) => map_pat_val_unary(own, level),
+            (None, None) => PatVal::Num(DEFAULT_AMP),
+        },
+        "db" => map_pat_val_unary(event.get(LEVEL_KEY).unwrap_or(&PatVal::Num(1.0)), |own| {
+            crate::units::amp_db(level(own))
+        }),
+        "freq" => pitch(&["harmonic", "detune"], &|(hz, _)| hz),
+        "midinote" => pitch(&["freq", "ctranspose"], &|(_, midi)| midi),
+        "note" => {
+            let steps = num("stepsPerOctave").filter(|n| *n > 0.0).unwrap_or(12.0);
+            let later = [
+                "freq",
+                "midinote",
+                "octave",
+                "root",
+                "gtranspose",
+                "ctranspose",
+                "tuning",
+            ];
+            pitch(&later, &|(_, midi)| (midi - 60.0) * steps / 12.0)
+        }
+        _ => return None,
+    })
+}
+
+/// Change a key of an event as `Padd` and `Pmul` do.
+pub(crate) fn change_event_key(
+    event: &mut HashMap<String, PatVal>,
+    key: &str,
+    op: StreamBinOp,
+    by: &PatVal,
+) {
+    let Some(old) = event_value(event, key) else {
+        event.insert(key.to_owned(), by.clone());
+        return;
+    };
+    let mut budget = MAX_PAT_VAL_WEIGHT;
+    let apply = |a, b| apply_stream_bin_op(op, a, b);
+    let new = map_pat_val_binary(&old, by, apply, &mut budget, &mut 0, 0).unwrap_or(PatVal::Nil);
+    let relative = |amp: f64| amp / DEFAULT_AMP;
+    let (key, new) = match key {
+        "amp" if !event.contains_key("amp") && !event.contains_key("db") => {
+            (LEVEL_KEY, map_pat_val_unary(&new, relative))
+        }
+        "db" if !event.contains_key("amp") && !event.contains_key("db") => (
+            LEVEL_KEY,
+            map_pat_val_unary(&new, |db| relative(db_level(db))),
+        ),
+        _ => (key, new),
+    };
+    event.insert(key.to_owned(), new);
 }
 
 /// Ordered key/stream pairs of a `Pbind`, `Pmono`, `PmonoArtic`, or `Pbindef`.
@@ -2439,14 +2546,6 @@ pub struct EventPatternSpec {
     pub pairs: Vec<(String, ValueStream)>,
     pub mono: bool,
     pub articulate: bool,
-    /// Optional duration limit from `Pfindur(dur, pat)`.
-    pub max_dur: Option<f64>,
-    /// Optional event count limit from `Pfin(count, pat)`.
-    pub max_events: Option<usize>,
-    /// Optional quantization grid from `Pdef(\x).quant` or `Psync`.
-    pub quant: Option<f64>,
-    /// Optional time offset in beats (from `Ptpar`).
-    pub beat_offset: f64,
 }
 
 impl EventPatternSpec {
@@ -2455,10 +2554,6 @@ impl EventPatternSpec {
             pairs,
             mono: false,
             articulate: false,
-            max_dur: None,
-            max_events: None,
-            quant: None,
-            beat_offset: 0.0,
         }
     }
 
@@ -2474,40 +2569,6 @@ impl EventPatternSpec {
             }
         }
         total
-    }
-
-    /// Layer overrides from `other` (`Pchain` `other <> self` / `Pbindf`) so override
-    /// streams run after base streams in the same event and `Pkey(\degree)` reads the
-    /// base layer's computed value before replacing it.
-    pub fn chain_override(mut self, overrides: Self) -> Self {
-        let mut nodes = self.stream_node_count_capped(MAX_PATTERN_STREAM_NODES + 1);
-        for (k, s) in overrides.pairs {
-            if self.pairs.len() >= MAX_PATTERN_PAIRS {
-                break;
-            }
-            let cost = 1usize
-                .saturating_add(k.len() / 64)
-                .saturating_add(s.node_count_capped(MAX_PATTERN_STREAM_NODES + 1));
-            if nodes.saturating_add(cost) > MAX_PATTERN_STREAM_NODES {
-                break;
-            }
-            nodes += cost;
-            self.pairs.push((k, s));
-        }
-        let beat_offset = self.beat_offset + overrides.beat_offset;
-        Self {
-            pairs: self.pairs,
-            mono: self.mono || overrides.mono,
-            articulate: self.articulate || overrides.articulate,
-            max_dur: overrides.max_dur.or(self.max_dur),
-            max_events: overrides.max_events.or(self.max_events),
-            quant: overrides.quant.or(self.quant),
-            beat_offset: if beat_offset.is_finite() {
-                beat_offset
-            } else {
-                0.0
-            },
-        }
     }
 }
 
@@ -2530,6 +2591,7 @@ pub struct MaterializedEvent {
     pub legato: Option<f64>,
     pub lpf: Option<f64>,
     pub lpq: Option<f64>,
+    /// MIDI channel, counted from 0 as in sclang.
     pub midi_chan: Option<f64>,
     pub midi_port: Option<String>,
     pub osc_host: Option<String>,
@@ -2569,340 +2631,264 @@ impl Default for MaterializedEvent {
     }
 }
 
-/// Unroll an [`EventPatternSpec`] over one natural loop span (in beats) with
-/// true per-event `Pkey` / `Pfunc` / `Pchain` / `\strum` / `\scale` evaluation.
+/// Unroll the first `target_beats` of a `Pbind`. Also returns the beat that it ends at.
 pub fn materialize_event_pattern(
     spec: &EventPatternSpec,
     target_beats: f64,
     rng: &mut PatRng,
 ) -> (Vec<MaterializedEvent>, f64) {
-    let (events, loop_beats, _) = materialize_event_pattern_ex(spec, target_beats, rng);
-    (events, loop_beats)
+    let pattern = Arc::new(EventPattern::Limit {
+        count: None,
+        beats: Some(target_beats),
+        quant: None,
+        inner: Arc::new(EventPattern::Bind(spec.clone())),
+    });
+    let lane = crate::event_tree::unroll(&pattern, &JitState::default(), rng)
+        .into_iter()
+        .flatten()
+        .next();
+    lane.map_or((Vec::new(), 0.25), |lane| (lane.notes, lane.beats))
 }
 
-/// Unroll an [`EventPatternSpec`], also reporting whether the stream terminated
-/// finitely (`true` when any value stream exhausted or `Pfin`/`Pfindur` ended it).
-pub fn materialize_event_pattern_ex(
-    spec: &EventPatternSpec,
-    target_beats: f64,
-    rng: &mut PatRng,
-) -> (Vec<MaterializedEvent>, f64, bool) {
-    let mut cursors: Vec<(String, StreamCursor)> = spec
-        .pairs
-        .iter()
-        .map(|(k, s)| (k.clone(), StreamCursor::new(s.clone(), rng)))
-        .collect();
-
-    let fallback_beats = if target_beats.is_finite() {
-        target_beats
-    } else {
-        16.0
-    };
-    let max_beats = spec
-        .max_dur
-        .filter(|d| d.is_finite())
-        .unwrap_or(fallback_beats)
-        .clamp(0.25, 1024.0);
-    let mut events = Vec::new();
-    let mut beat = 0.0;
-    let mut prev_legato: Option<f64> = None;
-    let mut stream_exhausted = false;
-
-    let max_steps = spec
-        .max_events
-        .map_or(MAX_PATTERN_EVENTS, |n| n.min(MAX_PATTERN_EVENTS));
-    for step_idx in 0..max_steps {
-        if beat >= max_beats - 1e-6 {
-            break;
-        }
-        let mut ev_map: HashMap<String, PatVal> = HashMap::new();
-        let mut ended = false;
-        // Evaluate keys strictly in written/layered order so `Pkey` reads earlier
-        // keys (including `\dur` when written first, or base-layer keys in `Pchain`).
-        let mut step_budget = MAX_CURSOR_STEPS;
-        for (k, cur) in &mut cursors {
-            match cur.next_budgeted(&ev_map, beat, rng, &mut step_budget) {
-                Some(v) => {
-                    ev_map.insert(k.clone(), v);
-                }
-                None => {
-                    ended = true;
-                    break;
-                }
-            }
-        }
-        if ended {
-            stream_exhausted = true;
-            break;
-        }
-
-        let dur_val = ev_map.get("dur");
-        let dur_is_rest = dur_val.is_some_and(PatVal::is_rest);
-        let stretch = ev_map
-            .get("stretch")
-            .and_then(PatVal::as_f64)
-            .filter(|s| *s > 0.0)
-            .unwrap_or(1.0);
-        let base_dur = dur_val
-            .and_then(PatVal::as_f64)
-            .filter(|d| *d > 0.0)
-            .unwrap_or(1.0);
-        let dur = (base_dur * stretch).max(1e-4);
-        let remaining = (max_beats - beat).max(1e-4);
-        let clipped_dur = dur.min(remaining);
-
-        let event_type = match ev_map.get("type") {
-            Some(PatVal::Sym(s)) => s.clone(),
-            _ => "note".to_owned(),
-        };
-        let instrument = match ev_map.get("instrument") {
-            Some(PatVal::Sym(s)) => s.clone(),
-            _ => "default".to_owned(),
-        };
-
-        let pitch_is_rest = ["freq", "midinote", "note", "degree"]
-            .iter()
-            .any(|k| ev_map.get(*k).is_some_and(PatVal::is_rest));
-        let is_rest = dur_is_rest || pitch_is_rest || event_type == "rest";
-
-        let val_f64_at = |v: &PatVal, idx: usize| -> Option<f64> {
-            match v {
-                PatVal::Array(items) if !items.is_empty() => items[idx % items.len()].as_f64(),
-                other => other.as_f64(),
-            }
-        };
-        let val_len = |v: &PatVal| -> usize {
-            match v {
-                PatVal::Array(items) if !items.is_empty() => items.len(),
-                _ => 1,
-            }
-        };
-
-        let explicit_amp_val = ev_map
-            .get("amp")
-            .and_then(PatVal::as_f64)
-            .or_else(|| {
-                ev_map
-                    .get("db")
-                    .and_then(PatVal::as_f64)
-                    .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
-            })
-            .filter(|a| a.is_finite());
-        let explicit_pitch = ["freq", "midinote", "note", "degree"]
-            .iter()
-            .any(|k| ev_map.contains_key(*k));
-        let explicit_amp = !is_rest && explicit_amp_val.is_some();
-        let amp = explicit_amp_val.unwrap_or(0.5);
-        let pan = ev_map.get("pan").and_then(PatVal::as_f64);
-        let legato = ev_map.get("legato").and_then(PatVal::as_f64).or_else(|| {
-            ev_map
-                .get("sustain")
-                .and_then(PatVal::as_f64)
-                .map(|sus| (sus / dur).clamp(0.005, 16.0))
-        });
-        let lpf = ev_map
-            .get("cutoff")
-            .or_else(|| ev_map.get("lpf"))
-            .or_else(|| ev_map.get("ffreq"))
-            .and_then(PatVal::as_f64);
-        let lpq = ev_map
-            .get("rq")
-            .and_then(PatVal::as_f64)
-            .filter(|r| r.abs() > 1e-6)
-            .map(|r| 1.0 / r);
-        let midi_chan = ev_map
-            .get("chan")
-            .or_else(|| ev_map.get("midichan"))
-            .and_then(PatVal::as_f64);
-        let midi_port = match ev_map.get("midiout") {
-            Some(PatVal::Sym(s)) => Some(s.clone()),
-            _ => None,
-        };
-        let strum = ev_map.get("strum").and_then(PatVal::as_f64).unwrap_or(0.0);
-        let timing_offset = ev_map
-            .get("timingOffset")
-            .and_then(PatVal::as_f64)
-            .unwrap_or(0.0);
-        let lag = ev_map.get("lag").and_then(PatVal::as_f64).unwrap_or(0.0);
-        let time_shift = (timing_offset + lag).max(0.0);
-
-        let is_extra_key = |k: &str| {
-            !k.starts_with("__")
-                && !matches!(
-                    k,
-                    "instrument"
-                        | "type"
-                        | "dur"
-                        | "stretch"
-                        | "legato"
-                        | "sustain"
-                        | "amp"
-                        | "db"
-                        | "freq"
-                        | "midinote"
-                        | "note"
-                        | "degree"
-                        | "scale"
-                        | "root"
-                        | "octave"
-                        | "mtranspose"
-                        | "ctranspose"
-                        | "detune"
-                        | "harmonic"
-                        | "strum"
-                        | "lag"
-                        | "timingOffset"
-                        | "midiout"
-                )
-        };
-
-        let mut extra_params = Vec::new();
-        for (k, v) in &ev_map {
-            if is_extra_key(k.as_str())
-                && let Some(num) = v.as_f64()
-            {
-                extra_params.push((k.clone(), num));
-            }
-        }
-        extra_params.sort_by(|a, b| a.0.cmp(&b.0));
-
-        // For `PmonoArtic`, retrigger when the PREVIOUS event released (legato < 1.0).
-        let retrigger = !spec.mono
-            || step_idx == 0
-            || (spec.articulate && prev_legato.is_some_and(|l| l < 1.0));
-        prev_legato = if is_rest { Some(0.0) } else { legato };
-
-        if is_rest {
-            events.push(MaterializedEvent {
-                start_beat: beat,
-                dur_beats: clipped_dur,
-                instrument,
-                event_type,
-                is_rest: true,
-                freq_hz: 440.0,
-                midi_note: 69.0,
-                amp: 0.0,
-                explicit_amp: false,
-                explicit_pitch: false,
-                pan,
-                legato,
-                lpf,
-                lpq,
-                midi_chan,
-                midi_port,
-                osc_host: None,
-                osc_port: None,
-                osc_path: None,
-                mono: spec.mono,
-                retrigger,
-                extra_params,
-            });
-        } else {
-            let pitches = resolve_event_pitches(&ev_map);
-            let mut voice_count = pitches.len();
-            for k in [
-                "pan", "amp", "db", "legato", "sustain", "cutoff", "lpf", "ffreq", "rq",
-            ] {
-                if let Some(v) = ev_map.get(k) {
-                    voice_count = voice_count.max(val_len(v));
-                }
-            }
-            for (k, v) in &ev_map {
-                if is_extra_key(k.as_str()) {
-                    voice_count = voice_count.max(val_len(v));
-                }
-            }
-            voice_count = voice_count.clamp(1, 16);
-            for chord_idx in 0..voice_count {
-                let (freq_hz, midi_note) = pitches[chord_idx % pitches.len()];
-                let offset = (chord_idx as f64) * strum.max(0.0) + time_shift;
-                let note_start = beat + offset;
-                if note_start >= max_beats {
-                    continue;
-                }
-                let note_dur = (clipped_dur - offset).max(0.02);
-                let amp_i = ev_map
-                    .get("amp")
-                    .and_then(|v| val_f64_at(v, chord_idx))
-                    .or_else(|| {
-                        ev_map
-                            .get("db")
-                            .and_then(|v| val_f64_at(v, chord_idx))
-                            .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
-                    })
-                    .filter(|a| a.is_finite())
-                    .unwrap_or(amp);
-                let pan_i = ev_map.get("pan").and_then(|v| val_f64_at(v, chord_idx));
-                let legato_i = ev_map
-                    .get("legato")
-                    .and_then(|v| val_f64_at(v, chord_idx))
-                    .or_else(|| {
-                        ev_map
-                            .get("sustain")
-                            .and_then(|v| val_f64_at(v, chord_idx))
-                            .map(|sus| (sus / dur).clamp(0.005, 16.0))
-                    });
-                let lpf_i = ev_map
-                    .get("cutoff")
-                    .or_else(|| ev_map.get("lpf"))
-                    .or_else(|| ev_map.get("ffreq"))
-                    .and_then(|v| val_f64_at(v, chord_idx));
-                let lpq_i = ev_map
-                    .get("rq")
-                    .and_then(|v| val_f64_at(v, chord_idx))
-                    .filter(|r| r.abs() > 1e-6)
-                    .map(|r| 1.0 / r);
-                let extra_i = if voice_count == 1 {
-                    extra_params.clone()
-                } else {
-                    let mut ep = Vec::with_capacity(extra_params.len());
-                    for (k, v) in &ev_map {
-                        if is_extra_key(k.as_str())
-                            && let Some(num) = val_f64_at(v, chord_idx)
-                        {
-                            ep.push((k.clone(), num));
-                        }
-                    }
-                    ep.sort_by(|a, b| a.0.cmp(&b.0));
-                    ep
-                };
-                events.push(MaterializedEvent {
-                    start_beat: note_start,
-                    dur_beats: note_dur,
-                    instrument: instrument.clone(),
-                    event_type: event_type.clone(),
-                    is_rest: false,
-                    freq_hz,
-                    midi_note,
-                    amp: amp_i,
-                    explicit_amp,
-                    explicit_pitch,
-                    pan: pan_i,
-                    legato: legato_i,
-                    lpf: lpf_i,
-                    lpq: lpq_i,
-                    midi_chan,
-                    midi_port: midi_port.clone(),
-                    osc_host: None,
-                    osc_port: None,
-                    osc_path: None,
-                    mono: spec.mono,
-                    retrigger,
-                    extra_params: extra_i,
-                });
-            }
-        }
-
-        beat += clipped_dur;
+/// The beats from an event to the next one, as its own keys give them.
+pub(crate) fn event_dur(event: &HashMap<String, PatVal>) -> f64 {
+    let stretch = event
+        .get("stretch")
+        .and_then(PatVal::as_f64)
+        .filter(|s| *s > 0.0)
+        .unwrap_or(1.0);
+    let dur = match event.get("dur") {
+        Some(PatVal::Nil) => Some(REST_BEATS),
+        dur => dur.and_then(PatVal::as_f64),
     }
+    .filter(|d| *d > 0.0)
+    .unwrap_or(1.0);
+    (dur * stretch).max(1e-4)
+}
 
-    let loop_beats = if let Some(q) = spec.quant.filter(|q| q.is_finite() && *q > 0.0) {
-        ((beat / q).ceil() * q).max(q)
-    } else {
-        beat.max(0.25)
+/// Add what one event plays to `out`: a rest, or a note for each voice of its chord.
+/// No note lasts longer than `room` beats.
+pub(crate) fn push_event_notes(
+    ev_map: &HashMap<String, PatVal>,
+    beat: f64,
+    room: f64,
+    out: &mut Vec<MaterializedEvent>,
+) {
+    let dur = event_dur(ev_map);
+    let clipped_dur = dur.min(room);
+
+    let event_type = match ev_map.get("type") {
+        Some(PatVal::Sym(s)) => s.clone(),
+        _ => "note".to_owned(),
     };
-    let finite = stream_exhausted || spec.max_events.is_some() || spec.max_dur.is_some();
-    (events, loop_beats, finite)
+    let instrument = match ev_map.get("instrument") {
+        Some(PatVal::Sym(s)) => s.clone(),
+        _ => "default".to_owned(),
+    };
+
+    let is_rest = event_is_rest(ev_map);
+
+    let val_f64_at = |v: &PatVal, idx: usize| -> Option<f64> {
+        match v {
+            PatVal::Array(items) if !items.is_empty() => items[idx % items.len()].as_f64(),
+            other => other.as_f64(),
+        }
+    };
+    let val_len = |v: &PatVal| -> usize {
+        match v {
+            PatVal::Array(items) if !items.is_empty() => items.len(),
+            _ => 1,
+        }
+    };
+
+    let explicit_amp_val = ev_map
+        .get("amp")
+        .and_then(PatVal::as_f64)
+        .or_else(|| ev_map.get("db").and_then(PatVal::as_f64).map(db_level))
+        .filter(|a| a.is_finite());
+    let explicit_pitch = PITCH_KEYS.iter().any(|k| ev_map.contains_key(*k));
+    let explicit_amp = !is_rest && explicit_amp_val.is_some();
+    let amp = explicit_amp_val.unwrap_or(0.5);
+    let pan = ev_map.get("pan").and_then(PatVal::as_f64);
+    // `\legato` only gives the default of `\sustain`.
+    let legato_of = |value: &dyn Fn(&str) -> Option<f64>| {
+        let sustain = value("sustain").map(|sustain| (sustain / dur).clamp(0.005, 16.0));
+        sustain.or_else(|| value("legato"))
+    };
+    let legato = legato_of(&|key| ev_map.get(key).and_then(PatVal::as_f64));
+    let lpf = ev_map
+        .get("cutoff")
+        .or_else(|| ev_map.get("lpf"))
+        .or_else(|| ev_map.get("ffreq"))
+        .and_then(PatVal::as_f64);
+    let lpq = ev_map
+        .get("rq")
+        .and_then(PatVal::as_f64)
+        .filter(|r| r.abs() > 1e-6)
+        .map(|r| 1.0 / r);
+    // `\midichan` is the control of Rustel, which counts from 1.
+    let midi_chan = ev_map
+        .get("chan")
+        .and_then(PatVal::as_f64)
+        .or_else(|| Some(ev_map.get("midichan")?.as_f64()? - 1.0));
+    let midi_port = match ev_map.get("midiout") {
+        Some(PatVal::Sym(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let strum = ev_map.get("strum").and_then(PatVal::as_f64).unwrap_or(0.0);
+    let timing_offset = ev_map
+        .get("timingOffset")
+        .and_then(PatVal::as_f64)
+        .unwrap_or(0.0);
+    let lag = ev_map.get("lag").and_then(PatVal::as_f64).unwrap_or(0.0);
+    let time_shift = (timing_offset + lag).max(0.0);
+
+    let is_extra_key = |k: &str| {
+        !k.starts_with("__")
+            && !matches!(
+                k,
+                "instrument"
+                    | "type"
+                    | "dur"
+                    | "stretch"
+                    | "legato"
+                    | "sustain"
+                    | "amp"
+                    | "db"
+                    | "freq"
+                    | "midinote"
+                    | "note"
+                    | "degree"
+                    | "scale"
+                    | "root"
+                    | "octave"
+                    | "mtranspose"
+                    | "ctranspose"
+                    | "detune"
+                    | "harmonic"
+                    | "strum"
+                    | "lag"
+                    | "timingOffset"
+                    | "midiout"
+            )
+    };
+
+    let mut extra_params = Vec::new();
+    for (k, v) in ev_map {
+        if is_extra_key(k.as_str())
+            && let Some(num) = v.as_f64()
+        {
+            extra_params.push((k.clone(), num));
+        }
+    }
+    extra_params.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if is_rest {
+        out.push(MaterializedEvent {
+            start_beat: beat,
+            dur_beats: clipped_dur,
+            instrument,
+            event_type,
+            is_rest: true,
+            freq_hz: 440.0,
+            midi_note: 69.0,
+            amp: 0.0,
+            explicit_amp: false,
+            explicit_pitch: false,
+            pan,
+            legato,
+            lpf,
+            lpq,
+            midi_chan,
+            midi_port,
+            extra_params,
+            ..MaterializedEvent::default()
+        });
+    } else {
+        let pitches = resolve_event_pitches(ev_map);
+        let mut voice_count = pitches.len();
+        for k in [
+            "pan", "amp", "db", LEVEL_KEY, "legato", "sustain", "cutoff", "lpf", "ffreq", "rq",
+        ] {
+            if let Some(v) = ev_map.get(k) {
+                voice_count = voice_count.max(val_len(v));
+            }
+        }
+        for (k, v) in ev_map {
+            if is_extra_key(k.as_str()) {
+                voice_count = voice_count.max(val_len(v));
+            }
+        }
+        voice_count = voice_count.clamp(1, 16);
+        for chord_idx in 0..voice_count {
+            let (freq_hz, midi_note) = pitches[chord_idx % pitches.len()];
+            let offset = (chord_idx as f64) * strum.max(0.0) + time_shift;
+            if offset >= room {
+                continue;
+            }
+            let note_dur = (clipped_dur - offset).max(0.02);
+            let amp_i = ev_map
+                .get("amp")
+                .and_then(|v| val_f64_at(v, chord_idx))
+                .or_else(|| {
+                    ev_map
+                        .get("db")
+                        .and_then(|v| val_f64_at(v, chord_idx))
+                        .map(db_level)
+                })
+                .filter(|a| a.is_finite())
+                .unwrap_or_else(|| {
+                    let level = ev_map.get(LEVEL_KEY).filter(|_| !explicit_amp);
+                    amp * level.and_then(|v| val_f64_at(v, chord_idx)).unwrap_or(1.0)
+                });
+            let pan_i = ev_map.get("pan").and_then(|v| val_f64_at(v, chord_idx));
+            let legato_i = legato_of(&|key| val_f64_at(ev_map.get(key)?, chord_idx));
+            let lpf_i = ev_map
+                .get("cutoff")
+                .or_else(|| ev_map.get("lpf"))
+                .or_else(|| ev_map.get("ffreq"))
+                .and_then(|v| val_f64_at(v, chord_idx));
+            let lpq_i = ev_map
+                .get("rq")
+                .and_then(|v| val_f64_at(v, chord_idx))
+                .filter(|r| r.abs() > 1e-6)
+                .map(|r| 1.0 / r);
+            let extra_i = if voice_count == 1 {
+                extra_params.clone()
+            } else {
+                let mut ep = Vec::with_capacity(extra_params.len());
+                for (k, v) in ev_map {
+                    if is_extra_key(k.as_str())
+                        && let Some(num) = val_f64_at(v, chord_idx)
+                    {
+                        ep.push((k.clone(), num));
+                    }
+                }
+                ep.sort_by(|a, b| a.0.cmp(&b.0));
+                ep
+            };
+            out.push(MaterializedEvent {
+                start_beat: beat + offset,
+                dur_beats: note_dur,
+                instrument: instrument.clone(),
+                event_type: event_type.clone(),
+                is_rest: false,
+                freq_hz,
+                midi_note,
+                amp: amp_i,
+                explicit_amp,
+                explicit_pitch,
+                pan: pan_i,
+                legato: legato_i,
+                lpf: lpf_i,
+                lpq: lpq_i,
+                midi_chan,
+                midi_port: midi_port.clone(),
+                extra_params: extra_i,
+                ..MaterializedEvent::default()
+            });
+        }
+    }
 }
 
 /// Convert materialized SuperCollider events into a `rustel_core::Pattern`
@@ -2992,14 +2978,14 @@ where
         0
     };
 
-    // Finite SuperCollider streams (e.g. `Pseq([...], 2)`, `Pfin`, `Pfindur`) stop cleanly
-    // after their last event rather than wrapping into an infinite cyclic pattern.
-    if finite {
+    // A pattern has no notes before its start, and one that ends has none after its last
+    // event, so it must not repeat as a cyclic pattern does.
+    if finite || shift_ticks > 0 {
         let start_cycle = Fraction::new(shift_ticks.max(0), 384);
         let end_cycle = Fraction::new(loop_ticks.saturating_add(shift_ticks).max(1), 384);
         combined = combined.filter_haps(move |hap| {
             let begin = hap.whole_or_part().begin;
-            begin >= start_cycle && begin < end_cycle
+            begin >= start_cycle && (!finite || begin < end_cycle)
         });
     }
 
@@ -3098,12 +3084,21 @@ mod tests {
                 exp_curve: false,
             },
         )]);
-        let chained = base.chain_override(over);
+        let chained = Arc::new(EventPattern::Limit {
+            count: None,
+            beats: Some(2.0),
+            quant: None,
+            inner: Arc::new(EventPattern::Chain {
+                base: Arc::new(EventPattern::Bind(base)),
+                over: Arc::new(EventPattern::Bind(over)),
+            }),
+        });
         let mut rng = PatRng::new(7);
-        let (events, _) = materialize_event_pattern(&chained, 2.0, &mut rng);
+        let lanes = crate::event_tree::unroll(&chained, &JitState::default(), &mut rng);
+        let events = &lanes.unwrap()[0].notes;
         assert_eq!(events.len(), 4);
         assert!(events[0].amp < events[3].amp);
-        for ev in &events {
+        for ev in events {
             assert!((48.0..=72.0).contains(&ev.midi_note));
         }
     }

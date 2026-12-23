@@ -2,7 +2,7 @@
 //! DSP engines, [`rustel_core::Pattern`] event streams, [`BufferRequest`]s, and
 //! MIDI/OSC bridge registrations.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use rustel_core::{OrderedMap, Pattern, Value};
@@ -11,6 +11,7 @@ use crate::ast::{
     Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Program, Stmt, UnaryOp,
 };
 use crate::dsp::{PersistentNodeSpec, ScProgramSpec};
+use crate::event_tree::{EventPattern, KeyOp, MAX_PATTERN_LANES, Parts, unroll};
 use crate::jitlib::{
     JitState, MAX_BRIDGE_DEFS, MAX_JIT_ENTRIES, MidiDefKind, MidiDefSpec, MidiOutHandle,
     NetAddrHandle, OscDefSpec,
@@ -19,8 +20,8 @@ use crate::lexer::{Diagnostic, Span};
 use crate::pattern::{
     EventPatternSpec, MAX_PAT_VAL_DEPTH, MAX_PAT_VAL_WEIGHT, MAX_PATTERN_PAIRS,
     MAX_PATTERN_STREAM_NODES, MAX_STREAM_DEPTH, MAX_STREAM_NODES, MaterializedEvent, PatFn, PatRng,
-    PatVal, StreamBinOp, UnaryStreamOp, ValueStream, charge_pat_val,
-    events_to_rustel_pattern_with_finite, fraction_from_f64, materialize_event_pattern_ex,
+    PatVal, StreamBinOp, UnaryStreamOp, ValueStream, charge_pat_val, event_value,
+    events_to_rustel_pattern_with_finite, fraction_from_f64, wrap_index_f64,
 };
 use crate::server::{
     AddAction, BufferRequest, BusHandle, GroupHandle, MAX_SCHEDULED_EVENTS,
@@ -51,10 +52,6 @@ const MAX_SYNTH_DEFS: usize = 64;
 const MAX_PROGRAMS: usize = 96;
 /// Cap on top-level stacked playable lanes per compilation.
 const MAX_LANES: usize = 128;
-/// Cap on cumulative leaf pattern layers in a single `Ppar`/`Ptpar`/`Pspawner` tree.
-const MAX_PLAYABLE_LAYERS: usize = 256;
-/// Cap on materialized events combined inside `Pseq`/`Pn`/`Psym`.
-const MAX_SEQ_EVENTS: usize = 2_048;
 /// Cap on total materialized events converted across all lanes in one compilation.
 const MAX_TOTAL_MATERIALIZED_EVENTS: usize = 16_384;
 /// Cap on source byte spans collected for Studio highlight feedback.
@@ -68,11 +65,19 @@ const MAX_ROUTINE_STEPS: usize = 256;
 /// Cap on lines emitted into the SuperCollider Post Window per compilation.
 const MAX_POST_LINES: usize = 256;
 
-/// Deferred `Pdef(\name).play` invocation resolved at finalization.
-struct DeferredPdefPlay {
-    name: String,
+/// A played pattern that names a `Pdef`. A later line can still change the `Pdef`, so the
+/// pattern unrolls at finalization.
+struct DeferredPlay {
+    pattern: Arc<EventPattern>,
     span: Span,
     tempo_bps: Option<f64>,
+}
+
+impl DeferredPlay {
+    /// True for `Pdef(\name).play`. Other patterns with the name in them play on their own.
+    fn is_pdef(&self, name: &str) -> bool {
+        matches!(&*self.pattern, EventPattern::Named(n) if n == name)
+    }
 }
 
 /// Complete output of compiling a `.scd` source document.
@@ -183,14 +188,22 @@ mod synth;
 mod value;
 mod value_stream;
 
+use event_pattern::{is_event_class, is_list_class, layer_limit_err};
 use routine::infer_callback_target;
 use routing::{NDEF_SYNTH, bus_set, parse_ndef_marker, program_reads};
 use synth::push_control_values;
 use value::{
     TopVal, checked_array_index, collect_free_vars, const_pat_fn, eval_top_binary, is_prime_u64,
-    parse_repeat_count, top_val_depth, top_val_eq, top_val_to_pat_val, top_val_weight,
-    value_limit_err, wrap_index_f64,
+    parse_repeat_count, pat_val_to_top_val, top_val_depth, top_val_eq, top_val_to_pat_val,
+    top_val_weight, value_limit_err,
 };
+
+fn lane_limit_err(span: Span) -> Diagnostic {
+    Diagnostic {
+        message: format!("supercollider: exceeds {MAX_LANES} playable lane limit"),
+        offset: Some(span.start),
+    }
+}
 
 struct ProgramCompiler {
     synth_defs: HashMap<String, SynthDef>,
@@ -199,12 +212,9 @@ struct ProgramCompiler {
     env_vars: HashMap<String, TopVal>,
     server: ServerState,
     jit: JitState,
-    /// `Pdef(\name).play` calls made before `Pdef(\name, ...)` was defined.
-    deferred_pdef_plays: Vec<DeferredPdefPlay>,
-    /// Composite `Pdef` bodies (`Ppar`, `Ptpar`, `Pspawner`) compiled directly to `Pattern`.
-    pdef_composites: HashMap<String, Pattern>,
-    /// Leaf layer counts for `pdef_composites` to prevent exponential `Ppar` DAG growth.
-    pdef_composite_weights: HashMap<String, usize>,
+    deferred_plays: Vec<DeferredPlay>,
+    /// The span and the tempo of the `play` of each `Tdef` that plays.
+    playing_tdefs: BTreeMap<String, (Span, Option<f64>)>,
     /// Named value pattern proxies (`Pdefn(\key, stream)`).
     pdefns: HashMap<String, ValueStream>,
     /// Compiled `ScProgramSpec`s (indexed by `sc_synth` preset ID).
@@ -237,9 +247,8 @@ impl ProgramCompiler {
             env_vars: HashMap::new(),
             server: ServerState::default(),
             jit: JitState::default(),
-            deferred_pdef_plays: Vec::new(),
-            pdef_composites: HashMap::new(),
-            pdef_composite_weights: HashMap::new(),
+            deferred_plays: Vec::new(),
+            playing_tdefs: BTreeMap::new(),
             pdefns: HashMap::new(),
             programs: Vec::new(),
             program_names: Vec::new(),
@@ -339,6 +348,19 @@ impl ProgramCompiler {
         Ok(())
     }
 
+    fn ensure_event_pattern(pattern: &EventPattern, span: Span) -> Result<(), Diagnostic> {
+        if pattern.node_count_capped(MAX_PATTERN_STREAM_NODES + 1) > MAX_PATTERN_STREAM_NODES {
+            return Err(value_limit_err(span));
+        }
+        if pattern.depth() > MAX_PLAYABLE_DEPTH {
+            return Err(Diagnostic {
+                message: "supercollider: pattern nesting limit exceeded".to_owned(),
+                offset: Some(span.start),
+            });
+        }
+        Ok(())
+    }
+
     fn charge_value_budget(&mut self, weight: usize, span: Span) -> Result<(), Diagnostic> {
         self.eval_value_budget = self.eval_value_budget.saturating_add(weight);
         if self.eval_value_budget > MAX_CUMULATIVE_VALUES {
@@ -377,37 +399,21 @@ impl ProgramCompiler {
     fn insert_pdef(
         &mut self,
         name: String,
-        spec: EventPatternSpec,
+        mut source: Arc<EventPattern>,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        Self::ensure_pattern_spec(&spec, span)?;
+        // A new source that plays its own name plays the source that it replaces.
+        if let Some(old) = self.jit.pdefs.get(&name) {
+            source = source.with_source(&name, old);
+            Self::ensure_event_pattern(&source, span)?;
+        }
         if !self.jit.pdefs.contains_key(&name) && self.jit.pdefs.len() >= MAX_JIT_ENTRIES {
             return Err(Diagnostic {
                 message: format!("supercollider: exceeds {MAX_JIT_ENTRIES} Pdef limit"),
                 offset: Some(span.start),
             });
         }
-        self.jit.pdefs.insert(name, spec);
-        Ok(())
-    }
-
-    fn insert_pdef_composite(
-        &mut self,
-        name: String,
-        lane: Pattern,
-        weight: usize,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        if !self.pdef_composites.contains_key(&name)
-            && self.pdef_composites.len() >= MAX_JIT_ENTRIES
-        {
-            return Err(Diagnostic {
-                message: format!("supercollider: exceeds {MAX_JIT_ENTRIES} Pdef limit"),
-                offset: Some(span.start),
-            });
-        }
-        self.pdef_composites.insert(name.clone(), lane);
-        self.pdef_composite_weights.insert(name, weight);
+        self.jit.pdefs.insert(name, source);
         Ok(())
     }
 
@@ -442,10 +448,7 @@ impl ProgramCompiler {
 
     fn push_lane(&mut self, lane: Pattern, span: Span) -> Result<(), Diagnostic> {
         if self.lanes.len() >= MAX_LANES {
-            return Err(Diagnostic {
-                message: format!("supercollider: exceeds {MAX_LANES} playable lane limit"),
-                offset: Some(span.start),
-            });
+            return Err(lane_limit_err(span));
         }
         self.lanes.push(lane);
         Ok(())
@@ -672,39 +675,29 @@ impl ProgramCompiler {
     }
 
     fn finalize(mut self) -> Result<CompiledProgram, Diagnostic> {
-        // Resolve any `Pdef(\name).play` calls that appeared before `Pdef(\name, ...)`.
-        let deferred = std::mem::take(&mut self.deferred_pdef_plays);
-        for DeferredPdefPlay {
-            name,
+        self.play_proxies()?;
+        for DeferredPlay {
+            pattern,
             span,
             tempo_bps,
-        } in deferred
+        } in std::mem::take(&mut self.deferred_plays)
         {
-            let resolved_lane = if let Some(spec) = self.jit.pdefs.get(&name).cloned() {
-                Some(self.materialize_spec_to_pattern(&spec))
-            } else {
-                self.pdef_composites.get(&name).cloned()
-            };
-            if let Some(mut lane) = resolved_lane {
-                if let Some(bps) = tempo_bps
-                    && bps.is_finite()
-                    && bps > 0.0
-                {
-                    let base_bps = self
-                        .server
-                        .tempo_bps
-                        .filter(|t| t.is_finite())
-                        .unwrap_or(1.0)
-                        .max(0.05);
-                    let scale = (bps / base_bps).clamp(0.1, 8.0);
-                    if (scale - 1.0).abs() > 1e-4 {
-                        lane = lane.fast(fraction_from_f64(scale));
-                    }
-                }
-                if self.lanes.len() < MAX_LANES {
-                    self.lanes.push(lane);
-                    self.push_span(span);
-                }
+            if matches!(&*pattern, EventPattern::Named(name) if !self.jit.pdefs.contains_key(name))
+            {
+                continue;
+            }
+            let lane = self.pattern_lane(&pattern, tempo_bps, span)?;
+            self.push_lane(lane, span)?;
+            self.push_span(span);
+        }
+
+        for (name, (span, tempo_bps)) in std::mem::take(&mut self.playing_tdefs) {
+            if let Some(events) = self.jit.tdefs.remove(&name)
+                && !events.is_empty()
+            {
+                let lane = self.routine_lane(events, tempo_bps);
+                self.push_lane(lane, span)?;
+                self.push_span(span);
             }
         }
 

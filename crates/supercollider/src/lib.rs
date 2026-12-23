@@ -8,6 +8,7 @@
 pub mod ast;
 pub mod compile;
 pub mod dsp;
+pub mod event_tree;
 pub mod jitlib;
 pub mod lexer;
 pub mod parser;
@@ -26,6 +27,7 @@ pub use dsp::{
     BusMatrix, CONTROL_BLOCK_SIZE, DspGraph, MAX_AUDIO_BUSES, MAX_CONTROL_BUSES, MAX_POLY_VOICES,
     PLUGIN_ID, PersistentNodeSpec, ScBuffer, ScProgramSpec, ScVoiceEngine,
 };
+pub use event_tree::{EventPattern, KeyOp, Parts};
 pub use jitlib::{
     JitState, MidiDefKind, MidiDefSpec, MidiOutHandle, NdefEntry, NetAddrHandle, OscDefSpec,
 };

@@ -3,6 +3,54 @@ use rustel_fraction::Fraction;
 use rustel_supercollider::compile;
 use rustel_supercollider::dsp::ScVoiceEngine;
 
+/// What the events of the first `cycles` cycles set `key` to, as (beat, value),
+/// in the order they sound.
+fn timed(src: &str, cycles: i128, key: &str) -> Vec<(f64, f64)> {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+    let mut values: Vec<(f64, f64)> = compiled
+        .pattern
+        .query_arc(Fraction::new(0, 1), Fraction::new(cycles, 1))
+        .iter()
+        .filter(|hap| hap.has_onset())
+        .filter_map(|hap| {
+            let value = hap.value.get(key).and_then(Value::as_f64)?;
+            Some((hap.part().begin.to_f64() * 4.0, value))
+        })
+        .collect();
+    values.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    values
+}
+
+/// The MIDI notes of the first `cycles` cycles, in the order they sound.
+fn notes(src: &str, cycles: i128) -> Vec<f64> {
+    timed(src, cycles, "note")
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect()
+}
+
+/// The beats at which the gate of a mono synth opens and closes in the first `cycles` cycles.
+fn gates(src: &str, cycles: i128) -> Vec<(f64, f64)> {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+    let end = Fraction::new(cycles, 1);
+    let mut haps = compiled.pattern.query_arc(Fraction::new(0, 1), end);
+    haps.sort_by_key(|hap| hap.whole_or_part().begin);
+    let mut gates: Vec<(f64, f64)> = Vec::new();
+    for hap in haps {
+        let number = |key: &str| hap.value.get(key).and_then(Value::as_f64);
+        let span = hap.whole_or_part();
+        let beat = span.begin.to_f64() * 4.0;
+        let beats = (span.end - span.begin).to_f64() * 4.0;
+        let closes = beat + beats * number("legato").unwrap_or(0.8);
+        match gates.last_mut() {
+            Some(gate) if number("_sc_retrig") == Some(0.0) && gate.1 >= beat => gate.1 = closes,
+            _ => gates.push((beat, closes)),
+        }
+    }
+    let round = |beat: f64| (beat * 100.0).round() / 100.0;
+    gates.iter().map(|g| (round(g.0), round(g.1))).collect()
+}
+
 #[test]
 fn compiles_rich_ugens_and_renders_native_audio() {
     let src = r#"
@@ -198,6 +246,333 @@ fn nested_pseq_and_pbindf_pkey_preserve_sc_semantics() {
         .collect();
     // Scale.major degrees [0,2,4,7] + 12 degrees -> 4 distinct ascending MIDI notes: [81, 84, 88, 93]
     assert_eq!(notes, vec![81.0, 84.0, 88.0, 93.0]);
+}
+
+#[test]
+fn a_value_in_a_list_plays_once_and_a_pattern_plays_to_its_end() {
+    for (list, want) in [
+        (
+            "Pseq([69.midicps.cpsmidi, 30 * 2, 61 + 1], 1)",
+            vec![69.0, 60.0, 62.0],
+        ),
+        ("Pser([59 + 1, 62], 3)", vec![60.0, 62.0, 60.0]),
+        ("Prand([59 + 1], 2)", vec![60.0, 60.0]),
+        ("Pn(59 + 1, 2)", vec![60.0, 60.0]),
+        (
+            "Pseq([[0, 4].collect({ |x| x + 60 }), 72], 1)",
+            vec![60.0, 64.0, 72.0],
+        ),
+        ("Pseq([72, 74] - 12, 1)", vec![60.0, 62.0]),
+        (
+            "Pseq([60 ! 2, [62] ++ [64], 65], 1)",
+            vec![60.0, 60.0, 62.0, 64.0, 65.0],
+        ),
+        (
+            "Pslide([Pseq([60, 61], 1), 64], 2, 1)",
+            vec![60.0, 61.0, 64.0],
+        ),
+    ] {
+        let src = format!("Pbind(\\midinote, {list}, \\dur, 0.5).play;");
+        assert_eq!(notes(&src, 2), want, "{list}");
+    }
+}
+
+#[test]
+fn a_rest_in_any_key_silences_its_event() {
+    let beats = |src: &str| -> Vec<f64> { timed(src, 2, "note").iter().map(|(b, _)| *b).collect() };
+    for key in [
+        r"\type, Pseq([\note, \rest], inf)",
+        r"\amp, Pseq([0.1, \rest], inf)",
+        r"\instrument, Pseq([\default, \r], inf)",
+        r"\pan, Pseq([0, Rest(1)], inf)",
+    ] {
+        let src = format!(r"Pbind(\midinote, 60, \dur, 1, {key}).play;");
+        assert_eq!(beats(&src), [0.0, 2.0, 4.0, 6.0], "{key}");
+    }
+    for src in [
+        r"Pstretch(2, Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1))).play;",
+        r"Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1) * 2).play;",
+    ] {
+        assert_eq!(beats(src), [0.0, 4.0], "{src}");
+    }
+    assert!(notes(r"(midinote: 60, type: \rest).play;", 1).is_empty());
+    assert_eq!(
+        notes(r"Pbind(\midinote, Pseq([[60, \rest, 67]], 1)).play;", 1),
+        [60.0, 67.0]
+    );
+}
+
+#[test]
+fn sclang_midi_channels_count_from_zero() {
+    for (src, want) in [
+        (
+            r"Pbind(\type, \midi, \chan, Pseq([0, 1, 15], 1)).play;",
+            vec![1.0, 2.0, 16.0],
+        ),
+        (
+            r"Pbind(\type, \midi, \midichan, Pseq([1, 16], 1)).play;",
+            vec![1.0, 16.0],
+        ),
+        ("var m = MIDIOut(0); m.noteOn(15, 60, 100);", vec![16.0]),
+    ] {
+        let channels: Vec<f64> = timed(src, 1, "midichan").iter().map(|(_, c)| *c).collect();
+        assert_eq!(channels, want, "{src}");
+    }
+}
+
+#[test]
+fn an_index_past_an_end_of_a_list_wraps_around() {
+    for (list, want) in [
+        ("Pseq([60, 64, 67], 1, -1)", vec![67.0, 60.0, 64.0]),
+        ("Pser([60, 64, 67], 3, -1)", vec![67.0, 60.0, 64.0]),
+        (
+            "Ppatlace([Pseq([60], inf), Pseq([64], inf)], 1, -1)",
+            vec![64.0, 60.0],
+        ),
+        ("Pslide([60, 64, 67], 1, 2, 1, -1)", vec![67.0, 60.0]),
+        ("Pswitch([60, 64, 67], Pseq([-1, 0], 1))", vec![67.0, 60.0]),
+        (
+            "Pwalk([60, 64, 67], Pseq([1], 4))",
+            vec![60.0, 64.0, 67.0, 60.0],
+        ),
+        (
+            "Pwalk([60, 64, 67], Pseq([1], 4), Pseq([1, -1], inf))",
+            vec![60.0, 64.0, 67.0, 64.0],
+        ),
+        (
+            "Pwalk([60, 64, 67], Pseq([-1], 4))",
+            vec![60.0, 67.0, 64.0, 60.0],
+        ),
+    ] {
+        let src = format!(r"Pbind(\midinote, {list}, \dur, 0.5).play;");
+        assert_eq!(notes(&src, 2), want, "{list}");
+    }
+    // Without a step the walk goes up or down by chance.
+    let walk = notes(
+        r"Pbind(\midinote, Pwalk([60, 62, 64, 65, 67]), \dur, 0.25).play;",
+        2,
+    );
+    for step in [[60.0, 62.0], [62.0, 60.0]] {
+        assert!(
+            walk.windows(2).any(|pair| pair == step),
+            "{step:?} {walk:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_plays_all_of_its_parts_inside_another_pattern() {
+    let bind = |notes: &str| format!(r"Pbind(\midinote, Pseq([{notes}], 1), \dur, 0.25)");
+    let (a, b) = (bind("60, 64"), bind("67, 72"));
+    let up = [60.0, 64.0, 67.0, 72.0];
+    for (src, want) in [
+        (
+            format!("var p = Pseq([{a}, {b}], 2); p.play;"),
+            up.repeat(2),
+        ),
+        (format!("~p = Pn({a}, 3); ~p.play;"), up[..2].repeat(3)),
+        (
+            format!(r"Pbindf(Pseq([{a}, {b}], 1), \amp, 0.3).play;"),
+            up.to_vec(),
+        ),
+        (
+            format!("Pseq([{a}, {b}], 1, 1).play;"),
+            vec![67.0, 72.0, 60.0, 64.0],
+        ),
+        (
+            format!("var parts = [{a}, {b}]; Pseq(parts, 1).play;"),
+            up.to_vec(),
+        ),
+        (
+            format!(
+                r"Pdef(\a, {a}); Pdef(\b, {b});
+                Pdef(\main, Psym(Pseq([\a, \b], inf))).play;"
+            ),
+            up.repeat(4),
+        ),
+    ] {
+        assert_eq!(notes(&src, 1), want, "{src}");
+    }
+
+    let layers = r"[0, Pbind(\midinote, 60, \dur, 2), 0.5, Pbind(\midinote, 67, \dur, 2)]";
+    let want = [(0.0, 60.0), (0.5, 67.0), (2.0, 60.0), (2.5, 67.0)];
+    for src in [
+        format!("~p = Ptpar({layers}); ~p.play;"),
+        format!(r"Pset(\amp, 0.3, Ptpar({layers})).play;"),
+        format!(r"(Pbind(\amp, 0.3) <> Ptpar({layers})).play;"),
+        format!("Pfindur(4, Ptpar({layers})).play;"),
+    ] {
+        assert_eq!(timed(&src, 1, "note"), want, "{src}");
+    }
+}
+
+#[test]
+fn a_played_pattern_follows_later_changes_of_its_pdefs() {
+    for play in [
+        r"Pdef(\x)",
+        r"Ppar([Pdef(\x)])",
+        r"Pbindf(Pdef(\x), \amp, 0.3)",
+        r"Psym(Pseq([\x], inf))",
+    ] {
+        let src = format!(
+            r"Pdef(\x, Pbind(\midinote, Pseq([60, 64], inf), \dur, 1));
+            {play}.play;
+            Pbindef(\x, \midinote, Pseq([72, 76], inf));"
+        );
+        assert_eq!(notes(&src, 1), [72.0, 76.0, 72.0, 76.0], "{play}");
+    }
+}
+
+#[test]
+fn a_changed_pattern_keeps_its_length_and_paddp_repeats_it() {
+    let two = r"Pbind(\midinote, Pseq([60, 64], 1), \dur, 0.25)";
+    let set = format!(r"Pset(\midinote, 72, {two}).play;");
+    assert_eq!(notes(&set, 1), [72.0, 72.0]);
+    let add = format!(r"Paddp(\midinote, Pseq([0, 12], 1), {two}).play;");
+    assert_eq!(notes(&add, 1), [60.0, 64.0, 72.0, 76.0]);
+}
+
+#[test]
+fn a_pmono_keeps_its_gate_open_and_a_pmonoartic_closes_it() {
+    for (src, expected) in [
+        (
+            r"Pmono(\default, \degree, Pseq([0, 2, Rest(1), 4], inf), \dur, 1).play;",
+            vec![(0.0, 32.0)],
+        ),
+        (
+            r"Pmono(\default, \degree, Pseq([Rest(1), 0, 2, 4], inf), \dur, 1).play;",
+            vec![(1.0, 33.0)],
+        ),
+        (
+            r"PmonoArtic(\default, \dur, 8, \legato, Pseq([1, 0.5], inf)).play;",
+            vec![(0.0, 12.0), (16.0, 28.0)],
+        ),
+        (
+            r"PmonoArtic(\default, \dur, 16).play;",
+            vec![(0.0, 12.8), (16.0, 28.8)],
+        ),
+        (
+            r"Pn(Pmono(\default, \degree, Pseq([0, 2], 1), \dur, 8), 2).play;",
+            vec![(0.0, 16.0), (16.0, 32.0)],
+        ),
+    ] {
+        assert_eq!(gates(src, 8), expected, "{src}");
+    }
+}
+
+#[test]
+fn each_pmono_plays_its_own_synth() {
+    for (src, synths) in [
+        (
+            r"Ppar([Pmono(\default, \degree, 0), Pmono(\default, \degree, 4)]).play;",
+            2,
+        ),
+        (
+            r"Pmono(\default, \degree, 0).play; Pmono(\default, \degree, 4).play;",
+            2,
+        ),
+        (
+            r"(Pmono(\default) <> Ppar([Pbind(\degree, 0), Pbind(\pan, 1)])).play;",
+            1,
+        ),
+    ] {
+        assert_eq!(compile(src).expect(src).programs.len(), synths, "{src}");
+    }
+}
+
+#[test]
+fn a_key_that_an_event_does_not_set_starts_from_its_default() {
+    for src in [
+        r"Padd(\octave, 1, Pbind(\degree, 0, \dur, 4)).play;",
+        r"Padd(\midinote, 12, Pbind(\degree, 0, \dur, 4)).play;",
+        r"Pbind(\octave, Pkey(\octave) + 1, \dur, 4).play;",
+        r"Pbind(\octave, Pfunc({ |e| e[\octave] + 1 }), \dur, 4).play;",
+    ] {
+        assert_eq!(notes(src, 1), [72.0], "{src}");
+    }
+    let level = |src: &str| timed(src, 1, "gain")[0].1;
+    let half = level(r"Pmul(\amp, 0.5, Pbind(\dur, 4)).play;");
+    assert_eq!(half * 2.0, level(r"Pbind(\dur, 4).play;"));
+    let longer = r"Pmul(\sustain, 3, Pbind(\legato, 0.5, \dur, 4)).play;";
+    assert_eq!(timed(longer, 1, "legato"), [(0.0, 1.5)]);
+}
+
+#[test]
+fn a_proxy_plays_its_last_source_until_it_stops() {
+    let set = r"~out = { |freq| SinOsc.ar(freq) }; ~out[1] = \set -> Pbind(\midinote, 60);";
+    for (src, expected) in [
+        (r"~out = Pbind(\midinote, 60);", vec![60.0; 4]),
+        (r"~out = Pbind(\midinote, 60); ~out.stop;", vec![]),
+        (
+            r"~out = Pbind(\midinote, 60); ~out.clear; ~out.play;",
+            vec![],
+        ),
+        (r"~out = Pbind(\midinote, 60); ~out = nil;", vec![]),
+        (
+            r"~out = Pbind(\midinote, 60); ~out = Pbind(\midinote, 72);",
+            vec![72.0; 4],
+        ),
+        (
+            r"~out = Pbind(\midinote, 60); ~out = { SinOsc.ar(220) };",
+            vec![],
+        ),
+        (set, vec![60.0; 4]),
+        (&format!(r"{set} ~out.stop;"), vec![]),
+        (&format!(r"{set} ~out[1] = nil;"), vec![]),
+        (
+            &format!(r"{set} ~out[1] = \set -> Pbind(\midinote, 72);"),
+            vec![72.0; 4],
+        ),
+    ] {
+        let src = format!("ProxySpace.push(s); ~out.play; {src}");
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+    for (src, sounds) in [
+        ("~out = { SinOsc.ar(220) };", true),
+        ("~out = { SinOsc.ar(220) }; ~out = nil;", false),
+        ("~out = { SinOsc.ar(220) }; ~out[0] = nil;", false),
+        ("~pad = { SinOsc.ar(220) }; ~out = ~pad;", true),
+        ("~pad = { SinOsc.ar(220) }; ~out = ~pad; ~out.stop;", false),
+    ] {
+        let src = format!("ProxySpace.push(s); ~out.play; {src}");
+        assert_eq!(compile(&src).expect(&src).has_pattern, sounds, "{src}");
+    }
+}
+
+#[test]
+fn a_tdef_plays_its_last_task_until_it_stops() {
+    let task = |note: u8| format!("Tdef(\\a, {{ loop {{ (midinote: {note}).play; 1.wait }} }})");
+    let (a, b) = (task(60), task(72));
+    for (src, expected) in [
+        (format!("{a}.play;"), vec![60.0; 4]),
+        (format!("{a}.play; Tdef(\\a).stop;"), vec![]),
+        (
+            format!("{a}.play; Tdef(\\a).clear; Tdef(\\a).play;"),
+            vec![],
+        ),
+        (format!("{a}.play; {b};"), vec![72.0; 4]),
+        (format!("{a}.play; {b}.play;"), vec![72.0; 4]),
+    ] {
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+}
+
+#[test]
+fn a_pattern_without_a_length_plays_nothing() {
+    for src in [
+        r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",
+        r"Pfindur(-1, Pbind(\midinote, 60, \dur, 0.25)).play;",
+        r"Pbind(\midinote, 60, \dur, Pconst(0, 0.25)).play;",
+        r"Pbind(\midinote, Pslide([60, 62, 64], 4, 0, 1, 0), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pindex([], Pseq([0, 1], 1)), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pclump(0, Pseq([60, 64, 67], 1)), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pstep([60, 64], [0, 0], 1), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pseg([60, 72], [0], \lin, 1), \dur, 0.25).play;",
+    ] {
+        assert!(notes(src, 2).is_empty(), "{src}");
+    }
+    let no_time_between = r"Pbind(\midinote, Pseg([60, 64, 72, 76], [1, 0, 1]), \dur, 0.5).play;";
+    assert_eq!(notes(no_time_between, 2), [60.0, 62.0, 72.0, 74.0]);
 }
 
 #[test]
@@ -986,30 +1361,41 @@ fn sclang_stdlib_methods_slicing_case_for_and_closure_value_work() {
 
 #[test]
 fn scale_tuning_and_microtonal_pbind_preserve_exact_pitches() {
-    let src = r#"
-        SynthDef(\ping, { |out=0, freq=220, amp=0.2|
-            Out.ar(out, SinOsc.ar(freq) * Env.perc(0.002, 0.05).ar(2) * amp ! 2);
-        }).add;
-        ~sc = Scale.bhairav.tuning_(Tuning.just);
-        Pbind(\instrument, \ping, \scale, ~sc, \octave, 4, \degree, Pseq([0, 2, 4], 1), \dur, 0.25).play;
-    "#;
-    let compiled = compile(src).expect("compile just-tuned Scale in Pbind");
-    let events = compiled.pattern.query_arc(
-        rustel_fraction::Fraction::new(0, 1),
-        rustel_fraction::Fraction::new(1, 1),
-    );
-    let freqs: Vec<f64> = events
-        .iter()
-        .filter_map(|h| h.value.get("freq").and_then(rustel_core::Value::as_f64))
-        .collect();
-    assert_eq!(
-        freqs.len(),
-        3,
-        "expected 3 just-intonation notes, got {freqs:?}"
-    );
-    assert!((freqs[0] - 130.8128).abs() < 0.05, "C3 freq={}", freqs[0]);
-    assert!((freqs[1] - 163.516).abs() < 0.05, "JI E3 freq={}", freqs[1]);
-    assert!((freqs[2] - 196.219).abs() < 0.05, "JI G3 freq={}", freqs[2]);
+    let just = [130.8128, 163.516, 196.219];
+    for (scale, wanted) in [
+        (r"Scale.bhairav.tuning_(Tuning.just)", just),
+        (r"Scale.bhairav(Tuning.just)", just),
+        (r"Scale.bhairav(\just)", just),
+        // A tuning with 19 steps does not fit a scale that counts 12.
+        (r"Scale.bhairav(\et19)", [130.8128, 164.8138, 195.9977]),
+    ] {
+        let src = format!(
+            r#"
+            SynthDef(\ping, {{ |out=0, freq=220, amp=0.2|
+                Out.ar(out, SinOsc.ar(freq) * Env.perc(0.002, 0.05).ar(2) * amp ! 2);
+            }}).add;
+            ~sc = {scale};
+            Pbind(\instrument, \ping, \scale, ~sc, \octave, 4, \degree, Pseq([0, 2, 4], 1), \dur, 0.25).play;
+            "#
+        );
+        let compiled = compile(&src).expect("compile just-tuned Scale in Pbind");
+        let events = compiled.pattern.query_arc(
+            rustel_fraction::Fraction::new(0, 1),
+            rustel_fraction::Fraction::new(1, 1),
+        );
+        let freqs: Vec<f64> = events
+            .iter()
+            .filter_map(|h| h.value.get("freq").and_then(rustel_core::Value::as_f64))
+            .collect();
+        assert_eq!(
+            freqs.len(),
+            3,
+            "expected 3 notes from {scale}, got {freqs:?}"
+        );
+        for (freq, want) in freqs.iter().zip(wanted) {
+            assert!((freq - want).abs() < 0.05, "{scale}: {freq}, want {want}");
+        }
+    }
 
     let src_19 = r#"
         SynthDef(\ping, { |out=0, freq=220, amp=0.2|

@@ -303,16 +303,21 @@ impl ProgramCompiler {
                                     ev.start_beat += *beat;
                                     events.push(ev);
                                 }
-                            } else if let Ok(spec) = self.compile_event_pattern(receiver, 0) {
-                                let target = spec.max_dur.unwrap_or(4.0);
-                                let (evs, _, _) =
-                                    materialize_event_pattern_ex(&spec, target, &mut self.pat_rng);
-                                for mut ev in evs {
-                                    if events.len() >= MAX_ROUTINE_STEPS {
-                                        break;
+                            } else if let Ok(pattern) = self.compile_event_pattern(receiver, 0) {
+                                let lanes = unroll(&pattern, &self.jit, &mut self.pat_rng);
+                                for lane in lanes.into_iter().flatten() {
+                                    // The routine goes on, so a pattern without an end plays
+                                    // its first beats only.
+                                    let beats = if lane.loops { 4.0 } else { lane.beats };
+                                    for mut ev in lane.notes {
+                                        if events.len() >= MAX_ROUTINE_STEPS {
+                                            break;
+                                        }
+                                        if ev.start_beat < beats {
+                                            ev.start_beat += *beat + lane.start_beat;
+                                            events.push(ev);
+                                        }
                                     }
-                                    ev.start_beat += *beat;
-                                    events.push(ev);
                                 }
                             }
                         }
@@ -744,14 +749,8 @@ impl ProgramCompiler {
         {
             ev.dur_beats = d.clamp(0.05, 1_024.0);
         }
-        if ev.event_type == "rest"
-            || ["dur", "freq", "midinote", "note", "degree"]
-                .iter()
-                .any(|k| pat_map.get(*k).is_some_and(PatVal::is_rest))
-        {
-            ev.is_rest = true;
-        }
-        ev.explicit_pitch = ["freq", "midinote", "note", "degree"]
+        ev.is_rest = crate::pattern::event_is_rest(pat_map);
+        ev.explicit_pitch = crate::pattern::PITCH_KEYS
             .iter()
             .any(|k| pat_map.contains_key(*k));
         if let Some(a) = map
