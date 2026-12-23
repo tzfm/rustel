@@ -496,6 +496,14 @@ fn a_render_goes_through_the_plugin_a_score_names() {
     let line = r#"Rustel Fixture Tone has no parameter "cc3""#;
     assert!(report.contains(line), "{report}");
     assert!(report.contains("1 issue(s) found"), "{report}");
+    // A stage of `.FX()` plays no plugin, so the score is right and the
+    // call gets a note.
+    let (passed, report) = check(r#".FX(vst("nope verb"))"#);
+    assert!(passed, "{report}");
+    assert!(
+        report.contains("vst does nothing in an .FX() stage"),
+        "{report}"
+    );
 
     let listed = invoke(&["vst"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains(rustel_vst3_fixture::NAME));

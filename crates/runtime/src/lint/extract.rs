@@ -908,6 +908,12 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
         if name.trim().is_empty() || !taken_as_written(source, &code, literal, b')') {
             continue;
         }
+        // A stage of `.FX()` plays no plugin, so the call asks for none.
+        let in_stage =
+            |open| scan::name_before(&code, open).is_some_and(|name| &code[name] == "FX");
+        if parens.open_parens(at).any(in_stage) {
+            continue;
+        }
         // The call runs from its open bracket to its close bracket, or to
         // the end of a text still in the works.
         let open = scan::space_before(&code, at - 1) - 1;
