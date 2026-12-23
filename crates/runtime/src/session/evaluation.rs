@@ -41,9 +41,16 @@ impl rustel_voice::SampleLookup for NoLibrary {
     fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
         Some(&self.bus_names)
     }
+}
 
-    // The library asks the plugin host. Without the library the host can be
-    // off, and this check does not start it.
+/// What `check` asks with no sample library: [`NoLibrary`], and the plugin
+/// host if it runs. An evaluation with no library asks no host.
+#[derive(Default)]
+struct CheckLookup(NoLibrary);
+
+impl rustel_voice::SampleLookup for CheckLookup {
+    crate::delegate_sample_lookup_methods!(0; resolve, time_stretch, bus_names);
+
     #[cfg(feature = "vst")]
     fn insert(
         &self,
@@ -2216,7 +2223,7 @@ impl Session {
     ) -> Result<Vec<CheckedVoice>, RuntimeError> {
         let haps = self.played_query(begin, end)?;
         let cps = self.cps();
-        let no_library = NoLibrary::default();
+        let no_library = CheckLookup::default();
         let engines = crate::csound::Lookup {
             samples: self.samples.as_deref().map_or(&no_library, |library| {
                 library as &dyn rustel_voice::SampleLookup
