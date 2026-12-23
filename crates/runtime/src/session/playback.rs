@@ -180,6 +180,11 @@ impl Session {
                        duration_secs: f64,
                        events: Vec<rustel_scheduler::Event>| {
             for event in events {
+                // A new bus value inside a SuperDirt note starts no note. Only
+                // the live OSC output sends it.
+                if event.is_part_update {
+                    continue;
+                }
                 // The whole timeline stays in memory until this call returns.
                 // Bound onset count as well as duration: a short, dense pattern
                 // can still produce an excessive allocation.
@@ -242,7 +247,7 @@ impl Session {
                         non_finite_control: crate::hap_json::non_finite_control(&event.value),
                         log_line: event.log_line.as_deref().map(str::to_owned),
                         suppress_local_audio,
-                        is_part_update: event.is_part_update,
+                        is_part_update: false,
                     });
                     // Print logs for accepted onsets so re-querying a span
                     // does not print twice. With direct logging off they are
@@ -1200,13 +1205,12 @@ impl Session {
         let duration_secs = play.duration_secs;
         // The window keeps an onset at its very end for the next window. The
         // bounce ends there, so no format holds it, and a tail only rings out
-        // what the length started. The onsets come in time order.
+        // what the length started. An onset before the start, as the first
+        // voice of a `strum` has, does not sound, so no format holds it either.
         let rate = self.config.sample_rate;
         let length_frames = (duration_secs * f64::from(rate)).round() as u64;
-        let kept = play.onsets.partition_point(|onset| {
-            crate::render::onset_frame_at(onset.target_time, rate) < length_frames
-        });
-        play.onsets.truncate(kept);
+        play.onsets
+            .retain(|onset| crate::render::onset_frame_at(onset.target_time, rate) < length_frames);
         if matches!(
             format,
             RenderFormat::ScalarWav | RenderFormat::ScalarF32Wav | RenderFormat::ScalarMp3
@@ -1727,6 +1731,32 @@ mod tests {
             for at in [4.0, 5.0] {
                 let report = bounce(&[(0.0, LOW), (at, HIGH)], 4.0);
                 assert_eq!(report.onset_count, 3, "save at {at}: {report:?}");
+            }
+        }
+
+        /// An export holds the onsets that sound in it: none from before the
+        /// start, where `strum` moves the first voices of a chord, also when they
+        /// outnumber the rest, and none for a new bus value inside a note.
+        #[test]
+        fn an_export_holds_only_the_onsets_that_sound() {
+            let directory = tempfile::tempdir().expect("export directory");
+            let path = directory.path().join("export");
+            for (score, sounding) in [
+                (r#"note("a1,g4").strum(0.5)"#, 2),
+                (r#"note("c3,e3,g3,b3").strum(0.4).slow(4)"#, 1),
+                (
+                    r#"s("sawtooth").note("c2").slow(2).sdbus(0, "lpf", "300 1200").superdirt()"#,
+                    1,
+                ),
+            ] {
+                let mut session = quiet_session(score);
+                let listed = session
+                    .render(2.0, &path, RenderFormat::OnsetJson)
+                    .expect(score)
+                    .onset_count;
+                let midi = session.render(2.0, &path, RenderFormat::Midi).expect(score);
+                let notes = midi.midi.expect("MIDI report").notes;
+                assert_eq!((listed, notes), (sounding, sounding), "{score}");
             }
         }
 
