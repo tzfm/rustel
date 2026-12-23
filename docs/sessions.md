@@ -124,7 +124,8 @@ A save's `via` can identify a slider update or stop. Control records, including
 fader moves and audio-take markers, are recorded. Live replay does not apply
 them; `--export` plays the recorded master fader ahead of the limiter, as live.
 The orbit faders of the mixer are not on the tape: an export plays each orbit
-at 0 dB.
+at 0 dB. The web app reads and writes the same files. Its orbit faders and lane
+mutes are control records that only it plays.
 A `--export` of a tape in a set's `sessions` folder goes through that set's
 master limiter, so it does not clip where the take did not.
 
