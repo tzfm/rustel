@@ -528,7 +528,8 @@ pub(super) fn modulator_controls_with_samples(
                 };
                 Some((
                     rustel_audio::ModTarget::Gain,
-                    gain_control(object.get("gain")) * read("velocity", 1.0),
+                    gain_control(object.get("gain")).unwrap_or(DEFAULT_GAIN)
+                        * read("velocity", 1.0),
                     false,
                 ))
             }

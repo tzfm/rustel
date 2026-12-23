@@ -16,6 +16,7 @@ later version.
 use std::borrow::Cow;
 
 use rustel_midi::{MidiControls, Nrpn};
+use rustel_voice::numeric;
 
 use crate::hap_json::{OnsetEventJson, ValueJson};
 
@@ -40,13 +41,6 @@ fn object(value: &ValueJson) -> Option<&serde_json::Map<String, serde_json::Valu
 
 fn number(map: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<f64> {
     numeric(map.get(key)?)
-}
-
-/// A control value as a number. The booleans of `brand` are 0 and 1.
-fn numeric(value: &serde_json::Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_bool().map(|flag| f64::from(u8::from(flag))))
 }
 
 /// The controller number of an event: `ccn`, or SuperDirt's `ctlNum`.

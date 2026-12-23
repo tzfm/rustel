@@ -860,7 +860,7 @@ fn fx_stage_controls(
     // `gain *= velocity`. The default gain is 0.8, not 1, so a stage that
     // names no gain still attenuates. Three such stages attenuate by 0.8^3,
     // which is audible.
-    let gain = gain_control(object.get("gain"))
+    let gain = gain_control(object.get("gain")).unwrap_or(DEFAULT_GAIN)
         * optional_f64(object.get("velocity"), "velocity")?.unwrap_or(1.0);
     Ok(rustel_audio::FxStage {
         kabel: kabel_controls(object, target_time, target_time, target_time)?,
@@ -979,9 +979,8 @@ pub(super) fn group_update(
         }
     }
     Ok(rustel_audio::GroupUpdate {
-        gain: object
-            .get("gain")
-            .map(|gain| checked_f32(gain_control(Some(gain)), "gain"))
+        gain: gain_control(object.get("gain"))
+            .map(|gain| checked_f32(gain, "gain"))
             .transpose()?,
         cutoff_hz: number("cutoff")?,
         resonance: number("resonance")?,
