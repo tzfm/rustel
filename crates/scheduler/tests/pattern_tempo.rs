@@ -233,6 +233,21 @@ fn a_restart_or_replacement_without_cps_returns_to_session_tempo() {
     );
 }
 
+/// On the cycle of a live edit, a tempo that starts there wins over one that
+/// started before it, also when the notes read the tempo.
+#[test]
+fn a_tempo_on_the_cycle_of_an_edit_wins_over_an_earlier_one() {
+    for notes in [quarters(), quarters().cpm(Fraction::int(60))] {
+        let mut live = scheduler(1.0, 0.5);
+        let _ = play(&mut live, quarters(), 1.0);
+        let long = tempo(3.0).slow(Fraction::int(4));
+        let lanes = stack(vec![notes, long, slowcat(vec![tempo(1.0), tempo(2.0)])]);
+        live.replace_pattern_continued(lanes, 1.0, None, 1.0, 1.1);
+        live.tick(&VirtualClock::new(1.0));
+        assert_eq!(live.cps(), 2.0);
+    }
+}
+
 fn scheduler_at_two() -> Scheduler {
     let mut scheduler = scheduler(1.0, 0.5);
     let pattern = stack(vec![quarters(), slowcat(vec![tempo(1.0), tempo(2.0)])]);

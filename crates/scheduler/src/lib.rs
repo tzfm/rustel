@@ -2386,6 +2386,9 @@ impl Scheduler {
                 true
             });
         }
+        // A tempo that the pattern set at `begin` stays. This query runs at it,
+        // and a lane under `cpm` can now ask for another one there.
+        let is_set = self.tempo.is_set_at(begin);
         let mut tempo_changed = false;
         if self.sync_covering_tempo {
             self.sync_covering_tempo = false;
@@ -2401,9 +2404,6 @@ impl Scheduler {
                 }
             }
         }
-        // A tempo that the pattern set at `begin` stays. This query runs at it,
-        // and a lane under `cpm` can now ask for another one there.
-        let is_set = self.tempo.is_set_at(begin);
         let sets_tempo = |hap: &Hap| {
             let sets = hap.has_onset() && !(is_set && hap.part().begin == begin);
             sets.then(|| hap_tempo(&hap.value)).flatten()
@@ -2417,19 +2417,21 @@ impl Scheduler {
         // first change on is not right. The window ends there, and the next
         // fill reads the new tempo.
         if one_tempo && rustel_core::tempo_reads() != tempo_reads {
-            let change = if tempo_changed {
-                Some(begin)
-            } else if has_tempo {
-                haps.chunk_by(|a, b| a.part().begin == b.part().begin)
-                    .find_map(|together| {
-                        let onset = together[0].part().begin;
-                        // The last tempo on a cycle plays from there.
-                        let cps = together.iter().rev().find_map(sets_tempo)?;
-                        self.tempo.change_at(onset, cps).then_some(onset)
-                    })
-            } else {
-                None
-            };
+            let mut change = tempo_changed.then_some(begin);
+            if has_tempo {
+                for together in haps.chunk_by(|a, b| a.part().begin == b.part().begin) {
+                    let onset = together[0].part().begin;
+                    if change.is_some_and(|change| change < onset) {
+                        break;
+                    }
+                    // The last tempo on a cycle plays from there.
+                    if let Some(cps) = together.iter().rev().find_map(sets_tempo)
+                        && self.tempo.change_at(onset, cps)
+                    {
+                        change = Some(onset);
+                    }
+                }
+            }
             if let Some(change) = change {
                 haps.retain(|hap| hap.part().begin < change);
                 end = change;
