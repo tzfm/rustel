@@ -217,8 +217,16 @@ impl JsRuntime {
         });
     }
 
-    /// Invoke any user-assigned Hydra `update` / `afterUpdate` render-loop
-    /// hooks under `EffectPolicy::NONE` and `budget`.
+    /// Put the Hydra `update` / `afterUpdate` hooks of the last evaluated
+    /// score in play, or none when it `draws` nothing.
+    #[cfg(feature = "hydra")]
+    pub fn commit_hydra_hooks(&self, draws: bool) -> Result<(), QueryError> {
+        crate::install::commit_hydra_hooks(self, draws)
+            .map_err(|error| QueryError::Message(error.to_string()))
+    }
+
+    /// Invoke the Hydra `update` / `afterUpdate` render-loop hooks of the
+    /// score in play under `EffectPolicy::NONE` and `budget`.
     #[cfg(feature = "hydra")]
     pub fn run_hydra_hooks(&self, budget: std::time::Duration) -> Vec<String> {
         crate::install::run_hydra_hooks(self, budget)

@@ -43,9 +43,9 @@ use foundation::SemanticSurface;
 #[cfg(feature = "hydra")]
 pub use hydra::HydraCandidate;
 #[cfg(feature = "hydra")]
-pub(crate) use hydra::run_hooks as run_hydra_hooks;
-#[cfg(feature = "hydra")]
 pub(crate) use hydra::{HydraChains, restore_surface as restore_hydra_surface};
+#[cfg(feature = "hydra")]
+pub(crate) use hydra::{commit_hooks as commit_hydra_hooks, run_hooks as run_hydra_hooks};
 
 pub(crate) use notation::holds_controls;
 pub(crate) use repl::{lane_tagged, visual_slot};

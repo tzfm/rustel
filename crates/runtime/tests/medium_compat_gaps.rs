@@ -347,6 +347,37 @@ fn hydra_set_resolution_and_update_hooks_run_natively() {
     );
 }
 
+/// The hooks that run are those of the score in play. A refused score leaves
+/// them, with an `initHydra()` before its fault or without one.
+#[cfg(feature = "hydra")]
+#[test]
+fn hydra_hooks_of_a_refused_score_never_run() {
+    fn ticked(session: &mut Session) -> Vec<String> {
+        session.take_diagnostics();
+        session.tick_hydra_hooks();
+        let said = session.take_diagnostics();
+        said.into_iter().map(|line| line.message).collect()
+    }
+    let score = |name: &str, fault: &str| {
+        format!(
+            "await initHydra();\nupdate = () => {{ console.log('{name}') }};\n{fault}\nosc(10).out();\n$: s(\"bd\")"
+        )
+    };
+    let fault = "throw new Error('refused')";
+    let mut session = Session::new().expect("session");
+    session.set_direct_diagnostic_logging(false);
+    session.evaluate(&score("first", "")).expect("first");
+    assert_eq!(ticked(&mut session), ["first"]);
+    for refused in [&score("second", fault), fault] {
+        session.evaluate(refused).expect_err("refused");
+        assert_eq!(ticked(&mut session), ["first"], "after {refused}");
+    }
+    session.evaluate(&score("third", "")).expect("third");
+    assert_eq!(ticked(&mut session), ["third"]);
+    session.evaluate("$: s(\"bd\")").expect("no picture");
+    assert!(ticked(&mut session).is_empty());
+}
+
 #[cfg(all(feature = "mqtt", feature = "test-support"))]
 #[test]
 fn mqtt_and_robot_publish_to_local_broker_and_enforce_host_grants() {

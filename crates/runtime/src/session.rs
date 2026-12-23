@@ -1538,13 +1538,19 @@ impl Session {
     }
 
     /// What the score that just evaluated asked a visuals window to draw,
-    /// waiting for something to commit. Cleared into `pending_hydra` there.
+    /// waiting for something to commit. Cleared into `pending_hydra` there,
+    /// and its render-loop hooks go in play with it.
     #[cfg(feature = "hydra")]
     pub(crate) fn promote_staged_hydra(&mut self) {
-        match std::mem::take(&mut self.staged_hydra) {
-            PendingHydra::None => {}
-            staged => self.pending_hydra = staged,
+        let staged = std::mem::take(&mut self.staged_hydra);
+        if matches!(staged, PendingHydra::None) {
+            return;
         }
+        let draws = matches!(staged, PendingHydra::Ready(_));
+        if let Err(error) = self.js.commit_hydra_hooks(draws) {
+            self.report_hydra_hook(error.to_string());
+        }
+        self.pending_hydra = staged;
     }
 
     /// A score recovered from a failed evaluation draws nothing of its
@@ -1569,9 +1575,9 @@ impl Session {
         }
     }
 
-    /// Invoke any user-assigned Hydra `update` / `afterUpdate` hooks on the
-    /// session thread under a 2 ms budget, routing any console logs or hook
-    /// errors into the session diagnostics channel.
+    /// Invoke the Hydra `update` / `afterUpdate` hooks of the score in play on
+    /// the session thread under a 2 ms budget, routing any console logs or
+    /// hook errors into the session diagnostics channel.
     #[cfg(feature = "hydra")]
     pub fn tick_hydra_hooks(&mut self) {
         let errors = self.js.run_hydra_hooks(Duration::from_millis(2));
@@ -1583,12 +1589,17 @@ impl Session {
             );
         }
         for message in errors {
-            self.report_diagnostic(
-                "hydra-hook",
-                message.clone(),
-                serde_json::json!({ "hydra_hook": { "message": message } }),
-            );
+            self.report_hydra_hook(message);
         }
+    }
+
+    #[cfg(feature = "hydra")]
+    fn report_hydra_hook(&mut self, message: String) {
+        self.report_diagnostic(
+            "hydra-hook",
+            message.clone(),
+            serde_json::json!({ "hydra_hook": { "message": message } }),
+        );
     }
 
     pub fn config(&self) -> &SessionConfig {
