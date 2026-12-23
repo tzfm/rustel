@@ -1694,11 +1694,11 @@ mod tests {
         );
     }
 
-    /// The pulse-width LFO exists only for a nonzero resolved sweep. Its
-    /// paired defaults are already installed when a modulator reads either
-    /// worklet param.
+    /// Each pulse has a width, 0.5 by default. The pulse-width LFO exists
+    /// only for a nonzero resolved sweep. Its paired defaults are already
+    /// installed when a modulator reads either worklet param.
     #[test]
-    fn the_pulse_width_lfo_params_are_modulatable_when_that_lfo_exists() {
+    fn the_pulse_width_and_its_lfo_are_modulatable_when_they_exist() {
         let mods = |control: &str, extra: &str| {
             let json =
                 format!(r#"{{{extra}"lfo": {{"a": {{"control": "{control}", "rate": 2}}}}}}"#);
@@ -1706,6 +1706,16 @@ mod tests {
                 .expect("no refusal")
                 .0[0]
         };
+
+        let width = |extra: &str| {
+            mods("pw", extra).map(|slot| {
+                assert_eq!(slot.target, rustel_audio::ModTarget::PulseWidth);
+                slot.param_base
+            })
+        };
+        assert_eq!(width(r#""s": "pulse", "#), Some(0.5));
+        assert_eq!(width(r#""s": "pulse", "pw": 0.25, "#), Some(0.25));
+        assert_eq!(width(r#""s": "sine", "pw": 0.25, "#), None);
 
         let rate =
             mods("pwrate", r#""s": "pulse", "pwrate": 40, "#).expect("pwrate should resolve");

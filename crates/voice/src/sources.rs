@@ -198,13 +198,10 @@ pub(super) fn synth_source(
                 },
             }))
         }
-        "pulse" => {
-            let pulsewidth = optional_f64(object.get("pw"), "pw")?.unwrap_or(0.5);
-            Ok(Some(rustel_audio::SynthSource::Pulse {
-                pulsewidth: checked_f32(pulsewidth, "pw")?,
-                width_lfo: pulse_width_lfo_controls(object, target_time)?,
-            }))
-        }
+        "pulse" => Ok(Some(rustel_audio::SynthSource::Pulse {
+            pulsewidth: checked_f32(pulse_width(object)?, "pw")?,
+            width_lfo: pulse_width_lfo_controls(object, target_time)?,
+        })),
         "sbd" => {
             let decay = optional_f64(object.get("decay"), "decay")?.unwrap_or(0.5);
             let pdecay = optional_f64(object.get("pdecay"), "pdecay")?.unwrap_or(0.5);
@@ -223,6 +220,13 @@ pub(super) fn synth_source(
         }
         _ => Ok(None),
     }
+}
+
+/// The width of the pulse source: `pw`, or 0.5.
+pub(super) fn pulse_width(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<f64, String> {
+    Ok(optional_f64(object.get("pw"), "pw")?.unwrap_or(0.5))
 }
 
 /// Pulse LFO defaults: naming only `pwrate` supplies sweep 0.3; naming only

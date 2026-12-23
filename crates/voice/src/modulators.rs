@@ -3,7 +3,7 @@
 use super::effects::{canonical_plugin_key, diode_algorithm, distort_controls};
 use super::sources::{
     FM_HARMONICITY_KEYS, FM_INDEX_KEYS, banked_source_name, filter_lfo_keys, fm_controls,
-    supersaw_detune,
+    pulse_width, supersaw_detune,
 };
 use super::*;
 
@@ -998,19 +998,17 @@ pub(super) fn modulator_controls_with_samples(
                 ))
             }
             // `pw` is a param of the pulse source, so it exists only when
-            // that source does.
-            "pw" => Some((
-                rustel_audio::ModTarget::PulseWidth,
-                object.get("pw").and_then(serde_json::Value::as_f64)?,
-                false,
-            )),
-            // `pwrate` and `pwsweep` name params on the pulse source's own
-            // LFO worklet. That node exists only for a pulse whose resolved
-            // sweep is nonzero; its paired defaults are applied before the
-            // param base is read.
-            "pwrate" | "pwsweep" => {
+            // that source does. `pwrate` and `pwsweep` name params on that
+            // source's own LFO worklet. That node exists only for a pulse
+            // whose resolved sweep is nonzero; its paired defaults are
+            // applied before the param base is read.
+            "pw" | "pwrate" | "pwsweep" => {
                 if object.get("s").and_then(serde_json::Value::as_str) != Some("pulse") {
                     return None;
+                }
+                if control == "pw" {
+                    let width = pulse_width(object).ok()?;
+                    return Some((rustel_audio::ModTarget::PulseWidth, width, false));
                 }
                 // This arm reads only the rate and the depth. The time has no effect.
                 let lfo = pulse_width_lfo_controls(object, musical_time)
