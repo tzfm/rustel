@@ -1,6 +1,7 @@
 //! End-to-end checks for the native SuperCollider (`.scd`) frontend.
 #![cfg(feature = "supercollider")]
 
+use rustel_fraction::Fraction;
 use rustel_runtime::{EvaluateSource, Language, QUERY_WORKER_STACK_BYTES, ScoreEngine, Session};
 
 fn on_score_thread(test: impl FnOnce() + Send + 'static) {
@@ -717,6 +718,38 @@ fn inline_strudel_multiblock_combinators_and_teardown_work() {
             silent_peak < 1e-4,
             "removing scd blocks must silence previous inline Ndef drone, got peak={silent_peak}"
         );
+    });
+}
+
+/// What an inline block plays is a part of the score: a query and a render
+/// have it, beside the lanes and also when the block is the whole score. The
+/// callback of the lane still answers.
+#[test]
+fn a_query_and_a_render_have_what_an_inline_block_plays() {
+    on_score_thread(|| {
+        let mut session = Session::new().expect("session");
+        session.set_direct_diagnostic_logging(false);
+        let lane = "$: note(\"c4 e4\").fmap(v => ({ ...v, gain: 0 }))";
+        for block in [
+            r"scd`ProxySpace.push(s); ~pad = { SinOsc.ar(110, 0, 0.5) }; ~pad.play;`",
+            r"scd`Pbind(\degree, Pseq([0, 4], inf), \dur, 2).play;`",
+        ] {
+            for (score, lane_notes) in [
+                (format!("{block}\n{lane}"), 2),
+                (format!("$: {block}\n{lane}"), 2),
+                (block.to_owned(), 0),
+            ] {
+                session.evaluate(&score).expect("evaluate");
+                let haps = session.query(Fraction::ZERO, Fraction::ONE).expect("query");
+                let (played, notes): (Vec<_>, Vec<_>) = haps
+                    .iter()
+                    .partition(|hap| hap.value.get("sc_synth").is_some());
+                assert!(!played.is_empty(), "{score}");
+                assert_eq!(notes.len(), lane_notes, "{score}");
+                let pcm = session.render_pcm(0.5).expect("render");
+                assert!(pcm.iter().any(|sample| sample.abs() > 0.05), "{score}");
+            }
+        }
     });
 }
 

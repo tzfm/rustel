@@ -1143,32 +1143,33 @@ impl Session {
                     None => self.csound_stage(&effects.csound),
                 };
                 #[cfg(feature = "supercollider")]
-                let csound_with_inline = csound.and_then(|staged| {
+                let csound = csound.and_then(|staged| {
                     if effects.supercollider.is_empty() {
-                        let cleared = if self.csound_made() {
+                        return Ok(if self.csound_made() {
                             self.csound().clear_supercollider_if_active(staged)
                         } else {
                             staged
-                        };
-                        Ok((cleared, None))
-                    } else {
-                        self.csound().attach_inline_supercollider(
-                            staged,
-                            &effects.supercollider,
-                            &self.config.score_import_access,
-                            false,
-                        )
+                        });
                     }
+                    let (staged, played) = self.csound().attach_inline_supercollider(
+                        staged,
+                        &effects.supercollider,
+                        &self.config.score_import_access,
+                        false,
+                    )?;
+                    // What the code plays is a part of the score. A query and
+                    // a render read the active slot, as the scheduler does.
+                    if let Some(played) = played {
+                        self.js.stack_on_active(played)?;
+                    }
+                    Ok(staged)
                 });
-                #[cfg(not(feature = "supercollider"))]
-                let csound_with_inline =
-                    csound.map(|staged| (staged, None::<rustel_core::Pattern>));
                 // The evaluation put this score in the active slot. A refused
                 // orchestra puts the score in play there again, so each query
                 // of the active slot reads the score in play. The visuals of
                 // this score go too.
-                let (csound, inline_sc_pattern) = match csound_with_inline {
-                    Ok(pair) => pair,
+                let csound = match csound {
+                    Ok(staged) => staged,
                     Err(error) => {
                         #[cfg(feature = "hydra")]
                         {
@@ -1180,16 +1181,8 @@ impl Session {
                         return Err(error);
                     }
                 };
-                match (self.js.active_pattern_for_session(), inline_sc_pattern) {
-                    (Some(pattern), Some(sc_pattern)) => Ok(EvaluatedScore::Score {
-                        pattern: rustel_core::stack(vec![pattern, sc_pattern]),
-                        effects,
-                        settings,
-                        csound,
-                        language,
-                        source: EvaluateSource::JavaScript,
-                    }),
-                    (Some(pattern), None) => Ok(EvaluatedScore::Score {
+                match self.js.active_pattern_for_session() {
+                    Some(pattern) => Ok(EvaluatedScore::Score {
                         pattern,
                         effects,
                         settings,
@@ -1197,20 +1190,10 @@ impl Session {
                         language,
                         source: EvaluateSource::JavaScript,
                     }),
-                    (None, Some(sc_pattern)) => Ok(EvaluatedScore::Score {
-                        pattern: sc_pattern,
-                        effects,
-                        settings,
-                        csound,
-                        language,
-                        source: EvaluateSource::JavaScript,
-                    }),
-                    (None, None) if no_pattern == NoPatternPolicy::Reject => {
-                        Err(RuntimeError::NoPattern)
-                    }
+                    None if no_pattern == NoPatternPolicy::Reject => Err(RuntimeError::NoPattern),
                     // Commenting out every pattern mutes the score instead of
                     // retaining the previous part.
-                    (None, None) => Ok(EvaluatedScore::silence(language)),
+                    None => Ok(EvaluatedScore::silence(language)),
                 }
             }
             // Same rule on the live path, which does not allow the fallback:

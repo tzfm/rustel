@@ -1073,6 +1073,22 @@ impl JsRuntime {
         self.core_settings.clone()
     }
 
+    /// Play `pattern`, which reaches no callback of a script, beside the
+    /// score in the active slot. The new wrapper there owns the callbacks and
+    /// the shadow of the score.
+    pub fn stack_on_active(&self, pattern: Pattern) -> Result<(), QueryError> {
+        self.with_heap_boundary(|| {
+            with_ctx_running_no_script(self, |ctx| -> rquickjs::Result<()> {
+                let active = host_active(&ctx)?;
+                let score: rquickjs::Class<NativePatternWrapper> = active.get(0)?;
+                let mut both = NativePatternWrapper::clone(&score.borrow());
+                both.pattern = rustel_core::stack(vec![both.pattern, pattern]);
+                active.set(0, new_wrapper(&ctx, both)?)
+            })
+            .map_err(|error| QueryError::Message(error.to_string()))
+        })
+    }
+
     /// Hand the answer tables of the outgoing active graph to the graph that
     /// replaces it. Only the new graph's nodes take over tables that still
     /// answer for them; both wrappers are left exactly as they were.

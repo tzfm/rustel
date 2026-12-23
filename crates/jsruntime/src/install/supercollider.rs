@@ -10,7 +10,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[ReferenceEntry {
     name: "supercollider",
     synonyms: &["scd", "loadSuperCollider"],
     summary: "define native SuperCollider SynthDefs inline in a Strudel score",
-    description: "Compiles native SuperCollider SynthDef code before the score starts. Accepts a raw tagged template (preserving \\symbol backslashes verbatim) or a string argument (escaping symbols as \\\\name). Compiled SynthDef names can be played directly from Strudel patterns with .s(\"name\") or .scsynth(\"name\"). A compile error leaves the previous score playing.",
+    description: "Compiles native SuperCollider SynthDef code before the score starts. Accepts a raw tagged template (preserving \\symbol backslashes verbatim) or a string argument (escaping symbols as \\\\name). Compiled SynthDef names can be played directly from Strudel patterns with .s(\"name\") or .scsynth(\"name\"). What the code plays itself, such as Pbind(...).play or Ndef(...).play, sounds beside the score. A compile error leaves the previous score playing.",
     params: &[ReferenceParam {
         name: "code",
         r#type: "string",
