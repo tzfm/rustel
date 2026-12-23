@@ -283,6 +283,9 @@ mod classification_tests {
                 "s": "sine", "room": 1,
                 "roomsize": rustel_audio::reverb::MAX_REVERB_SECONDS + 1.0
             }),
+            // Also while the impulse response is no sound yet.
+            json!({ "s": "sine", "room": 1, "ir": "hall", "irspeed": "bad" }),
+            json!({ "s": "sine", "room": 1, "ir": "hall", "irbegin": "bad" }),
         ] {
             assert!(matches!(
                 refusal(&value, &BundledOnly),

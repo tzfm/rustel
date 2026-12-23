@@ -78,17 +78,21 @@ pub(super) fn reverb_controls(
         None => None,
         Some(name) => {
             let index = optional_f64(object.get("i"), "i")?.unwrap_or(1.0);
+            // Read before the lookup, so a wrong value is the same error
+            // while the sound still loads.
+            let speed = checked_f32(
+                optional_f64(object.get("irspeed"), "irspeed")?.unwrap_or(1.0),
+                "irspeed",
+            )?;
+            let begin = checked_f32(
+                optional_f64(object.get("irbegin"), "irbegin")?.unwrap_or(0.0),
+                "irbegin",
+            )?;
             match samples.resolve(name, index, 36.0) {
                 SampleResolution::Found { id, .. } => Some(rustel_audio::reverb::IrParams {
                     sample: id,
-                    speed: checked_f32(
-                        optional_f64(object.get("irspeed"), "irspeed")?.unwrap_or(1.0),
-                        "irspeed",
-                    )?,
-                    begin: checked_f32(
-                        optional_f64(object.get("irbegin"), "irbegin")?.unwrap_or(0.0),
-                        "irbegin",
-                    )?,
+                    speed,
+                    begin,
                 }),
                 other => {
                     let (state, reason) = match other {
