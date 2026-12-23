@@ -552,6 +552,27 @@ fn amplitude_defaults_follow_the_source_and_sbd_uses_its_own_envelope() {
     assert!(render("z_sine", json!({"attack": 0.1})) != render("z_sine", json!({})));
 }
 
+/// `zzfx` takes a list. Another value stops the voice, and one that counts as
+/// false leaves the sound to the other controls.
+#[test]
+fn a_zzfx_value_that_is_no_list_stops_the_voice() {
+    let refused = |zzfx: Value| {
+        let value = value("z_triangle", json!({"zzfx": zzfx}));
+        resolve_voice_with_samples(&value, 1, 0.4, 0.0, SAMPLE_RATE, 0.5, &Samples).is_err()
+    };
+    for wrong in [
+        json!(123),
+        json!("bogus"),
+        json!({"freq": 440}),
+        json!(true),
+    ] {
+        assert!(refused(wrong.clone()), "{wrong}");
+    }
+    for right in [json!([1, 0, 440]), json!([]), json!(0), json!(null)] {
+        assert!(!refused(right.clone()), "{right}");
+    }
+}
+
 #[test]
 fn shared_effect_secondary_controls_need_their_enabling_control() {
     for sound in ["sine", "gm_reference"] {

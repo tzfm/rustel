@@ -34,7 +34,7 @@ pub(super) fn synth_source(
         // the generator in `rustel_audio::zzfx`.
         "zzfx" | "z_sine" | "z_sawtooth" | "z_triangle" | "z_square" | "z_tan" | "z_noise" => {
             let mut params = rustel_audio::zzfx::ZzfxParams::default();
-            if let Some(serde_json::Value::Array(list)) = object.get("zzfx") {
+            if let Some(list) = raw_zzfx(object)? {
                 // A raw `zzfx([...])` array overrides EVERYTHING: shorter
                 // arrays keep the generator's own defaults for the rest,
                 // longer ones are ignored past twenty.
@@ -1496,6 +1496,24 @@ pub(super) fn loop_fractions(begin: f64, end: f64) -> (f64, f64) {
         (begin, end)
     } else {
         (0.0, 1.0)
+    }
+}
+
+/// The refusal of a `zzfx` that is no list.
+pub const ZZFX_NEEDS_A_LIST: &str = "zzfx must be a list of numbers";
+
+/// The list in `zzfx`. A value that counts as false is none, so the other
+/// controls make the sound.
+fn raw_zzfx(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<&[serde_json::Value]>, String> {
+    use serde_json::Value;
+    match object.get("zzfx") {
+        Some(Value::Array(list)) => Ok(Some(list)),
+        None | Some(Value::Null | Value::Bool(false)) => Ok(None),
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(_) => Err(ZZFX_NEEDS_A_LIST.to_owned()),
     }
 }
 

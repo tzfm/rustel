@@ -33,8 +33,8 @@ use modulators::modulator_controls_with_samples;
 use modulators::{filter_lfo_control, modulator_controls};
 pub use reference::SOUND_REFERENCE;
 pub use sources::{
-    bank_prefixed, banked_name, ignored_loop_points, is_wavetable_name, js_number_spelling,
-    sample_default_midi, talkit_refusal,
+    ZZFX_NEEDS_A_LIST, bank_prefixed, banked_name, ignored_loop_points, is_wavetable_name,
+    js_number_spelling, sample_default_midi, talkit_refusal,
 };
 use sources::{
     fm_controls, oscillator_waveform, partials_controls, pulse_width_lfo_controls,

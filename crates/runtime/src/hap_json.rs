@@ -173,7 +173,10 @@ pub(crate) struct NonFiniteControl {
 impl NonFiniteControl {
     /// The refusal of the voice, the same in a render and in live playback.
     pub(crate) fn refusal(&self) -> String {
-        format!("{} must be a finite number", self.name)
+        match &*self.name {
+            "zzfx" => rustel_voice::ZZFX_NEEDS_A_LIST.to_owned(),
+            name => format!("{name} must be a finite number"),
+        }
     }
 }
 
