@@ -112,18 +112,14 @@ impl super::StudioEngine {
 
     /// Tell the session the tempo an evaluation set, when it set one.
     /// `sets_before` is the session's count of tempo sets from before the
-    /// evaluation ran. The tempo the scheduler runs is not published: while
-    /// it follows the session it is bent to line up the phase.
-    pub(crate) fn publish_link_tempo(&self, sets_before: u64) {
-        let Some(link) = self.link.as_ref() else {
-            return;
-        };
-        if self.session.score_tempo_sets() == sets_before {
-            return;
-        }
-        let ours = midi_clock::bpm(self.session.score_cps());
-        if (link.status().bpm - ours).abs() > 0.05 {
-            link.set_tempo(ours);
+    /// evaluation ran.
+    pub(crate) fn publish_link_tempo(&mut self, sets_before: u64) {
+        if let Some(link) = self.link.as_ref()
+            && self.session.publish_score_tempo(link, sets_before)
+        {
+            // The session takes the tempo within a moment. A follow before
+            // that would pull the score back.
+            self.clock_followed_at = Instant::now();
         }
     }
 }

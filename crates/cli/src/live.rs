@@ -2127,6 +2127,7 @@ pub(super) fn play_live(
         session.set_pattern_tempo(false);
     }
     let mut link_followed_at = Instant::now() - rustel_runtime::midi_clock::FOLLOW_INTERVAL;
+    let mut link_tempo_sets = session.score_tempo_sets();
     let mut link_playing_sent = None;
     let mut link_seen_playing = None;
     #[cfg(feature = "midi")]
@@ -2789,9 +2790,16 @@ pub(super) fn play_live(
                 Instant::now(),
             );
         }
-        // The Link session: bend onto its grid, keep it told what this
-        // run does, and stop with it when it stops.
+        // The Link session: give it the tempo of a reload, bend onto its
+        // grid, keep it told what this run does, and stop with it when it
+        // stops.
         if let Some(link) = link_session.as_ref() {
+            // The session takes the tempo within a moment. A follow before
+            // that would pull the score back.
+            if session.publish_score_tempo(link, link_tempo_sets) {
+                link_followed_at = Instant::now();
+            }
+            link_tempo_sets = session.score_tempo_sets();
             let status = link.status();
             let estimate = rustel_runtime::midi_clock::ClockEstimate {
                 cps: status.bpm / 240.0,

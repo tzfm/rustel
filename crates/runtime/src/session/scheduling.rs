@@ -756,6 +756,21 @@ impl Session {
         self.score_tempo_sets
     }
 
+    /// Tell the Link session the tempo an evaluation set, when it set one.
+    /// `sets_before` is [`Self::score_tempo_sets`] from before the evaluation
+    /// ran. The tempo the scheduler runs is not published: while it follows
+    /// the session it is bent to line up the phase. Whether the session was
+    /// told: one that already runs at the tempo is not.
+    pub fn publish_score_tempo(&self, link: &crate::link::Link, sets_before: u64) -> bool {
+        // Four beats to the cycle.
+        let bpm = self.score_cps * 240.0;
+        let told = self.score_tempo_sets != sets_before && (link.status().bpm - bpm).abs() > 0.05;
+        if told {
+            link.set_tempo(bpm);
+        }
+        told
+    }
+
     /// Wall-clock time of `cycle` under the current transport anchor.
     pub fn time_at_cycle(&self, cycle: Fraction) -> f64 {
         self.scheduler.time_at_cycle(cycle)
