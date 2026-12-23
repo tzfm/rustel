@@ -2982,6 +2982,30 @@ mod tests {
             assert!(!check.is_ok());
         }
 
+        /// An imported script names a bank as the score can.
+        #[test]
+        fn check_takes_a_bank_alias_of_an_imported_script() {
+            let (_folder, mut session, library) = local_session(true);
+            let url = "https://scripts.example/banks.js";
+            session.import_sources.insert(
+                url.to_owned(),
+                Arc::from("await samples('local:'); aliasBank('kit', 'drums')"),
+            );
+            let mut access = ScoreImportAccess::denied();
+            access.permit_origin("https://scripts.example").unwrap();
+            session.set_score_import_access(access);
+            for (bank, known) in [("drums", true), ("dums", false)] {
+                let check = check_score(
+                    &format!("await import('{url}')\n$: s(\"kick\").bank(\"{bank}\")"),
+                    Language::Strudel,
+                    Some(&library),
+                    &mut session,
+                    &AtomicBool::new(false),
+                );
+                assert_eq!(check.is_ok(), known, "{check:?}");
+            }
+        }
+
         /// The map of a server takes its time, and the check waits for it,
         /// also when the setup imports it and the score names no import.
         #[test]

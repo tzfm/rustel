@@ -387,6 +387,15 @@ impl SampleLibrary {
             || self.gm.keys().any(|known| family(known))
     }
 
+    /// Whether an `aliasBank` call that ran gave `name` to a bank.
+    pub fn knows_bank_alias(&self, name: &str) -> bool {
+        self.shared
+            .score_bank_aliases
+            .read()
+            .expect("score bank aliases")
+            .contains_key(&name.to_lowercase())
+    }
+
     /// Where one of the browser's sounds lives, as the address of a file.
     ///
     /// `name` resolves the way [`Self::catalogue`] lists it - a score's or

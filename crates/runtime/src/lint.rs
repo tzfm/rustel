@@ -882,7 +882,8 @@ fn lint_with_scan(
                 }
                 "bank" if registers_samples => None,
                 "bank" => sounds.zip(bank_aliases.as_deref()).and_then(|(library, aliases)| {
-                    let aliased = aliases.iter().any(|alias| alias.eq_ignore_ascii_case(head));
+                    let aliased = aliases.iter().any(|alias| alias.eq_ignore_ascii_case(head))
+                        || library.knows_bank_alias(head);
                     if aliased {
                         None
                     } else if !library.knows_bank(head) {
