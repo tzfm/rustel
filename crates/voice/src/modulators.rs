@@ -461,9 +461,14 @@ pub(super) fn modulator_controls_with_samples(
             serde_json::json!({ "modulator_skipped": { "kind": kind, "message": reason } }),
         );
     };
-    let entry_f64 = |entry: &serde_json::Map<String, serde_json::Value>, key: &str| {
-        entry.get(key).and_then(serde_json::Value::as_f64)
-    };
+    /// A number among the settings of a modulator, as in `lfo({ rate: 4 })`.
+    fn setting(
+        kind: &str,
+        entry: &serde_json::Map<String, serde_json::Value>,
+        key: &str,
+    ) -> Result<Option<f64>, String> {
+        optional_f64(entry.get(key), key).map_err(|error| format!("{kind} {error}"))
+    }
     /// `phaserdepth`, defaulting when absent, as in the reference.
     fn phaser_depth(object: &serde_json::Map<String, serde_json::Value>) -> Option<f64> {
         Some(
@@ -1271,9 +1276,9 @@ pub(super) fn modulator_controls_with_samples(
                 };
                 // A param base of exactly 0 counts as 1.
                 let current = if base == 0.0 { 1.0 } else { base };
-                let depth_rel = entry_f64(entry, "depth").unwrap_or(1.0);
-                let depth =
-                    entry_f64(entry, "depthabs").unwrap_or(depth_rel * current) * depth_scale;
+                let number = |key: &str| setting(kind, entry, key);
+                let depth_rel = number("depth")?.unwrap_or(1.0);
+                let depth = number("depthabs")?.unwrap_or(depth_rel * current) * depth_scale;
                 let is_insert = matches!(target, rustel_audio::ModTarget::InsertParam { .. });
                 // Only frequency params >= 30 Hz get clamped to the audible
                 // range (relative to the base the mod ADDS to).
@@ -1293,17 +1298,17 @@ pub(super) fn modulator_controls_with_samples(
                 };
                 if out_len {
                     // LFO defaults and resolution.
-                    let dcoffset = entry_f64(entry, "dcoffset").unwrap_or(-0.5);
+                    let dcoffset = number("dcoffset")?.unwrap_or(-0.5);
                     let min = range_min.unwrap_or(dcoffset * depth);
                     let max = range_max.unwrap_or(dcoffset * depth + depth);
                     // frequency = sync !== undefined ? sync·cps : rate.
-                    let frequency = match entry_f64(entry, "sync") {
+                    let frequency = match number("sync")? {
                         Some(sync) => sync * cps,
-                        None => entry_f64(entry, "rate").unwrap_or(1.0),
+                        None => number("rate")?.unwrap_or(1.0),
                     };
-                    let retrig = entry_f64(entry, "retrig").unwrap_or(0.0);
+                    let retrig = number("retrig")?.unwrap_or(0.0);
                     let time = if retrig > 0.5 { 0.0 } else { musical_time };
-                    let phaseoffset = entry_f64(entry, "phaseoffset").unwrap_or(0.0);
+                    let phaseoffset = number("phaseoffset")?.unwrap_or(0.0);
                     let phase0 = (time * frequency + phaseoffset).rem_euclid(1.0);
                     let shape = match entry.get("shape") {
                         None | Some(serde_json::Value::Null) => 0u8,
@@ -1327,8 +1332,8 @@ pub(super) fn modulator_controls_with_samples(
                         phase0: checked_f32(phase0, "lfo phase")?,
                         depth: checked_f32(depth, "lfo depth")?,
                         dcoffset: checked_f32(dcoffset, "lfo dcoffset")?,
-                        skew: checked_f32(entry_f64(entry, "skew").unwrap_or(0.5), "lfo skew")?,
-                        curve: checked_f32(entry_f64(entry, "curve").unwrap_or(1.0), "lfo curve")?,
+                        skew: checked_f32(number("skew")?.unwrap_or(0.5), "lfo skew")?,
+                        curve: checked_f32(number("curve")?.unwrap_or(1.0), "lfo curve")?,
                         shape,
                         min: checked_f32(min, "lfo min")?,
                         max: checked_f32(max, "lfo max")?,
@@ -1347,34 +1352,16 @@ pub(super) fn modulator_controls_with_samples(
                     envs[slot_index] = Some(rustel_audio::EnvMod {
                         fxi,
                         target,
-                        attack_secs: checked_f32(
-                            entry_f64(entry, "attack").unwrap_or(0.005),
-                            "env attack",
-                        )?,
-                        decay_secs: checked_f32(
-                            entry_f64(entry, "decay").unwrap_or(0.14),
-                            "env decay",
-                        )?,
-                        sustain: checked_f32(
-                            entry_f64(entry, "sustain").unwrap_or(0.0),
-                            "env sustain",
-                        )?,
+                        attack_secs: checked_f32(number("attack")?.unwrap_or(0.005), "env attack")?,
+                        decay_secs: checked_f32(number("decay")?.unwrap_or(0.14), "env decay")?,
+                        sustain: checked_f32(number("sustain")?.unwrap_or(0.0), "env sustain")?,
                         release_secs: checked_f32(
-                            entry_f64(entry, "release").unwrap_or(0.1),
+                            number("release")?.unwrap_or(0.1),
                             "env release",
                         )?,
-                        a_curve: checked_f32(
-                            entry_f64(entry, "acurve").unwrap_or(0.0),
-                            "env acurve",
-                        )?,
-                        d_curve: checked_f32(
-                            entry_f64(entry, "dcurve").unwrap_or(0.0),
-                            "env dcurve",
-                        )?,
-                        r_curve: checked_f32(
-                            entry_f64(entry, "rcurve").unwrap_or(0.0),
-                            "env rcurve",
-                        )?,
+                        a_curve: checked_f32(number("acurve")?.unwrap_or(0.0), "env acurve")?,
+                        d_curve: checked_f32(number("dcurve")?.unwrap_or(0.0), "env dcurve")?,
+                        r_curve: checked_f32(number("rcurve")?.unwrap_or(0.0), "env rcurve")?,
                         depth: checked_f32(depth, "env depth")?,
                         min: checked_f32(min, "env min")?,
                         max: checked_f32(max, "env max")?,
@@ -1427,7 +1414,8 @@ pub(super) fn modulator_controls_with_samples(
             let Some(entry) = entry.as_object() else {
                 continue;
             };
-            let Some(bus) = entry_f64(entry, "bus").or_else(|| entry_f64(entry, "b")) else {
+            let number = |key: &str| setting("bmod", entry, key);
+            let Some(bus) = number("bus")?.or(number("b")?) else {
                 skip("bmod", "a bus modulator names no bus");
                 continue;
             };
@@ -1458,8 +1446,8 @@ pub(super) fn modulator_controls_with_samples(
             // A param base of exactly 0 counts as 1, and depthabs wins over
             // the relative depth.
             let current = if base == 0.0 { 1.0 } else { base };
-            let depth_rel = entry_f64(entry, "depth").unwrap_or(1.0);
-            let depth = entry_f64(entry, "depthabs").unwrap_or(depth_rel * current) * depth_scale;
+            let depth_rel = number("depth")?.unwrap_or(1.0);
+            let depth = number("depthabs")?.unwrap_or(depth_rel * current) * depth_scale;
             let is_insert = matches!(target, rustel_audio::ModTarget::InsertParam { .. });
             // A bus modulator takes no range. `connectBusModulator` builds the
             // clamp (a waveshaper carrying `clamp(x·max, min, max)`) and then
@@ -1475,7 +1463,7 @@ pub(super) fn modulator_controls_with_samples(
                 // `/0.3` is the bus signal's fixed normalisation, not a
                 // tuning choice: `gainNode(sign(depth)·|depth| / 0.3)`.
                 depth: checked_f32(depth / 0.3, "bmod depth")?,
-                dc: checked_f32(entry_f64(entry, "dc").unwrap_or(0.0), "bmod dc")?,
+                dc: checked_f32(number("dc")?.unwrap_or(0.0), "bmod dc")?,
                 min: min as f32,
                 max: max as f32,
                 param_base: checked_f32(if is_insert { base } else { current }, "bmod param base")?,
@@ -1499,7 +1487,7 @@ mod lfo_time_base_tests {
             "cutoff": 800, "lprate": 3, "tremolo": 5, "phaserrate": 2,
             "lfo": {
                 "free": { "control": "cutoff", "rate": 7 },
-                "held": { "control": "cutoff", "rate": 7, "retrig": 1 }
+                "held": { "control": "cutoff", "rate": 7, "retrig": true }
             },
             "FX": [{ "tremolo": 5, "phaserrate": 2 }]
         });

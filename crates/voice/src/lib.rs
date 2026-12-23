@@ -307,26 +307,37 @@ mod classification_tests {
     }
 
     #[test]
-    fn a_word_in_a_filter_lfo_or_a_duck_is_refused() {
-        let filter = json!({ "s": "saw", "cutoff": 800, "lpshape": "sine" });
+    fn a_word_in_a_modulator_or_a_duck_is_refused() {
         let duck = json!({ "s": "saw", "duckorbit": 2 });
-        for (value, names) in [
+        let filter = json!({ "s": "saw", "cutoff": 800, "lpshape": "sine" });
+        let lfo = json!({ "s": "saw", "cutoff": 800, "lfo": { "a": { "control": "cutoff" } } });
+        let env = json!({ "s": "saw", "cutoff": 800, "env": { "a": { "control": "cutoff" } } });
+        let bus =
+            json!({ "s": "saw", "bmod": { "a": { "control": "gain", "bus": 1 } }, "gain": 1 });
+        for (value, settings, names) in [
+            (duck, "", "duckonset duckattack duckdepth"),
             (
                 filter,
-                &[
-                    "lprate",
-                    "lpsync",
-                    "lpdepth",
-                    "lpdepthfrequency",
-                    "lpskew",
-                    "lpdc",
-                ][..],
+                "",
+                "lprate lpsync lpdepth lpdepthfrequency lpskew lpdc",
             ),
-            (duck, &["duckonset", "duckattack", "duckdepth"]),
+            (
+                lfo,
+                "/lfo/a",
+                "rate sync depth depthabs dcoffset skew curve retrig phaseoffset",
+            ),
+            (
+                env,
+                "/env/a",
+                "attack decay sustain release acurve dcurve rcurve depth depthabs",
+            ),
+            (bus, "/bmod/a", "depth depthabs dc"),
         ] {
-            for name in names {
+            let kind = settings.split('/').nth(1);
+            for name in names.split(' ') {
                 let mut value = value.clone();
-                value[name] = json!("bogus");
+                value.pointer_mut(settings).expect("the settings")[name] = json!("bogus");
+                let name = kind.map_or(name.to_owned(), |kind| format!("{kind} {name}"));
                 assert_eq!(
                     refusal(&value, &BundledOnly),
                     VoiceError::InvalidControl(format!("{name} must be a finite number"))
