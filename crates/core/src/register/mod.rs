@@ -378,18 +378,15 @@ impl TransformerPlace {
             aliases => format!(" ({})", aliases.join(", ")),
         };
         let name = self.name;
-        let call = match self.params.get(..self.index) {
-            Some(before) => {
-                let before: String = before
-                    .iter()
-                    .map(|param| format!("{}, ", param.name))
-                    .collect();
-                format!(".{name}({before}x => x.fast(2))")
-            }
-            // An entry without its parameters cannot show the call.
-            None => "x => x.fast(2)".to_owned(),
+        let before: String = match self.params.get(..self.index) {
+            Some(before) => before
+                .iter()
+                .map(|param| format!("{}, ", param.name))
+                .collect(),
+            // An entry without its parameters has no names for them.
+            None => "…, ".repeat(self.index),
         };
-        format!("{name}{aliases} takes a function, as {call}")
+        format!("{name}{aliases} takes a function, as .{name}({before}x => x.fast(2))")
     }
 }
 
@@ -1753,6 +1750,7 @@ mod reference_honesty_tests {
     /// The handful that do not are argued beside their name, and the guard
     /// fails both when a new deviation appears and when an argued one stops
     /// deviating.
+    #[cfg(feature = "reference-text")]
     #[test]
     fn every_combinator_documents_the_arguments_it_reads() {
         let registry = default_registry();

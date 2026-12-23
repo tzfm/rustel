@@ -861,9 +861,8 @@ impl ReferenceEntry {
     }
 
     /// The entry as this build links it. Without the `reference-text`
-    /// feature it keeps only what a call reads: the names and the
-    /// parameters. The constant of an entry ends with this call, because the
-    /// linker keeps every text that a constant holds.
+    /// feature it keeps its names only. The constant of an entry ends with
+    /// this call, because the linker keeps every text that a constant holds.
     #[must_use]
     pub const fn linked(self) -> Self {
         if cfg!(feature = "reference-text") {
@@ -872,6 +871,7 @@ impl ReferenceEntry {
         Self {
             summary: "",
             description: "",
+            params: &[],
             examples: &[],
             tags: &[],
             ..self

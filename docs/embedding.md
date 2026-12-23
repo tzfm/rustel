@@ -238,7 +238,7 @@ dependency on `rustel-core` with defaults enabled turns both features back on.
 Run `cargo tree -e features -i rustel-core` to see the result.
 
 Without `reference-text`, the reference entry of a combinator holds its names
-and parameters only. No score plays differently.
+only. No score plays differently.
 
 Without `tuning-list`, `Tune::scale_names()` is empty and `Tune::scale_count()`
 is 0. A score sees every named scale as unknown: `tune("hexany15")` and

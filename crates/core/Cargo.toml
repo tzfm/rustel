@@ -12,7 +12,7 @@ description = "Pattern values, events, queries, and transformations"
 [features]
 default = ["reference-text", "tuning-list"]
 # The text that `rustel doc` and the studio show about each combinator.
-# Without the feature, an entry has its names and parameters only.
+# Without the feature, an entry has its names only.
 reference-text = []
 # The table of 3,304 named scales (244 KB compressed) and its decoder.
 # Without the feature, every named scale is unknown and a frequency list works.
