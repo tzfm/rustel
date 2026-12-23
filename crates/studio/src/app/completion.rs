@@ -880,14 +880,16 @@ impl App {
             Some(close) => LinkPlace::After(close + 1),
             None => LinkPlace::Open(callee),
         };
-        // Between a call's name and its `(`, as in `gain|(0.2)`, the
-        // caret is on that call.
-        let rest = &code[caret..];
-        let gap = rest.len() - rest.trim_start().len();
-        if code.as_bytes().get(caret + gap) == Some(&b'(')
-            && let Some(name) = scan::name_before(&typed, typed.len())
+        // On the name of a call, as in `ga|in(0.2)` and `gain|(0.2)`, the
+        // caret is on that call. In front of the name it is not yet.
+        let end = scan::name_starting_at(&code, caret).end;
+        let rest = &code[end..];
+        let open = end + (rest.len() - rest.trim_start().len());
+        if code[open..].starts_with('(')
+            && let Some(name) = scan::name_before(&code, end)
+            && name.start < caret
         {
-            return past(caret + gap, typed[name].to_owned());
+            return past(open, code[name].to_owned());
         }
         if self.chain_position_at_caret().is_some() {
             return LinkPlace::Here;
