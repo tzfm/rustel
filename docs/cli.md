@@ -161,9 +161,10 @@ remark, such as a value that plays as something else, and does not fail the
 check. The last line says whether the score runs natively or needs the script
 engine, with the line that needs it.
 Pass `--outline` to print the statement and call tree with each node marked
-`native` or `script`. With `--json`, the final `check` object
-carries `status`, `engine`, `script_line`, and `outline` when `--outline` is
-set.
+`native` or `script`. The marks read the text alone. The last line also knows
+the values, such as a name in a sum that holds a text. With `--json`, the final
+`check` object carries `status`, `engine`, `script_line`, and `outline` when
+`--outline` is set.
 `query` prints pattern events; JSON uses exact fractions. Query errors and
 refused sample imports return a failure status. A score must end on a pattern
 or collect patterns with `$:`. A definition-only `register(...)` is valid setup.

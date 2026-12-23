@@ -467,18 +467,21 @@ fn plain_block(body: &FunctionBody<'_>) -> bool {
 
 /// The operands of arithmetic the reader takes. Any other form has none.
 fn operands<'a, 's>(expression: &'a Expression<'s>) -> impl Iterator<Item = &'a Expression<'s>> {
-    let (first, second) = match expression {
+    let operands = match expression {
         Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::UnaryNegation => {
-            (Some(&unary.argument), None)
+            [Some(&unary.argument), None]
         }
         Expression::BinaryExpression(binary)
             if score_program::arithmetic(binary.operator).is_some() =>
         {
-            (Some(&binary.left), Some(&binary.right))
+            [Some(&binary.left), Some(&binary.right)]
         }
-        _ => (None, None),
-    };
-    first.into_iter().chain(second)
+        _ => [None, None],
+    }
+    .into_iter()
+    .flatten();
+    let read = operands.clone().all(score_program::can_be_number);
+    operands.filter(move |_| read)
 }
 
 /// A literal, a name, or arithmetic of these: shown on its call's line, with
