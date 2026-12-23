@@ -254,6 +254,29 @@ fn apply_transform<'js>(
     Ok(result)
 }
 
+/// [`apply_transform`] of the whole score, which plays only a pattern. A lane
+/// can hold any value, because the stack of the lanes makes a pattern of it.
+fn transform_score<'js>(
+    ctx: &Ctx<'js>,
+    transform: &Function<'js>,
+    score: rquickjs::Value<'js>,
+    name: &str,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let is_pattern = |value: &rquickjs::Value<'js>| {
+        rquickjs::Class::<NativePatternWrapper>::from_value(value).is_ok()
+    };
+    let took_pattern = is_pattern(&score);
+    let result = apply_transform(ctx, transform, score, name)?;
+    if took_pattern && !is_pattern(&result) {
+        let returned = crate::value_in_words(result.type_name());
+        return Err(throw_type_error(
+            ctx,
+            &format!("{name} transform returned {returned}, not a pattern"),
+        ));
+    }
+    Ok(result)
+}
+
 /// The shadow of a score when its evaluation ran a plugin call: the lanes
 /// that do not play, each through the `each` transform and with its tag,
 /// stacked through the `all` transform. The transforms run a second time
@@ -285,7 +308,7 @@ fn shadow_of<'js>(
         let stack: Function = state.get(STACK)?;
         let shadow = js_util::call_with_this(&stack, js_util::undefined(ctx), shadow)?;
         match all {
-            Some(transform) => apply_transform(ctx, transform, shadow, "all"),
+            Some(transform) => transform_score(ctx, transform, shadow, "all"),
             None => Ok(shadow),
         }
     };
@@ -377,7 +400,7 @@ fn finish<'js>(
 
     let mut result = if lane_patterns.is_empty() {
         let returned = match &each_transform {
-            Some(transform) => apply_transform(&ctx, transform, returned, "each")?,
+            Some(transform) => transform_score(&ctx, transform, returned, "each")?,
             None => returned,
         };
         if tag_lanes && let Ok((pat, sidecar)) = reify_bridged(&ctx, &returned) {
@@ -395,7 +418,7 @@ fn finish<'js>(
     };
     let all_transform = read_transform(&ctx, &state, ALL_TRANSFORM, "all")?;
     if let Some(transform) = &all_transform {
-        result = apply_transform(&ctx, transform, result, "all")?;
+        result = transform_score(&ctx, transform, result, "all")?;
     }
     // The shadow does the work above a second time, for the lanes that do
     // not play. A shadow that runs past the deadline refuses the score.

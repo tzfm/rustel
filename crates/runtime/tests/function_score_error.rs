@@ -33,6 +33,42 @@ fn function_valued_scores_explain_how_to_produce_a_pattern() {
 }
 
 #[test]
+fn a_value_that_is_no_pattern_is_named_in_words() {
+    for (source, message) in [
+        ("42", "the score ends on a number, not a pattern"),
+        (
+            "({ note: 5 })",
+            "the score ends on an object, not a pattern",
+        ),
+        (
+            "$: pure('a'); all(x => 42)",
+            "all transform returned a number, not a pattern",
+        ),
+        (
+            "$: pure('a'); all(x => null)",
+            "all transform returned null, not a pattern",
+        ),
+        (
+            "each(x => [x]); pure('a')",
+            "each transform returned an array, not a pattern",
+        ),
+    ] {
+        let error = Session::new()
+            .unwrap()
+            .evaluate(source)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(message), "{source}: {error}");
+        assert!(!error.contains("NativePatternWrapper"), "{source}: {error}");
+    }
+    // The stack of the lanes makes a pattern of the value of a lane.
+    let mut session = Session::new().unwrap();
+    session.evaluate("$: pure('a'); each(x => 42)").unwrap();
+    let haps = session.query(Fraction::ZERO, Fraction::ONE).unwrap();
+    assert_eq!(haps[0].value, rustel_core::Value::F64(42.0));
+}
+
+#[test]
 fn a_receiver_conversion_error_keeps_its_type_and_source_location() {
     for source in [
         "pure(1).fast.call(() => {}, 2); pure(1)",

@@ -1221,27 +1221,16 @@ impl Session {
                     }
                 }
             }
-            // Only the final value conversion has this exact message.
-            // Exceptions inside the score carry their type and source location.
-            // The host calls a function that `new` accepts a constructor.
-            Err(rustel_jsruntime::QueryError::Message(message))
-                if matches!(
-                    message.as_str(),
-                    "Error converting from js 'function' into type 'NativePatternWrapper'"
-                        | "Error converting from js 'constructor' into type 'NativePatternWrapper'"
-                ) =>
-            {
-                if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err(RuntimeError::Cancelled);
-                }
-                Err(RuntimeError::Js(
-                    "the score ends on a function, not a pattern - call it (for example .noise(0.5)) or end on a pattern".into(),
-                ))
-            }
             Err(rustel_jsruntime::QueryError::Policy(message)) => Err(RuntimeError::Js(message)),
             Err(rustel_jsruntime::QueryError::Limit(limit)) => Err(limit.into()),
             Err(rustel_jsruntime::QueryError::Message(message)) => {
-                Err(RuntimeError::Js(name_a_shadowed_mini(source, message)))
+                let Some(ending) = not_a_pattern(&message) else {
+                    return Err(RuntimeError::Js(name_a_shadowed_mini(source, message)));
+                };
+                if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RuntimeError::Cancelled);
+                }
+                Err(RuntimeError::Js(ending))
             }
         }
     }
@@ -2933,6 +2922,23 @@ fn mini_score(source: &str) -> Result<Pattern, rustel_mini::ParseError> {
         .get("s")
         .expect("the registry names the s control");
     Ok(sound.pattern(&pattern))
+}
+
+/// The error of a score that ends on a value which is no pattern. Only the
+/// conversion of that last value has this message, with no type and no place
+/// in the source, as an exception inside the score has.
+fn not_a_pattern(message: &str) -> Option<String> {
+    let kind = message
+        .strip_prefix("Error converting from js '")?
+        .strip_suffix("' into type 'NativePatternWrapper'")?;
+    let value = rustel_jsruntime::value_in_words(kind);
+    // The host calls a function that `new` accepts a constructor.
+    let help = if matches!(kind, "function" | "constructor") {
+        "call it (for example .noise(0.5)) or end on a pattern"
+    } else {
+        "end on a pattern (for example s(\"bd\"))"
+    };
+    Some(format!("the score ends on {value}, not a pattern - {help}"))
 }
 
 /// `m` is the function that reads mini-notation. The transpiler turns each
