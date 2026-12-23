@@ -738,7 +738,11 @@ const ARRAY_UTILS: &str = r#"
     if (easings.includes(ease)) { this._smooth = 1; this._easeName = ease; }
     return this;
   });
-  define('offset', function (offset = 0.5) { this._offset = offset % 1.0; return this; });
+  define('offset', function (offset = 0.5) {
+    // `%` turns an infinite number, which `node` refuses, into NaN.
+    this._offset = Math.abs(offset) === Infinity ? offset : offset % 1.0;
+    return this;
+  });
   define('fit', function (low = 0, high = 1) {
     const lowest = Math.min(...this);
     const highest = Math.max(...this);
