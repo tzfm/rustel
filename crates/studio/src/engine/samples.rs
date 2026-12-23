@@ -976,6 +976,12 @@ impl StudioEngine {
             self.closed_plugin_copies |= self.session.end_closed_plugin_document();
         }
         keep.extend(self.session.plugin_names());
+        // The unit tests share one plugin host. The sweep of one engine
+        // leaves the plugins of another test alone.
+        #[cfg(test)]
+        let Some(_alone) = super::load_mode_tests::no_fixture_test() else {
+            return;
+        };
         // The close sends the copies to the plugin thread before the unload.
         // Piano mode, a key that rings out or a score tail keeps the output
         // open. Its copies keep their plugins loaded.
@@ -2427,6 +2433,9 @@ mod tests {
     /// clock runs out while nothing plays.
     #[test]
     fn the_idle_sweep_runs_on_the_stopped_path() {
+        // A plugin copy of another test would close the parked output here.
+        #[cfg(feature = "vst")]
+        let _no_plugins = crate::engine::load_mode_tests::fixture_test_lock();
         for parked in [false, true] {
             let mut engine = StudioEngine::new(StudioConfig {
                 output: Some("silent".into()),

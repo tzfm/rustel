@@ -1512,9 +1512,17 @@ pub(super) mod tests {
         /// resolves them. A test that resolves the fixture while another
         /// holds it warms the module the other waits 600 ms to load.
         #[cfg(feature = "vst")]
+        static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        #[cfg(feature = "vst")]
         pub(crate) fn fixture_test_lock() -> std::sync::MutexGuard<'static, ()> {
-            static FOLDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            FOLDER.lock().unwrap_or_else(|poison| poison.into_inner())
+            FIXTURE.lock().unwrap_or_else(|poison| poison.into_inner())
+        }
+
+        /// The same lock, or `None` while a test holds it.
+        #[cfg(feature = "vst")]
+        pub(crate) fn no_fixture_test() -> Option<std::sync::MutexGuard<'static, ()>> {
+            FIXTURE.try_lock().ok()
         }
 
         /// The fixture plugins, with the preset `Soft` of the effect, in a new
@@ -1683,12 +1691,12 @@ $: s("supersaw").seg(16).vst("rustel fixture", {gain: 0.1})"#;
             // for it. The countdown reads the text one time: the console line of
             // the text comes out one time. Past cycle 0, the line of the launch
             // is 3 cycles ahead or more, and it does not fire in the test.
-            turn_until(&mut engine, "the edit in play past cycle 0", |engine| {
+            // The copy of the start leaves some time after the edit goes in play.
+            turn_until(&mut engine, "the edit alone past cycle 0", |engine| {
                 engine.live.as_ref().unwrap().device.generation() == engine.generation()
                     && engine.session.cycle_at_time(device_now(engine)) >= 0.0
+                    && copies() == 1
             });
-            rustel_runtime::vst::host().wait_idle();
-            let built = copies();
             let launch = format!(
                 "const until = Date.now() + 300; while (Date.now() < until) {{}}\nconsole.log('read')\n{edit}\n$: s(\"sine\").vst(\"rustel fixture\")"
             );
@@ -1707,7 +1715,7 @@ $: s("supersaw").seg(16).vst("rustel fixture", {gain: 0.1})"#;
                 .filter(|line| line.kind == "log" && line.message.contains("read"));
             assert_eq!(reads.count(), 1);
             rustel_runtime::vst::host().wait_idle();
-            assert_eq!(copies() - built, 1);
+            assert_eq!(copies(), 2);
             drop(engine);
             rustel_runtime::vst::pin_standard_folders(Vec::new());
         }
