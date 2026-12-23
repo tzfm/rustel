@@ -44,7 +44,9 @@ $: note("c a f e").midiport("<0 1>").midi()
 Either quote style works for device names. `.midi()` defaults to output 0.
 A blank selector is refused. Per-event `midiport` overrides the `.midi()`
 selector. A pattern with only `ccn` and `ccv` sends control changes and no
-sound. To hear a pattern and send it to MIDI too, stack the two:
+sound. The control named first sets the rhythm: `ccv("0 .5 1").ccn(1)` sends
+three values a cycle, `ccn(1).ccv("0 .5 1")` only the first. To hear a pattern
+and send it to MIDI too, stack the two:
 
 ```javascript
 $: stack(note("c3 e3"), note("c3 e3").midi())
