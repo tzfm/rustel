@@ -110,7 +110,7 @@ impl super::StudioEngine {
         {
             // The session takes the tempo within a moment. A follow before
             // that would pull the score back.
-            self.clock_followed_at = Instant::now();
+            self.follower.hold_off(Instant::now());
         }
     }
 }

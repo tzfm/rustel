@@ -2809,7 +2809,7 @@ pub(super) fn play_live(
             // The session takes the tempo within a moment. A follow before
             // that would pull the score back.
             if session.publish_score_tempo(link, link_tempo_sets) {
-                link_followed_at = Instant::now();
+                follower.hold_off(Instant::now());
             }
             link_tempo_sets = session.score_tempo_sets();
             let status = link.status();

@@ -519,6 +519,15 @@ impl Follower {
     pub fn hurry(&mut self) {
         self.stepped_at = None;
     }
+
+    /// Read afresh, and take no step for one [`FOLLOW_INTERVAL`]: the clock
+    /// was given a tempo at `now`, and runs at it a moment later.
+    pub fn hold_off(&mut self, now: Instant) {
+        *self = Self {
+            stepped_at: Some(now),
+            ..Self::default()
+        };
+    }
 }
 
 /// Decide how to join `estimate` from where the scheduler is now, `error`

@@ -346,6 +346,7 @@ impl StudioEngine {
         // A clock that was told to stop is dropped, though it still ticks.
         let heard = clock.estimate(now_instant);
         let Some(estimate) = heard.filter(|heard| heard.running && !echo) else {
+            self.follower = midi_clock::Follower::default();
             self.clock_locked = false;
             self.clock_external_cps = None;
             // A dropped clock leads no more. Stopped, the score's tempo waits
@@ -367,7 +368,7 @@ impl StudioEngine {
     /// shared with the live command, so both follow a clock identically.
     pub(super) fn steer_to(&mut self, estimate: ClockEstimate, now_instant: Instant) {
         let stopped = self.is_stopping() || self.session.transport().is_stopped();
-        let Some(live) = self.live.as_mut().filter(|_| estimate.running && !stopped) else {
+        let Some(live) = self.live.as_mut().filter(|_| !stopped) else {
             self.follower = midi_clock::Follower::default();
             return;
         };
