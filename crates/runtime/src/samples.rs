@@ -1295,9 +1295,9 @@ struct Shared {
     /// Published source maps and registration status share one retention
     /// budget. Publication and eviction are atomic for loader and UI readers.
     source_tables: Mutex<SourceTables>,
-    /// How many sample maps have come in, a score's or a Settings pack's,
-    /// again or for the first time: a checker reads the names they bring
-    /// after each one.
+    /// How often a sample map came in, again or for the first time, or the
+    /// names of the Settings sources changed: a checker reads the names after
+    /// each one.
     maps_in: AtomicU64,
     /// How many score policies [`SampleLibrary::withdraw_sources`] has
     /// taken, so a host can tell when one it sent is in force.

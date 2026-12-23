@@ -3134,10 +3134,12 @@ pub(super) mod tests {
             let reports = library.adopt_global_sources_settled(std::slice::from_ref(&source));
             assert_eq!(reports[0].state, GlobalSourceState::Ready { banks: 0 });
 
+            let checked = library.maps_in();
             std::fs::write(root.join("kick.wav"), tiny_wav()).expect("sample arrives");
             let reports = library.adopt_global_sources_settled(&[source]);
             assert_eq!(reports[0].state, GlobalSourceState::Ready { banks: 1 });
             assert!(library.knows("kick"));
+            assert!(library.maps_in() > checked, "a score is checked again");
             let _ = std::fs::remove_dir_all(root);
         }
 

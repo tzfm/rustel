@@ -18,9 +18,9 @@ pub(super) struct LintKnowledge {
     /// Why the focused scene's imports failed, those that did: a finding
     /// names the reason, and goes when the import is answered.
     import_failures: Vec<String>,
-    /// How many sample maps have come in, and how many sample policies the
-    /// library has taken: a map that comes in brings names, and a source
-    /// turned off takes its names away.
+    /// How often sample names came in, and how many sample policies the
+    /// library has taken: a map or a Settings source brings names, and a
+    /// source turned off takes its names away.
     maps_in: u64,
     policies_taken: u64,
     midi_inputs: Option<Vec<String>>,

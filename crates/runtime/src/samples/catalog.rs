@@ -655,6 +655,9 @@ pub(super) fn rebuild_global(shared: &Shared, global: &RwLock<HashMap<String, Ba
     *global = flat;
     drop(global);
     *shared.global_source_of.write().expect("global sources") = source_of;
+    // Release after the names are in: a reader that sees the count move
+    // (Acquire) sees them.
+    shared.maps_in.fetch_add(1, Ordering::Release);
 }
 
 /// What one imported folder holds, and how its row should read: missing
@@ -2074,9 +2077,9 @@ impl SampleLibrary {
         Some(crate::video::VideoPicture::Decoding)
     }
 
-    /// How many sample maps have come in, a score's or a Settings pack's. It
-    /// moves when a map arrives, also one that came in before and was
-    /// fetched again.
+    /// How often a sample map came in, or the names of the Settings sources
+    /// changed. It moves when a map arrives, also one that came in before and
+    /// was fetched again.
     pub fn maps_in(&self) -> u64 {
         self.shared.maps_in.load(Ordering::Acquire)
     }
