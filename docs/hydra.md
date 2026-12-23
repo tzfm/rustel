@@ -284,8 +284,9 @@ read numbers, `time`, `width`, `height`, `mouse.x`, `mouse.y` and
 
 Each `Math.random()` has its own value, the same for every pixel. The value
 changes each frame while the clock runs, and stays while `speed = 0`.
-Closures, mutation and user functions are refused. Use `H(pattern)` for
-musical values. Use `a.fft`, not `a0()`-`a3()`.
+Closures, mutation and user functions are refused, and `rustel check` names
+the first one. Use `H(pattern)` for musical values. Use `a.fft`, not
+`a0()`-`a3()`.
 
 `strength`, `pixelRatio`, `pixelated`, and `contextType` are accepted but
 ignored. They do not select opacity, render scale, texture sampling, or a

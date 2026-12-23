@@ -154,8 +154,12 @@ rustel bench song.strudel
 
 `check` checks syntax, mini-notation, names, and arguments without playback.
 It loads each plugin a lane names, as an export does, and reports a plugin,
-preset or parameter name that the export skips. It reports whether the
-score runs natively or needs the script engine, with the line that needs it.
+preset or parameter name that the export skips. It also reports a note of the
+first cycle that an export refuses, a missing file of a local sample map, and
+a Hydra sketch that Studio refuses. A line that starts with `note` is a
+remark, such as a value that plays as something else, and does not fail the
+check. The last line says whether the score runs natively or needs the script
+engine, with the line that needs it.
 Pass `--outline` to print the statement and call tree with each node marked
 `native` or `script`. With `--json`, the final `check` object
 carries `status`, `engine`, `script_line`, and `outline` when `--outline` is

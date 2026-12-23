@@ -205,6 +205,10 @@ pub fn check_score_with(
             eval_error = invalid;
         }
     }
+    #[cfg(feature = "hydra")]
+    if eval_error.is_none() {
+        eval_error = refused_sketch(session);
+    }
     if eval_error.is_none() && cancellation.load(Ordering::Relaxed) {
         eval_error = Some(EvalError {
             message: RuntimeError::Cancelled.to_string(),
@@ -278,6 +282,20 @@ fn unvoiced_chords(chords: &[String], source: &str, diagnostics: &mut Vec<Diagno
             to: place.end,
         });
     }
+}
+
+/// The reason the visuals of the score draw nothing, as Studio gives it.
+#[cfg(feature = "hydra")]
+fn refused_sketch(session: &mut Session) -> Option<EvalError> {
+    let candidate = session.take_pending_hydra()?;
+    let message = match crate::hydra::HydraUpdate::from_candidate(&candidate) {
+        Ok(update) => update.refused_chain()?,
+        Err(message) => message,
+    };
+    Some(EvalError {
+        message,
+        line: None,
+    })
 }
 
 /// Adds what the voice stage says of the notes of the first cycle, in the
@@ -663,6 +681,38 @@ mod tests {
                 "{error:?}"
             );
             assert_eq!(error.line, Some(2));
+        }
+    }
+
+    /// A sketch that Studio refuses fails the check. A chain that a later
+    /// call replaces draws nothing, so it is no fault.
+    #[cfg(feature = "hydra")]
+    #[test]
+    fn a_sketch_that_studio_refuses_fails_the_check() {
+        let sketch = |code: &str| {
+            let setup = "await initHydra()\nconst x = 5";
+            check_without_samples(&format!("{setup}\n{code}\n$: note(\"c4\")"))
+        };
+        for (code, words) in [
+            (
+                "osc(() => time + x).out()",
+                "`x` is not something this compiles",
+            ),
+            (
+                "speed = 1001\nosc(6).out()",
+                "speed must be from -1000 to 1000",
+            ),
+        ] {
+            let error = sketch(code).eval_error.expect("a refusal");
+            assert!(error.message.contains(words), "{error:?}");
+        }
+        for code in [
+            "osc(() => time + 5).out()",
+            "osc(() => time + x).out(o1)\nosc(4).out(o1)",
+            "osc(() => time + x).out()\nhush()",
+        ] {
+            let check = sketch(code);
+            assert!(check.is_ok(), "{code}: {check:?}");
         }
     }
 
