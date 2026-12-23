@@ -1550,7 +1550,8 @@ you enable remote control, unless you set a token of your own. Use the
 remote-control panel to reveal or copy it. A client must authenticate before
 it can send keys or request the screen. An authenticated client has full
 control of the Studio interface. Keys from a client use normal editing,
-even when Vim editor keys are on.
+even when Vim editor keys are on. Vim list keys do not read them: a client
+moves in a list with the arrow keys.
 
 Studio also writes each generated token to a file named
 `rustel-studio-remote-<random>.token` in the system temporary directory. The
