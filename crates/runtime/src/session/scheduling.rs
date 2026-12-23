@@ -2633,10 +2633,13 @@ mod tests {
         #[test]
         fn a_refused_group_update_refuses_no_score() {
             let (mut session, mut producer, output) = confirmed_score();
-            let cutoff = pure(Value::object([("cutoff".into(), Value::F64(1e300))]));
+            let cutoff = |hz| pure(Value::object([("cutoff".into(), Value::F64(hz))]));
+            // Each note starts at 800 Hz, and the change in its middle is out
+            // of range.
+            let changes = rustel_core::fastcat(vec![cutoff(800.0), cutoff(1e300)]);
             let candidate = rustel_core::combinators::group_mod(
-                &voice("sine", 1.0).fast(Fraction::int(8)),
-                &cutoff.fast(Fraction::int(64)),
+                &voice("sine", 1.0),
+                &changes.fast(Fraction::int(8)),
             );
             let events = publish_candidate(&mut session, &mut producer, &output, candidate);
             assert!(!events.is_empty(), "the notes play");
