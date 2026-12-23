@@ -159,13 +159,14 @@ or restart the session, to reload changed text.
 
 ## Mix and export
 
-Use `orbit`, `pan`, `postgain`, filters, delay, reverb, and VST effects as with
-other instrument sources. Voices from one orchestra share its stereo output
-within an insert chain, the instruments and effects assigned to one output.
-Use separate orbits to isolate Csound outputs. VST effect chains can create
-additional chains on an orbit. Native effects process each chain's combined
-signal, so the latest event's effect controls affect its shared output. Put
-per-note processing inside the orchestra when each voice needs its own settings.
+Use `orbit`, `pan`, `postgain`, `bus`, filters, delay, reverb, and VST effects
+as with other instrument sources. Voices from one orchestra share its stereo
+output within an insert chain, the instruments and effects assigned to one
+output. Use separate orbits to isolate Csound outputs. VST effect chains can
+create additional chains on an orbit. Native effects process each chain's
+combined signal, so the latest event's effect controls affect its shared
+output. Put per-note processing inside the orchestra when each voice needs its
+own settings.
 
 Export uses the same grants as playback:
 

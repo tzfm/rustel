@@ -16,6 +16,15 @@ pub(super) struct InsertModPoint {
     voice_id: u64,
 }
 
+impl InsertModPoint {
+    pub(super) fn param(&self) -> crate::insert::InsertParam {
+        crate::insert::InsertParam {
+            id: self.param_id,
+            value: (self.base + self.delta).clamp(0.0, 1.0),
+        }
+    }
+}
+
 /// Stack-allocated collector of VST3 insert parameter modulation updates for one
 /// sub-block. Multiple modulators on the same voice sum together; a newer voice
 /// on the same shared insert parameter replaces an older voice so chords do not
@@ -82,6 +91,189 @@ impl InsertModBuffer {
 
     pub(super) fn points(&self) -> &[InsertModPoint] {
         &self.points[..self.len]
+    }
+
+    /// Takes out the points of the instruments on `buses`, one bit for each
+    /// bus, and gives them to `set`.
+    pub(super) fn take_instruments(&mut self, buses: u64, mut set: impl FnMut(&InsertModPoint)) {
+        let mut kept = 0;
+        for at in 0..self.len {
+            let point = self.points[at];
+            if usize::from(point.stage) == crate::insert::EFFECT_CHAIN
+                && buses & (1 << point.bus) != 0
+            {
+                set(&point);
+            } else {
+                self.points[kept] = point;
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+}
+
+/// What the modulators of a note add to the output of its instrument. The
+/// two gains are factors less 1. Each other value adds to that of the note.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct InstrumentAdds {
+    pub(super) gain: f32,
+    pub(super) postgain: f32,
+    pub(super) pan: f32,
+    pub(super) dry: f32,
+    pub(super) reverb: f32,
+    pub(super) delay: f32,
+    /// The low-pass, the high-pass and the band-pass.
+    pub(super) filter_hz: [f32; 3],
+    pub(super) filter_q: [f32; 3],
+}
+
+impl InstrumentAdds {
+    /// The adds of the note `voice`. A note with no send opens none.
+    fn of(voice: &Voice, adds: &ModAdds) -> Self {
+        let send = |wet: f32, add: f32| if wet > 0.0 { add } else { 0.0 };
+        Self {
+            gain: adds.gain_factor() - 1.0,
+            postgain: adds.postgain_factor() - 1.0,
+            pan: adds.pan,
+            dry: adds.dry,
+            reverb: send(voice.reverb_wet, adds.room_send),
+            delay: send(voice.delay_wet, adds.delay_send),
+            filter_hz: [adds.lowpass_hz, adds.highpass_hz, adds.bandpass_hz],
+            filter_q: [adds.lowpass_q, adds.highpass_q, adds.band_q],
+        }
+    }
+
+    /// These adds, with the part `rest` of the way back to `from`.
+    fn after(self, from: Self, rest: f32) -> Self {
+        let mix = |to: f32, from: f32| to + (from - to) * rest;
+        let mix_each =
+            |to: [f32; 3], from: [f32; 3]| std::array::from_fn(|at| mix(to[at], from[at]));
+        Self {
+            gain: mix(self.gain, from.gain),
+            postgain: mix(self.postgain, from.postgain),
+            pan: mix(self.pan, from.pan),
+            dry: mix(self.dry, from.dry),
+            reverb: mix(self.reverb, from.reverb),
+            delay: mix(self.delay, from.delay),
+            filter_hz: mix_each(self.filter_hz, from.filter_hz),
+            filter_q: mix_each(self.filter_q, from.filter_q),
+        }
+    }
+}
+
+/// The adds of the notes of each instrument in one sub-block, with the note
+/// of each frame. The newest note counts, so a chord does not add up its
+/// modulators.
+#[derive(Default)]
+pub(super) struct InstrumentMods {
+    frames: Vec<[(u64, InstrumentAdds); crate::reverb::REVERB_BLOCK]>,
+    /// The instruments with adds in the sub-block, one bit for each bus.
+    moved: u64,
+}
+
+impl InstrumentMods {
+    pub(super) fn new() -> Self {
+        let frames = [(0, InstrumentAdds::default()); crate::reverb::REVERB_BLOCK];
+        Self {
+            frames: vec![frames; crate::insert::MAX_INSERT_BUSES],
+            moved: 0,
+        }
+    }
+
+    /// Drops the adds of each instrument, but not of those on the buses
+    /// `kept`.
+    pub(super) fn clear(&mut self, kept: u64) {
+        self.moved &= kept;
+    }
+
+    /// Keeps the adds of `voice`, a note of an instrument.
+    pub(super) fn record(&mut self, voice: &Voice, frame: usize, adds: &ModAdds) {
+        let Some(bus) = voice.instrument_bus.map(usize::from) else {
+            return;
+        };
+        let frames = &mut self.frames[bus];
+        if self.moved & (1 << bus) == 0 {
+            self.moved |= 1 << bus;
+            frames.fill((0, InstrumentAdds::default()));
+        }
+        if voice.id >= frames[frame].0 {
+            frames[frame] = (voice.id, InstrumentAdds::of(voice, adds));
+        }
+    }
+
+    /// The adds of the instrument on `bus` at `frame`, with their note, or
+    /// note 0 with none.
+    pub(super) fn at(&self, bus: usize, frame: usize) -> (u64, InstrumentAdds) {
+        if self.moved & (1 << bus) == 0 {
+            Default::default()
+        } else {
+            self.frames[bus][frame]
+        }
+    }
+}
+
+/// The adds an instrument plays with: those of its last note. They stay under
+/// the tail as the note left them. A newer note moves them in a short ramp
+/// while the instrument sounds: a step is a click on the notes before.
+#[derive(Clone, Copy, Default)]
+pub(super) struct InstrumentMove {
+    /// The voice id of the note.
+    pub(super) note: u64,
+    adds: InstrumentAdds,
+    /// The adds at the change of the note, and the part of them that is left,
+    /// from 1 to 0.
+    from: InstrumentAdds,
+    rest: crate::live_control::Ramp,
+    now: InstrumentAdds,
+    /// Set by the first frame. The first note starts with no ramp.
+    played: bool,
+}
+
+impl InstrumentMove {
+    pub(super) fn new(note: u64) -> Self {
+        Self {
+            note,
+            ..Self::default()
+        }
+    }
+
+    /// Goes on with the adds of `note`. They can come before its levels, by
+    /// the latency of the instrument.
+    pub(super) fn follow(&mut self, note: u64, sounds: bool, sample_rate: u32) {
+        if note <= self.note {
+            return;
+        }
+        let mut rest = crate::live_control::Ramp::new(0, 0.0);
+        if sounds && self.played {
+            rest.declick_from(crate::live_control::Ramp::new(0, 1.0), sample_rate);
+        }
+        *self = Self {
+            note,
+            adds: InstrumentAdds::default(),
+            from: self.now,
+            rest,
+            ..*self
+        };
+    }
+
+    /// The adds of the next frame, from those of [`InstrumentMods::at`].
+    pub(super) fn next(
+        &mut self,
+        (note, adds): (u64, InstrumentAdds),
+        sounds: bool,
+        sample_rate: u32,
+    ) -> InstrumentAdds {
+        self.follow(note, sounds, sample_rate);
+        if note == self.note {
+            self.adds = adds;
+        }
+        self.played = true;
+        self.now = if self.rest.is_moving() {
+            self.adds.after(self.from, self.rest.next())
+        } else {
+            self.adds
+        };
+        self.now
     }
 }
 

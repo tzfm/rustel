@@ -1005,9 +1005,10 @@ fn speech_params(
             Setting::parse(key).ok_or_else(|| refused(ParamError::UnknownKey(key.clone())))?;
         settings.push((setting, value));
     }
-    settings.sort_by_key(|(setting, _)| *setting != Setting::Personality);
+    let preset = |entry: &&(Setting, &serde_json::Value)| entry.0 == Setting::Personality;
+    let single = settings.iter().filter(|entry| !preset(entry));
     let mut params = Params::default();
-    for &(setting, value) in &settings {
+    for &(setting, value) in settings.iter().filter(preset).chain(single) {
         let written = match value {
             serde_json::Value::String(text) => std::borrow::Cow::Borrowed(text.as_str()),
             // A whole number reads as one, wherever the JSON form put it.

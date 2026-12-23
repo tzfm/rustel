@@ -506,6 +506,7 @@ pub(super) fn plan_render_inner(
         host.resolve(&call.name, false);
     }
     host.wait_idle_within(Duration::MAX, || stop.stopped());
+    rustel_vst3::restart_random();
     for (_, call, _) in &wants {
         if plan.keys.iter().any(|(known, _)| known == call) {
             continue;

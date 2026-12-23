@@ -108,6 +108,7 @@ pub use surface::patterns::forget_mini_literals;
 use surface::*;
 pub use surface::{native_global, native_method, outline_node_is_native};
 use thread_state::*;
+pub use value::value_in_words;
 use value::*;
 
 pub use rustel_core::purity::PurePattern;

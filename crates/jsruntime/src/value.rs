@@ -184,6 +184,22 @@ pub(super) fn number_property<'js>(
     number.call((value,))
 }
 
+/// A value of a score in the words of an error. `kind` is the name that the
+/// script engine has for its type.
+pub fn value_in_words(kind: &str) -> &'static str {
+    match kind {
+        "int" | "float" | "big_int" => "a number",
+        "string" => "a string",
+        "bool" => "true or false",
+        "null" => "null",
+        "array" => "an array",
+        "function" | "constructor" => "a function",
+        "promise" => "a promise",
+        "symbol" => "a symbol",
+        _ => "an object",
+    }
+}
+
 /// [`from_js_within`] with a fresh element budget. This converter cannot
 /// throw, so a container past the budget or nested deeper than
 /// [`MAX_JS_VALUE_DEPTH`] converts as `Value::Undefined`; a

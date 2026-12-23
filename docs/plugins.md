@@ -249,6 +249,15 @@ it leaves the output.
   the chain.
 - `lpf`, `hpf`, `bpf` and `pan` act on the instrument output, before the
   effects. The last note sets them for the shared instrument.
+- `lfo`, `env` and `bmod` move the levels, the filters, the `pan` and the
+  sends of the instrument output, as in
+  `note("c3").vsti("serum 2").lpf(800).lfo({ c: "lpf", rate: 2, depth: .5 })`.
+  The modulators of the last note count. After the note, each value stays
+  where its modulator left it, until the next note.
+- `bus` sends the instrument output to a bus after `postgain`, in front of the
+  `.vst()` effects. With `note("c3").vsti("serum 2").bus(0).dry(0)` you hear
+  the plugin only through `s("bus:0")` and `bmod`. The last note sets the bus
+  and the `busgain`.
 - Everything before `.vst()` goes through the plugin, also `room` and
   `delay`. Each chain has a reverb and a delay of its own, in front of its
   effects, so the plugin processes the reverb and the echoes with the dry
@@ -406,20 +415,25 @@ that is not ready prints one `waiting:` line, and the last score plays on.
 `Updated` follows when the save plays. In a replay of a session tape, no save
 waits for its plugin copies.
 
+A bundle can hold many plugins, and only the plugins that a score names load.
+A bundle with no scan yet loads all its plugins the first time.
+
 Memory grows with the number of chains. The Studio memory viewer lists each
-loaded plugin with its copies and its load time. A bundle loads as one, with
-all its plugins. The plugins with a copy come first, and the list leaves the
-others out when it has no room for them. The row of a plugin with a
-latency above 0 also shows the largest latency of its copies since the plugin
-loaded, as `latency 1024 samples`. The last copy of each preset at each
-sample rate counts, also after the copy ends. `rustel vst` shows no latency,
-because it loads no plugin copy. At the cleanup of unused
-samples, Studio unloads a plugin that no chain of the score has and no open
-tab names. While the score plays, the plugin of a lane you remove
-unloads a few seconds after its chains end, not at the next Stop. The chains keep their plugins also after a Stop, so a plugin from
-a prebake, an import or a name the score computes stays loaded. A plugin
-call in a tab names its plugin, also with a part of the name. Another string
-names a plugin only with its whole name, as in `const fx = 'ott'`.
+loaded plugin with its copies and its load time. The plugins with a copy come
+first, and the list leaves the others out when it has no room for them. The
+row of a plugin with a latency above 0 also shows the largest latency of its
+copies since the plugin loaded, as `latency 1024 samples`. The last copy of
+each preset at each sample rate counts, also after the copy ends. `rustel vst`
+shows no latency, because it loads no plugin copy.
+
+At the cleanup of unused samples, Studio unloads a plugin that no chain of the
+score has and no open tab names. The plugins of a bundle unload together, when
+the score uses none of them. While the score plays, the plugin of a lane you
+remove unloads a few seconds after its chains end, not at the next Stop. The
+chains keep their plugins also after a Stop, so a plugin from a prebake, an
+import or a name the score computes stays loaded. A plugin call in a tab names
+its plugin, also with a part of the name. Another string names a plugin only
+with its whole name, as in `const fx = 'ott'`.
 
 The reverb and the delay of a chain sit in front of its effects, so the
 reverb and the echoes go through the latency of the effects with the dry
@@ -509,9 +523,9 @@ before you play a plugin you do not trust.
 A bundle with a fault at the scan stays off until a rescan or new files. In a
 bundle with several plugins, a plugin that does not start at the scan stays
 off the same way. A bundle that does not load stays off with its reason on
-its row, and each call of its plugin gives the reason as a warning. The next
-scan gives it a new try. `rustel play` runs no scan, so such a bundle stays
-off to the end of the run.
+its row, and each call of its plugin gives the reason as a warning. So does a
+plugin of a bundle that does not load after its scan. The next scan gives them
+a new try. `rustel play` runs no scan, so they stay off to the end of the run.
 
 A missing preset is no fault. Studio refuses an update with a preset name no
 file of the plugin has: save the file in a preset folder, then update again.
@@ -700,6 +714,10 @@ other presets of its plugin until its copy is ready.
   So do the `delaytime` and the `delayfeedback` of its orbit when the chain
   sends to its orbit for want of a delay of its own. The `scope` and
   `spectrum` of its lane show its notes early by that latency.
+- A modulator on the output of an instrument with latency acts early by that
+  latency.
+- While a voice reads a bus, an instrument with `bus` runs on the audio thread
+  and not on a plugin worker. A `bmod` on that instrument acts 128 frames late.
 - When a chain that sounds changes a plugin with latency, in play and in a
   render, the sound of the chain has a gap up to that latency.
 - In the async mode, rustel knows the latency of a plugin once its first copy
@@ -766,7 +784,8 @@ other presets of its plugin until its copy is ready.
 - A side-chain input of a plugin gets silence.
 - `cut` does not stop a note of an instrument plugin.
 - Native `distort`, `crush`, `coarse` and `compressor` do not process the
-  output of an instrument plugin.
+  output of an instrument plugin. Rustel skips a modulator on one of them, or
+  on the pitch of the note, with a warning.
 - An edit of the effects of a chain acts at the first note of the chain after
   the edit. Until that note, the tail of the chain plays through the effects
   before the edit.
@@ -783,6 +802,8 @@ other presets of its plugin until its copy is ready.
 - A plugin call longer than the rest of the audio buffer crackles the whole
   output. Rustel does not render a plugin ahead of the audio.
 - An export runs its plugins on one thread.
+- An export of a plugin that seeds random numbers of its own can sound a
+  little different at each run.
 - A copy that plays keeps the state its preset file had at its load, also
   after you save the file again.
 - A plugin that reports no tail counts as silent once it is quiet for 0.25

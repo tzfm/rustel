@@ -2795,7 +2795,13 @@ fn an_unused_bundle_unloads_and_keeps_its_plugin_numbers() {
     assert_eq!(rig.host.latency(key, SAMPLE_RATE, slot), None);
     assert_eq!(rig.host.plugins().len(), 2, "the two rows stay in the list");
 
-    assert_eq!((number(TONE_NAME), number(NAME)), (tone, effect));
+    // The names of the bundle are known now. So a plugin loads without the
+    // other one, and a name no plugin of the bundle has loads nothing.
+    assert_eq!(number(TONE_NAME), tone);
+    let unknown = rig.host.resolve("Rustel Fixture Bell", true);
+    assert!(matches!(unknown, Resolved::Missing));
+    assert_eq!(loaded(&rig), 1);
+    assert_eq!(number(NAME), effect);
     assert_eq!(loaded(&rig), 2);
 
     // A render keeps its parked copy and its bundle until its chain ends,
@@ -3333,9 +3339,9 @@ fn a_bundle_that_does_not_load_gives_the_reason() {
     assert_eq!(status(&rig), Status::Failed(error));
 
     // A copy of the tone with a preset of another class does not start, with
-    // one line. Then the tone does not start at a new load of its bundle. Its
-    // copy gets no new try: the copy has no key, no load runs, no build
-    // starts and no line comes.
+    // one line. Then the tone does not start at its new load. Its copy gets
+    // no new try: the copy has no key, no load runs, no build starts and no
+    // line comes.
     let folder = rig.root.join("presets").join(TONE_NAME);
     std::fs::create_dir_all(&folder).expect("preset folder");
     let other = rustel_vst3_fixture::preset(0.5, 0.0);
@@ -3395,11 +3401,10 @@ fn a_bundle_that_does_not_load_gives_the_reason() {
     assert_eq!(tone(), Prepared::Unavailable(reason));
     assert!(rig.host.take_errors().is_empty());
 
-    // A new scan gives the bundle a new try. The tone keeps its fault: the
-    // cache has it with the stamp of its bundle.
+    // A new scan gives the bundle and the tone a new try.
     rig.scan();
     assert_eq!(status(&rig), Status::Found);
-    assert_eq!(tone_row(&rig), Some(Status::Failed(fault)));
+    assert_eq!(tone_row(&rig), Some(Status::Found));
 }
 
 fn walk(folder: &std::path::Path) -> Vec<PathBuf> {

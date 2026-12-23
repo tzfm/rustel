@@ -5865,6 +5865,11 @@ impl OrderedMap {
                 None => held.push((Key::from(key), value)),
             }
         }
+        Self::of_distinct(held)
+    }
+
+    /// A map of entries that all have their own key.
+    fn of_distinct(held: Vec<(Key, Value)>) -> Self {
         let len = held.len();
         let mut iter = held.into_iter();
         Self {

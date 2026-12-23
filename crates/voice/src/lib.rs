@@ -28,7 +28,7 @@ use effects::{
     vowel_controls,
 };
 pub use effects::{plugin_params, plugin_value_skipped};
-use modulators::modulator_controls_with_samples;
+use modulators::{ModulatedNote, modulator_controls_with_samples};
 #[cfg(test)]
 use modulators::{filter_lfo_control, modulator_controls};
 pub use reference::SOUND_REFERENCE;
@@ -2288,6 +2288,45 @@ mod tests {
         );
     }
 
+    /// A modulator on a note of an instrument moves the output of the
+    /// instrument. One that cannot reach the output says so.
+    #[test]
+    fn an_instrument_note_keeps_the_modulators_of_its_output() {
+        let controls = r#""gain": 0.5, "pan": 0.5, "cutoff": 800, "shape": 0.5, "s": "pulse""#;
+        let count = |control: &str, instrument: Option<super::ScConsumedControls>| {
+            let entry = format!(r#"{{"control": "{control}", "rate": 2, "depth": 0.5}}"#);
+            let object = object(&format!(r#"{{{controls}, "lfo": {{"a": {entry}}}}}"#));
+            let note = super::ModulatedNote {
+                duration_secs: 1.0,
+                release_secs: 0.1,
+                musical_time: 0.0,
+                cps: 0.5,
+                carrier_hz: 220.0,
+                instrument,
+            };
+            let (mods, notices) = super::with_diagnostic_policy(false, || {
+                super::modulator_controls_with_samples(&object, note, &BundledOnly)
+            });
+            let lfos = mods.expect("no refusal").0;
+            (lfos.iter().flatten().count(), notices.len())
+        };
+        let plugin = Some(super::ScConsumedControls::default());
+        for control in ["gain", "postgain", "pan", "lpf", "lpq"] {
+            assert_eq!(count(control, plugin), (1, 0), "{control}");
+        }
+        for control in ["shape", "note", "pw"] {
+            assert_eq!(count(control, plugin), (0, 1), "{control}");
+            assert_eq!(count(control, None), (1, 0), "{control} on a voice");
+        }
+        // A SynthDef with a `lpf` argument has no filter after it.
+        let consumed = super::ScConsumedControls {
+            lpf: true,
+            ..Default::default()
+        };
+        assert_eq!(count("lpf", Some(consumed)), (0, 1));
+        assert_eq!(count("pan", Some(consumed)), (1, 0));
+    }
+
     /// The gain node of each chain holds `gain × velocity`.
     #[test]
     fn a_gain_modulator_rides_gain_times_velocity_of_its_chain() {
@@ -3432,15 +3471,16 @@ fn resolve_voice_at(
                         .and_then(|plugin| plugin_controls(plugin, "vsti", Some(object), samples))
                         .map(clocked)
                 };
-                let (lfos, envs, bus_mods) = modulator_controls_with_samples(
-                    object,
+                let note = ModulatedNote {
                     duration_secs,
-                    envelope.release_secs,
+                    release_secs: envelope.release_secs,
                     musical_time,
                     cps,
-                    frequency,
-                    samples,
-                )?;
+                    carrier_hz: frequency,
+                    instrument: plays_plugin.then_some(sc_consumed),
+                };
+                let (lfos, envs, bus_mods) =
+                    modulator_controls_with_samples(object, note, samples)?;
                 // A spoken word is the whole sound: an `s` naming a synth on the
                 // same hap does not take its place.
                 let synth = if plays_plugin || speaks {

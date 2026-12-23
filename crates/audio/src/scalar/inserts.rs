@@ -13,7 +13,7 @@
 //! their serviced marks clear.
 
 use super::*;
-use crate::pool::{JobKind, PoolHandle};
+use crate::pool::{JobKind, JoinGuard, PoolHandle};
 
 pub(super) fn claim_insert_bus(chains: &mut [Option<u64>], chain: u64) -> Option<usize> {
     if let Some(bus) = chains.iter().position(|held| *held == Some(chain)) {
@@ -453,6 +453,11 @@ impl Default for InsertPostgain {
 }
 
 impl InsertPostgain {
+    /// The chain is heard: it gave sound or took it, a short time ago.
+    pub(super) fn sounds(&self) -> bool {
+        self.quiet.min(self.unfed) < INSERT_QUIET_FRAMES
+    }
+
     /// The level after a reset: 0 until a note owns the chain. The chain
     /// keeps its count of silent frames, and the drain of a stopped output
     /// adds to it: see [`ScalarBackend::drain_stopped_inserts`]. A chain that
@@ -518,12 +523,15 @@ impl InstrumentGain {
             // The notes before still sound: each value moves, and does not
             // step.
             let sounds = self.quiet < INSERT_QUIET_FRAMES;
+            let note = std::mem::replace(&mut next.moved, self.moved).note;
+            next.moved.follow(note, sounds, sample_rate);
             if sounds {
                 next.gain.declick_from(self.gain, sample_rate);
                 next.reverb_wet.declick_from(self.reverb_wet, sample_rate);
                 next.delay_wet.declick_from(self.delay_wet, sample_rate);
                 next.dry.declick_from(self.dry, sample_rate);
                 next.pan_at.declick_from(self.pan_at, sample_rate);
+                next.bus_send.declick_from(self.bus_send, sample_rate);
             }
             // The level after the effects acts on their tail too.
             if sounds || tail {
@@ -535,6 +543,466 @@ impl InstrumentGain {
             filter.reconfigure(next.filters, sample_rate, next.onset);
         }
         *self = next;
+    }
+}
+
+impl BusSend {
+    pub(super) fn new(bus: Option<u8>, level: f32) -> Self {
+        Self {
+            bus,
+            level: crate::live_control::Ramp::new(0, level),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn feeds(&self) -> bool {
+        self.bus.is_some() || self.fade.is_moving()
+    }
+
+    /// Goes on from the send of the note before in a short ramp.
+    fn declick_from(&mut self, previous: Self, sample_rate: u32) {
+        if self.bus == previous.bus {
+            self.level.declick_from(previous.level, sample_rate);
+            (self.before, self.fade) = (previous.before, previous.fade);
+        } else {
+            let silence = crate::live_control::Ramp::new(0, 0.0);
+            self.level.declick_from(silence, sample_rate);
+            if previous.bus.is_some() {
+                self.before = previous.bus;
+                self.fade.declick_from(previous.level, sample_rate);
+            }
+        }
+    }
+
+    /// The buses of the next frame, each with its level.
+    fn next(&mut self) -> [(Option<u8>, f32); 2] {
+        [
+            (self.bus, self.level.next()),
+            (self.before, self.fade.next()),
+        ]
+    }
+}
+
+impl BusFeeds {
+    fn new() -> Self {
+        Self {
+            blocks: vec![[[0.0; crate::reverb::REVERB_BLOCK]; 2]; crate::backend::MAX_BUSES],
+            fed: 0,
+        }
+    }
+
+    fn add(&mut self, bus: u8, frame: usize, left: f32, right: f32) {
+        let block = &mut self.blocks[usize::from(bus)];
+        if self.fed & (1 << bus) == 0 {
+            self.fed |= 1 << bus;
+            *block = [[0.0; crate::reverb::REVERB_BLOCK]; 2];
+        }
+        block[0][frame] += left;
+        block[1][frame] += right;
+    }
+
+    /// Adds the feeds of one frame to the sums of the buses.
+    pub(super) fn sum(&self, frame: usize, buses: &mut [[f32; 2]]) {
+        for (bus, (sum, block)) in buses.iter_mut().zip(&self.blocks).enumerate() {
+            if self.fed & (1 << bus) != 0 {
+                sum[0] += block[0][frame];
+                sum[1] += block[1][frame];
+            }
+        }
+    }
+}
+
+impl InstrumentOutputs {
+    /// Holds `changes` changes of the levels with no new memory.
+    pub(super) fn new(changes: usize) -> Self {
+        let blocks =
+            || vec![[[0.0; crate::reverb::REVERB_BLOCK]; 2]; crate::insert::MAX_INSERT_BUSES];
+        Self {
+            submitted: 0,
+            pooled: 0,
+            silent: 0,
+            gains: vec![InstrumentGain::default(); crate::insert::MAX_INSERT_BUSES],
+            filters: vec![[FilterChain::default(); 2]; crate::insert::MAX_INSERT_BUSES],
+            mods: InstrumentMods::new(),
+            changes: Vec::with_capacity(changes),
+            blocks: blocks(),
+            reverb_sends: blocks(),
+            delay_sends: blocks(),
+            levels: vec![[0.0; crate::reverb::REVERB_BLOCK]; crate::insert::MAX_INSERT_BUSES],
+            feeds: BusFeeds::new(),
+        }
+    }
+
+    /// The instruments that feed a bus before the frame `end`, one bit for
+    /// the place of each in `instruments`.
+    pub(super) fn feeding(
+        &self,
+        instruments: &[Option<Box<dyn crate::insert::OrbitInsert>>],
+        end: u64,
+    ) -> u64 {
+        let feeding = instruments
+            .iter()
+            .zip(&self.gains)
+            .enumerate()
+            .filter(|(_, (held, gain))| held.is_some() && gain.bus_send.feeds())
+            .map(|(bus, _)| bus);
+        let next = self
+            .changes
+            .iter()
+            .filter(|change| change.frame < end && change.value.bus_send.feeds())
+            .map(|change| change.bus);
+        feeding.chain(next).fold(0, |buses, bus| buses | 1 << bus)
+    }
+
+    /// Starts a sub-block, where no instrument has a block yet. The adds of a
+    /// note that hears a bus reach an instrument on the buses `feeding` in the
+    /// next sub-block: it renders before the voices.
+    pub(super) fn begin(&mut self, feeding: u64) {
+        (self.submitted, self.pooled, self.silent) = (0, 0, 0);
+        self.mods.clear(feeding);
+        self.feeds.fed = 0;
+    }
+
+    /// Starts the block of the instrument on `bus`, on a plugin worker while
+    /// `jobs` run and the instrument runs on any thread. In a `swapping` slot
+    /// the instrument that leaves goes with it. An `idle` instrument with
+    /// nothing to play sleeps.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn submit(
+        &mut self,
+        bus: usize,
+        slot: &mut Option<Box<dyn crate::insert::OrbitInsert>>,
+        leaving: &mut Option<Box<dyn crate::insert::OrbitInsert>>,
+        swapping: bool,
+        idle: bool,
+        frames: usize,
+        jobs: Option<&mut JoinGuard<'_>>,
+    ) {
+        let Some(instrument) = slot else { return };
+        if idle && !instrument.busy() {
+            return;
+        }
+        self.submitted |= 1 << bus;
+        let any_thread = instrument.any_thread()
+            && leaving
+                .as_ref()
+                .filter(|_| swapping)
+                .is_none_or(|leaving| leaving.any_thread());
+        if let Some(jobs) = jobs.filter(|_| any_thread) {
+            let job = jobs.job(JobKind::Instrument, bus);
+            job.frames = frames;
+            job.drain = false;
+            job.boxes[0] = slot.take();
+            job.leaving[0] = leaving.take_if(|_| swapping);
+            jobs.post(JobKind::Instrument, bus);
+            self.pooled |= 1 << bus;
+            return;
+        }
+        let [left, right] = &mut self.blocks[bus];
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        left.fill(0.0);
+        right.fill(0.0);
+        instrument.submit(left, right);
+    }
+
+    /// Completes the block of the instrument on `bus`, `frames` frames from
+    /// the frame `first` on, and plays it with the levels of its last note:
+    /// see [`Self::run`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish(
+        &mut self,
+        bus: usize,
+        slot: &mut Option<Box<dyn crate::insert::OrbitInsert>>,
+        leaving: &mut Option<Box<dyn crate::insert::OrbitInsert>>,
+        leaving_block: &mut [[f32; crate::reverb::REVERB_BLOCK]; 2],
+        mix: &mut InsertMix,
+        fade_from: u64,
+        first: u64,
+        frames: usize,
+        sample_rate: u32,
+        offline: bool,
+        chain: Option<InstrumentChain<'_>>,
+        jobs: Option<&mut JoinGuard<'_>>,
+    ) {
+        if self.submitted & (1 << bus) == 0 {
+            return;
+        }
+        let swapping = mix.leaving.is_moving();
+        self.collect(
+            bus,
+            slot,
+            leaving,
+            leaving_block,
+            swapping,
+            frames,
+            offline,
+            jobs,
+        );
+        let Some(instrument) = slot else { return };
+        let key = instrument.key();
+        let silent = self.run(
+            bus,
+            key,
+            first,
+            frames,
+            sample_rate,
+            mix,
+            leaving_block,
+            fade_from,
+            chain,
+        );
+        self.silent |= u64::from(silent) << bus;
+        self.mods.clear(!(1 << bus));
+    }
+
+    /// Completes the block of the instrument on `bus`. In a `swapping` slot
+    /// the instrument that leaves renders on silence too, in `leaving_block`.
+    #[allow(clippy::too_many_arguments)]
+    fn collect(
+        &mut self,
+        bus: usize,
+        slot: &mut Option<Box<dyn crate::insert::OrbitInsert>>,
+        leaving: &mut Option<Box<dyn crate::insert::OrbitInsert>>,
+        leaving_block: &mut [[f32; crate::reverb::REVERB_BLOCK]; 2],
+        swapping: bool,
+        frames: usize,
+        offline: bool,
+        jobs: Option<&mut JoinGuard<'_>>,
+    ) {
+        let [left, right] = &mut self.blocks[bus];
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        if self.pooled & (1 << bus) != 0 {
+            // The job rendered the blocks, and the boxes come back.
+            let Some(jobs) = jobs else { return };
+            let job = jobs.job(JobKind::Instrument, bus);
+            left.copy_from_slice(&job.block[0][..frames]);
+            right.copy_from_slice(&job.block[1][..frames]);
+            *slot = job.boxes[0].take();
+            if let Some(old) = job.leaving[0].take() {
+                for (output, block) in job.leaving_block.iter().zip(leaving_block) {
+                    block[..frames].copy_from_slice(&output[..frames]);
+                }
+                *leaving = Some(old);
+            }
+            return;
+        }
+        let Some(instrument) = slot else { return };
+        // An offline render reads faster than real time, so it waits for the
+        // block before it collects it.
+        if offline {
+            instrument.flush(frames);
+        }
+        instrument.collect(left, right);
+        if let Some(leaving) = leaving.as_deref_mut().filter(|_| swapping) {
+            render_leaving_insert(leaving, None, leaving_block, frames, offline);
+        }
+    }
+
+    /// Takes the block of the instrument on `bus`, `frames` frames from the
+    /// frame `first` on, through the fades of a swap, then the level, the
+    /// filters and the place of its last note, and writes its sends. The
+    /// instrument goes on to the effects of `chain`, or with no `chain` to
+    /// its orbit. Gives true for a silent block.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        bus: usize,
+        key: crate::insert::InsertKey,
+        first: u64,
+        frames: usize,
+        sample_rate: u32,
+        mix: &mut InsertMix,
+        leaving: &[[f32; crate::reverb::REVERB_BLOCK]; 2],
+        fade_from: u64,
+        chain: Option<InstrumentChain<'_>>,
+    ) -> bool {
+        let through_effect = chain.is_some();
+        let tail = chain.as_ref().is_some_and(|chain| chain.sounds);
+        let mut room = chain.and_then(|chain| chain.room);
+        let (gain, filters) = (&mut self.gains[bus], &mut self.filters[bus]);
+        let (mods, changes) = (&self.mods, &mut self.changes);
+        let reverb_sends = &mut self.reverb_sends[bus];
+        let delay_sends = &mut self.delay_sends[bus];
+        let levels = &mut self.levels[bus];
+        let feeds = &mut self.feeds;
+        let [left, right] = &mut self.blocks[bus];
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        let mut silent = settle_insert_block(left, right);
+        // A forced release fades the instrument out.
+        if mix.active.is_moving() || mix.active.target() == 0.0 {
+            for (left, right) in left.iter_mut().zip(right.iter_mut()) {
+                let level = mix.active.next();
+                *left *= level;
+                *right *= level;
+            }
+        }
+        let swapping = mix.leaving.is_moving();
+        if swapping {
+            // The instrument that leaves fades out under the new one.
+            let [old_left, old_right] = leaving;
+            for (i, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                let level = mix.leaving.next();
+                *left += old_left[i] * level;
+                *right += old_right[i] * level;
+            }
+        }
+        // In a swap the level, the place and the sends move from those of the
+        // instrument that leaves.
+        if gain.key != key && !swapping {
+            *gain = InstrumentGain::default();
+            *filters = [FilterChain::default(); 2];
+        }
+        let applied = changes.partition_point(|change| (change.bus, change.frame) < (bus, first));
+        let mut taken = applied;
+        for (i, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+            let frame = first + i as u64;
+            while let Some(change) = changes.get(taken)
+                && change.bus == bus
+                && change.frame <= frame
+            {
+                if change.value.key == key {
+                    gain.take(filters, change.value, swapping, tail, sample_rate);
+                }
+                taken += 1;
+            }
+            let mut sounds = left.abs() >= INSERT_SILENCE || right.abs() >= INSERT_SILENCE;
+            if frame >= fade_from {
+                let fade = ScalarBackend::insert_fade(fade_from, frame, sample_rate);
+                *left *= fade;
+                *right *= fade;
+            }
+            let adds = gain.moved.next(
+                mods.at(bus, i),
+                gain.quiet < INSERT_QUIET_FRAMES,
+                sample_rate,
+            );
+            let mut level = gain.gain.next() * (1.0 + adds.gain);
+            let postgain = gain.postgain.next() * (1.0 + adds.postgain);
+            let reverb_wet = (gain.reverb_wet.next() + adds.reverb).max(0.0);
+            let delay_wet = (gain.delay_wet.next() + adds.delay).max(0.0);
+            let dry = gain.dry.next() + adds.dry;
+            // A pan in a move to the middle is still a pan.
+            let panned = gain.pan.is_some() || gain.pan_at.is_moving();
+            let mut pan = gain.pan_at.next() * 2.0 - 1.0;
+            if adds.pan != 0.0 {
+                pan = (pan + adds.pan).clamp(-1.0, 1.0);
+            }
+            let cutoff = gain.cutoff.next();
+            if gain.cutoff.binding != 0 {
+                for filter in &mut *filters {
+                    filter.set_lowpass_frequency(cutoff);
+                }
+            }
+            let resonance = gain.resonance.next();
+            if gain.resonance.binding != 0 {
+                for filter in &mut *filters {
+                    filter.set_lowpass_q(resonance);
+                }
+            }
+            if filters[0].is_active() || panned {
+                let elapsed = frame.saturating_sub(gain.onset) as f32 / sample_rate as f32;
+                *left = filters[0].process_modulated(
+                    *left * level,
+                    elapsed,
+                    gain.duration_secs,
+                    adds.filter_hz,
+                    adds.filter_q,
+                );
+                *right = filters[1].process_modulated(
+                    *right * level,
+                    elapsed,
+                    gain.duration_secs,
+                    adds.filter_hz,
+                    adds.filter_q,
+                );
+                if panned {
+                    (*left, *right) = stereo_pan(*left, *right, pan);
+                }
+                silent &= left.abs() < INSERT_SILENCE && right.abs() < INSERT_SILENCE;
+                // A filter rings after the end of its input.
+                sounds |= left.abs() >= INSERT_SILENCE || right.abs() >= INSERT_SILENCE;
+                level = 1.0;
+            }
+            gain.quiet = if sounds {
+                0
+            } else {
+                gain.quiet.saturating_add(1)
+            };
+            let send_left = entering(*left * (level * postgain));
+            let send_right = entering(*right * (level * postgain));
+            if gain.bus_send.feeds() {
+                for (bus, level) in gain.bus_send.next() {
+                    if let Some(bus) = bus {
+                        let (left, right) = (send_left * level, send_right * level);
+                        feeds.add(bus, i, entering(left), entering(right));
+                    }
+                }
+            }
+            // The room takes the sends in front of the effects, with no post gain:
+            // the chain applies it after them. The sends of the instrument move
+            // from note to note, so the part the room holds takes them, also the
+            // ramp of a note with no send.
+            let input = [entering(*left * level), entering(*right * level)];
+            match room.as_deref_mut().filter(|room| room.reverb.is_some()) {
+                Some(room) => {
+                    room.reverb_send[0][i] += input[0] * reverb_wet;
+                    room.reverb_send[1][i] += input[1] * reverb_wet;
+                    reverb_sends[0][i] = 0.0;
+                    reverb_sends[1][i] = 0.0;
+                }
+                None => {
+                    reverb_sends[0][i] = send_left * reverb_wet;
+                    reverb_sends[1][i] = send_right * reverb_wet;
+                }
+            }
+            match room.as_deref_mut().and_then(|room| room.delay.as_mut()) {
+                Some(line) => {
+                    line.block.input[0][i] += input[0] * delay_wet;
+                    line.block.input[1][i] += input[1] * delay_wet;
+                    delay_sends[0][i] = 0.0;
+                    delay_sends[1][i] = 0.0;
+                }
+                None => {
+                    delay_sends[0][i] = send_left * delay_wet;
+                    delay_sends[1][i] = send_right * delay_wet;
+                }
+            }
+            if through_effect {
+                levels[i] = postgain;
+            } else {
+                level *= postgain;
+            }
+            *left *= level;
+            *right *= level;
+            *left *= dry;
+            *right *= dry;
+        }
+        // An applied change leaves the list.
+        changes.drain(applied..taken);
+        silent
+    }
+
+    /// Gives the level of the instrument on `bus` to its chain, where it
+    /// counts in `blocks`, the levels of `frames` frames.
+    pub(super) fn level_chain(
+        &self,
+        bus: usize,
+        frames: usize,
+        chain: &mut InsertPostgain,
+        blocks: &mut [f32; crate::reverb::REVERB_BLOCK],
+    ) {
+        blocks[..frames].copy_from_slice(&self.levels[bus][..frames]);
+        chain.value = blocks[frames - 1];
+        chain.applied = chain.value;
+    }
+}
+
+impl<'a> InstrumentChain<'a> {
+    pub(super) fn new(room: Option<&'a mut ChainRoom>, level: &InsertPostgain) -> Self {
+        Self {
+            room,
+            sounds: level.sounds(),
+        }
     }
 }
 
@@ -1154,14 +1622,15 @@ impl ScalarBackend {
             self.insert_generations[bus] = 0;
             self.insert_fading &= !(1u64 << bus);
             self.instrument_to_effect[bus] = false;
-            self.instrument_gains[bus] = InstrumentGain::default();
-            self.instrument_filters[bus] = [FilterChain::default(); 2];
+            self.instrument_outputs.gains[bus] = InstrumentGain::default();
+            self.instrument_outputs.filters[bus] = [FilterChain::default(); 2];
             self.insert_postgains[bus] = InsertPostgain::default();
             self.insert_leads[bus] = 0;
             // A level change or an instrument gain change the chain owed goes
             // with it, and does not reach the next chain of the bus.
             self.level_changes.retain(|change| change.bus != bus);
-            self.instrument_gain_changes
+            self.instrument_outputs
+                .changes
                 .retain(|change| change.bus != bus);
         }
         if std::mem::take(&mut self.insert_bus_wanted) {
@@ -1255,8 +1724,8 @@ impl ScalarBackend {
                     self.insert_idle_frames[slot] = 0;
                     self.insert_mixes[slot] = InsertMix::default();
                     if instrument {
-                        self.instrument_gains[bus] = InstrumentGain::default();
-                        self.instrument_filters[bus] = [FilterChain::default(); 2];
+                        self.instrument_outputs.gains[bus] = InstrumentGain::default();
+                        self.instrument_outputs.filters[bus] = [FilterChain::default(); 2];
                     }
                     continue;
                 }
@@ -1328,15 +1797,14 @@ impl ScalarBackend {
         };
         let instrument = usize::from(slot.stage) == crate::insert::EFFECT_CHAIN;
         let heard = if instrument {
-            self.instrument_gains[bus].quiet < INSERT_QUIET_FRAMES
+            self.instrument_outputs.gains[bus].quiet < INSERT_QUIET_FRAMES
         } else {
             let level = &self.insert_postgains[bus];
             // A voice that goes through the chain feeds it until the voice
             // ends, also in a silence of its note.
             let fed = |voice: &Voice| voice.route.through_bus() == Some(bus);
             self.effect_order[bus].contains(&slot.stage)
-                && (level.quiet.min(level.unfed) < INSERT_QUIET_FRAMES
-                    || self.voices.iter().any(fed))
+                && (level.sounds() || self.voices.iter().any(fed))
         };
         if !stopped && (heard || active.busy()) {
             if !forced {
@@ -1362,8 +1830,8 @@ impl ScalarBackend {
         self.insert_idle_frames[at] = 0;
         self.insert_serviced.clear(at);
         if instrument {
-            self.instrument_gains[bus] = InstrumentGain::default();
-            self.instrument_filters[bus] = [FilterChain::default(); 2];
+            self.instrument_outputs.gains[bus] = InstrumentGain::default();
+            self.instrument_outputs.filters[bus] = [FilterChain::default(); 2];
         } else {
             leave_order(&mut self.effect_order[bus], slot.stage);
         }
@@ -1520,7 +1988,7 @@ impl ScalarBackend {
                         self.insert_idle_frames[stage * crate::insert::MAX_INSERT_BUSES + bus] == 0
                     });
                     let quiet = match kind {
-                        JobKind::Instrument => &mut self.instrument_gains[bus].quiet,
+                        JobKind::Instrument => &mut self.instrument_outputs.gains[bus].quiet,
                         JobKind::Effect => &mut self.insert_postgains[bus].quiet,
                     };
                     *quiet = if sounds {
@@ -1978,6 +2446,7 @@ mod tests {
 
     mod insert_routing_tests {
         use super::*;
+        use crate::ModTarget;
         use crate::insert::{InsertControls, InsertKey, InsertNote, InsertParam, OrbitInsert};
         use crate::live_control::Ramp;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -3019,16 +3488,19 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            backend.instrument_filters[0] = [FilterChain::new(lowpass, 48_000); 2];
-            backend.instrument_gains[0].key = key;
-            backend.instrument_gains[0].quiet = INSERT_QUIET_FRAMES - 1;
+            backend.instrument_outputs.filters[0] = [FilterChain::new(lowpass, 48_000); 2];
+            backend.instrument_outputs.gains[0].key = key;
+            backend.instrument_outputs.gains[0].quiet = INSERT_QUIET_FRAMES - 1;
             release(&mut backend, instrument, key, false);
             assert!(held(&backend, instrument), "an instrument that sounds");
-            backend.instrument_gains[0].quiet = INSERT_QUIET_FRAMES;
+            backend.instrument_outputs.gains[0].quiet = INSERT_QUIET_FRAMES;
             release(&mut backend, instrument, key, false);
             assert!(!held(&backend, instrument));
-            assert_eq!(backend.instrument_gains[0].key, InsertKey::default());
-            assert!(!backend.instrument_filters[0][0].is_active());
+            assert_eq!(
+                backend.instrument_outputs.gains[0].key,
+                InsertKey::default()
+            );
+            assert!(!backend.instrument_outputs.filters[0][0].is_active());
             assert_eq!(backend.retired_inserts.len(), 3);
 
             // A stopped output past its ramp makes no sound: a busy copy of a
@@ -3211,7 +3683,10 @@ mod tests {
             assert!(faded[2 * 112..].iter().all(|sample| *sample == 0.0));
             assert!(!held(&backend, instrument));
             assert!(!backend.insert_serviced.is_marked(at(instrument)));
-            assert_eq!(backend.instrument_gains[0].key, InsertKey::default());
+            assert_eq!(
+                backend.instrument_outputs.gains[0].key,
+                InsertKey::default()
+            );
             prepare(&mut backend, instrument, Box::new(Hum(key)) as Box<_>);
             assert!(!held(&backend, instrument), "the copy waits for a note");
             backend.note(hum(&backend, key));
@@ -3533,18 +4008,21 @@ mod tests {
                 owner: (u64::MAX, 0),
                 postgain: 1.0,
             });
-            backend.instrument_gain_changes.push(InstrumentGainChange {
-                bus,
-                frame: u64::MAX,
-                value: InstrumentGain::default(),
-            });
+            backend
+                .instrument_outputs
+                .changes
+                .push(InstrumentGainChange {
+                    bus,
+                    frame: u64::MAX,
+                    value: InstrumentGain::default(),
+                });
             backend.process_block(&mut output, 512);
             assert_eq!(output[1022..], [0.0; 2]);
             assert_eq!(backend.insert_chains[bus], None);
             assert_eq!(backend.retired_inserts.len(), 1);
             assert_eq!(backend.largest_insert_lead(), 0);
             assert!(backend.level_changes.is_empty());
-            assert!(backend.instrument_gain_changes.is_empty());
+            assert!(backend.instrument_outputs.changes.is_empty());
         }
 
         /// The output of a chain follows the orbit of its newest note. The
@@ -4776,7 +5254,7 @@ mod tests {
             let mut output = [0.0; 512];
             backend.process_block(&mut output, 256);
             assert_eq!(output[510], 0.25);
-            assert_eq!(backend.instrument_gains[1].key, key);
+            assert_eq!(backend.instrument_outputs.gains[1].key, key);
             backend.set_live_control(crate::live_control::LiveControlUpdate {
                 binding: 77,
                 value: 0.0,
@@ -4804,11 +5282,11 @@ mod tests {
             late.controls.lead = 5_280;
             backend.note(late);
             backend.process_block(&mut output, 256);
-            assert_eq!(backend.instrument_gain_changes.len(), 1);
+            assert_eq!(backend.instrument_outputs.changes.len(), 1);
             assert_eq!(backend.level_changes.len(), 1);
             assert_eq!(backend.insert_leads[1], 5_280);
             // The sends of the instrument wait for the effect after it.
-            assert_eq!(backend.instrument_gain_changes[0].value.send_lead, 480);
+            assert_eq!(backend.instrument_outputs.changes[0].value.send_lead, 480);
             // A send waits in the send lines. Longer lines take it, and know
             // how far it waits.
             // The lines of 1,024 frames wrap at frame 1,024, and the longer
@@ -4841,15 +5319,286 @@ mod tests {
             backend.reset_at(0);
             // The instrument stays, and its levels are 0 until its next note.
             // The levels and the sends the notes owe go with them.
-            assert_eq!(backend.instrument_gains[1].key, key);
-            assert_eq!(backend.instrument_gains[1].gain.next(), 0.0);
-            assert_eq!(backend.instrument_gains[1].postgain.next(), 0.0);
-            assert!(backend.instrument_gain_changes.is_empty());
+            assert_eq!(backend.instrument_outputs.gains[1].key, key);
+            assert_eq!(backend.instrument_outputs.gains[1].gain.next(), 0.0);
+            assert_eq!(backend.instrument_outputs.gains[1].postgain.next(), 0.0);
+            assert!(backend.instrument_outputs.changes.is_empty());
             assert!(backend.level_changes.is_empty());
             assert!(backend.insert_leads.iter().all(|lead| *lead == 0));
             let lines = backend.send_lines.as_deref().expect("the send lines");
             assert!(lines.samples.iter().all(|sample| *sample == 0.0));
             assert_eq!(lines.until, [0; MAX_ORBITS]);
+        }
+
+        /// A modulator on a control of an instrument note moves the output of
+        /// the instrument to where the value itself puts it. The output stays
+        /// there after the note, and the next note moves it with no step.
+        #[test]
+        fn modulators_of_an_instrument_note_move_its_output() {
+            let key = InsertKey {
+                plugin: 7,
+                preset: 0,
+            };
+            // The note lasts 512 frames, and the instrument sounds on.
+            let note = |frame: u64| {
+                let mut event = OnsetEvent::new(frame, 440.0, 0.5, 512.0 / 48_000.0);
+                event.controls.worklet_begin_secs = -1.0;
+                event.controls.instrument = Some(InsertControls::new(key).with_note(InsertNote {
+                    pitch: 69.0,
+                    velocity: 1.0,
+                    frames: 48_000,
+                }));
+                event.controls.postgain = 0.5;
+                event.controls.pan = Some(0.5);
+                event.controls.delay = Some(crate::DelayControls {
+                    wet: 0.25,
+                    time_secs: 0.002,
+                    feedback: 0.0,
+                });
+                event.controls.filters.lowpass = Some(crate::StaticBiquad {
+                    frequency_hz: 800.0,
+                    q: 1.0,
+                });
+                event
+            };
+            // An LFO that adds `add` all the time.
+            let adds = |target: ModTarget, param_base: f32, add: f32| crate::LfoMod {
+                fxi: None,
+                target,
+                frequency_hz: 1.0,
+                phase0: 0.0,
+                depth: 0.0,
+                dcoffset: 0.0,
+                skew: 0.5,
+                curve: 1.0,
+                shape: 0,
+                min: add,
+                max: add,
+                param_base,
+                filter: None,
+                id: None,
+            };
+            let render = |events: Vec<OnsetEvent>| {
+                let mut backend = ScalarBackend::prepared(48_000, events.len()).unwrap();
+                backend.set_insert_provider(Arc::new(move |key, _, _| {
+                    Some(Box::new(StatefulInsert {
+                        key,
+                        memory: [0.0; 2],
+                        held: 0,
+                        resets: Arc::new(AtomicUsize::new(0)),
+                    }))
+                }));
+                for event in events {
+                    backend.note(event);
+                }
+                let mut output = vec![0.0; 2048 * 2];
+                for block in output.chunks_mut(512 * 2) {
+                    backend.process_block(block, 512);
+                }
+                output
+            };
+            /// A target, its value, what the LFO adds, and the note with the sum.
+            type Move = (ModTarget, f32, f32, fn(&mut OnsetEvent));
+            let moves: [Move; 6] = [
+                (ModTarget::Gain, 0.5, 0.25, |event| event.gain = 0.75),
+                (ModTarget::Postgain, 0.5, 0.25, |event| {
+                    event.controls.postgain = 0.75;
+                }),
+                (ModTarget::Pan, 0.0, 0.5, |event| {
+                    event.controls.pan = Some(0.75);
+                }),
+                (ModTarget::Dry, 1.0, -0.5, |event| {
+                    event.controls.dry = Some(0.5);
+                }),
+                (ModTarget::DelaySend, 0.25, 0.25, |event| {
+                    event.controls.delay.as_mut().unwrap().wet = 0.5;
+                }),
+                (ModTarget::LowpassFreq, 800.0, 1_200.0, |event| {
+                    let filter = event.controls.filters.lowpass.as_mut().unwrap();
+                    filter.frequency_hz = 2_000.0;
+                }),
+            ];
+            let still = render(vec![note(0)]);
+            for (target, base, add, set) in moves {
+                let mut value = note(0);
+                set(&mut value);
+                let expected = render(vec![value]);
+                let mut moved = note(0);
+                moved.controls.lfos[0] = Some(adds(target, base, add));
+                // A chord moves the shared output one time.
+                let actual = render(vec![moved.clone(), moved]);
+                let far = |from: &[f32], to: &[f32]| {
+                    let pairs = from.iter().zip(to);
+                    pairs.fold(0.0f32, |far, (from, to)| far.max((from - to).abs()))
+                };
+                assert!(far(&still, &expected) > 0.01, "{target:?} does nothing");
+                assert!(far(&actual, &expected) < 1e-5, "{target:?}");
+            }
+
+            let mut moved = note(0);
+            moved.controls.lfos[0] = Some(adds(ModTarget::Gain, 0.5, 0.5));
+            let output = render(vec![moved, note(1_024)]);
+            let left = |frame: usize| output[frame * 2];
+            assert!(
+                (left(1_023) - 2.0 * still[1_023 * 2]).abs() < 1e-5,
+                "the tail"
+            );
+            assert!(
+                (left(2_047) - still[2_047 * 2]).abs() < 1e-5,
+                "the next note"
+            );
+            let step = (1_000..1_400).map(|at| (left(at + 1) - left(at)).abs());
+            assert!(step.fold(0.0, f32::max) < 0.001, "a step");
+        }
+
+        /// The bus of an instrument note takes the output of the instrument. A
+        /// voice on the bus hears it in the same frames and with the modulators
+        /// of the note.
+        #[test]
+        fn an_instrument_feeds_the_bus_of_its_note() {
+            /// Sounds at the value of its parameter from its first note on.
+            struct Tone {
+                key: InsertKey,
+                level: f32,
+                moves: Vec<(u32, f32)>,
+                sounds: bool,
+            }
+            impl OrbitInsert for Tone {
+                fn key(&self) -> InsertKey {
+                    self.key
+                }
+                fn set_param(&mut self, param: InsertParam, frames: u32) {
+                    self.moves.push((frames, param.value));
+                }
+                fn note(&mut self, _: InsertNote, _: u32) {
+                    self.sounds = true;
+                }
+                fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+                    let length = left.len() as u32;
+                    for (at, (left, right)) in (0..).zip(left.iter_mut().zip(right)) {
+                        for (_, level) in self.moves.iter().filter(|(frame, _)| *frame == at) {
+                            self.level = *level;
+                        }
+                        let sound = if self.sounds { self.level } else { 0.0 };
+                        (*left, *right) = (*left + sound, *right + sound);
+                    }
+                    self.moves.retain(|(frame, _)| *frame >= length);
+                    for (frame, _) in &mut self.moves {
+                        *frame -= length;
+                    }
+                }
+            }
+            let key = |plugin| InsertKey { plugin, preset: 0 };
+            let render = |events: Vec<OnsetEvent>| {
+                let mut backend = ScalarBackend::prepared(48_000, events.len()).unwrap();
+                backend.set_insert_provider(Arc::new(move |key, _, _| {
+                    Some(Box::new(Tone {
+                        key,
+                        level: 0.25,
+                        moves: Vec::new(),
+                        sounds: false,
+                    }))
+                }));
+                for event in events {
+                    backend.note(event);
+                }
+                let mut output = vec![0.0; 2048 * 2];
+                for block in output.chunks_mut(500 * 2) {
+                    let frames = block.len() / 2;
+                    backend.process_block(block, frames);
+                }
+                output
+            };
+            // A note that sounds dry, or on a bus only.
+            let note = |frame: u64, bus: Option<u8>| {
+                let mut event = OnsetEvent::new(frame, 440.0, 0.5, 512.0 / 48_000.0);
+                event.controls.worklet_begin_secs = -1.0;
+                event.controls.instrument =
+                    Some(InsertControls::new(key(7)).with_note(InsertNote {
+                        pitch: 69.0,
+                        velocity: 1.0,
+                        frames: 48_000,
+                    }));
+                event.controls.bus = bus;
+                event.controls.dry = bus.map(|_| 0.0);
+                event
+            };
+            // Plays a bus as it is.
+            let listener = |bus: u8| {
+                let mut event = OnsetEvent::new(0, 440.0, 1.0, 1.0)
+                    .with_optional_synth(Some(crate::SynthSource::Bus { bus }));
+                event.controls.envelope = crate::Envelope {
+                    attack_secs: 0.0,
+                    decay_secs: 0.0,
+                    sustain: 1.0,
+                    release_secs: 0.0,
+                };
+                event
+            };
+            let far = |from: &[f32], to: &[f32]| {
+                let pairs = from.iter().zip(to);
+                pairs.fold(0.0f32, |far, (from, to)| far.max((from - to).abs()))
+            };
+            // An LFO on a control of the note.
+            let moved = |mut event: OnsetEvent, target: ModTarget, param_base: f32| {
+                event.controls.lfos[0] = Some(crate::LfoMod {
+                    fxi: None,
+                    target,
+                    frequency_hz: 100.0,
+                    phase0: 0.0,
+                    depth: 0.4,
+                    dcoffset: -0.5,
+                    skew: 0.5,
+                    curve: 1.0,
+                    shape: 0,
+                    min: -0.2,
+                    max: 0.2,
+                    param_base,
+                    filter: None,
+                    id: None,
+                });
+                event
+            };
+            let param = ModTarget::InsertParam {
+                stage: crate::insert::EFFECT_CHAIN as u8,
+                param_id: 1,
+            };
+            let still = render(vec![note(100, None)]);
+            assert!(still[100 * 2] == 0.125 && still[99 * 2] == 0.0);
+            for target in [None, Some(ModTarget::Gain), Some(param)] {
+                let set = |event| match target {
+                    Some(target) => moved(event, target, 0.5),
+                    None => event,
+                };
+                let dry = render(vec![set(note(100, None))]);
+                assert!(target.is_none() || far(&dry, &still) > 0.01, "{target:?}");
+                let heard = render(vec![listener(0), set(note(100, Some(0)))]);
+                assert!(far(&heard, &dry) < 1e-6, "{target:?}");
+                // The bus takes the sound before the effects of the chain.
+                let mut chained = set(note(100, Some(0)));
+                chained.controls.effects[0] = Some(InsertControls::new(key(8)));
+                let heard = render(vec![listener(0), chained]);
+                assert!(far(&heard, &dry) < 1e-6, "{target:?} through an effect");
+            }
+            // The next note takes the sound to its own bus in a short fade.
+            let notes = |buses: [Option<u8>; 2]| [note(0, buses[0]), note(1_000, buses[1])];
+            let dry = render(notes([None, None]).to_vec());
+            let mut events = vec![listener(0), listener(1)];
+            events.extend(notes([Some(0), Some(1)]));
+            assert!(far(&render(events.clone()), &dry) < 1e-6);
+            events.remove(1);
+            let first = render(events);
+            let left = |frame: usize| first[frame * 2];
+            assert!(far(&first[..1_000 * 2], &dry[..1_000 * 2]) < 1e-6);
+            assert_eq!(left(2_047), 0.0);
+            let step = (0..2_047).map(|at| (left(at + 1) - left(at)).abs());
+            assert!(step.skip(1).fold(0.0, f32::max) < 0.001, "a step");
+            // The gain of the bus, and a bus with no voice on it.
+            let mut half = note(0, Some(0));
+            half.controls.busgain = 0.5;
+            let heard = render(vec![half.clone(), listener(0)]);
+            assert!((heard[2_000] - 0.0625).abs() < 1e-6);
+            assert!(render(vec![half]).iter().all(|sample| *sample == 0.0));
         }
 
         /// A stop resets each insert, and the output stays open for the next

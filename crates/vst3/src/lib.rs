@@ -42,6 +42,7 @@ pub use host::{
     ScanProgress, Status, WantedCopy, WorkerProgram,
 };
 pub use main_thread::{install_main_service, needs_the_main_thread, pump_main};
+pub use module::restart_random;
 pub use scan::{default_folders, find_bundles};
 pub use worker::serve;
 
