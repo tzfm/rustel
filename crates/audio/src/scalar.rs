@@ -61,6 +61,7 @@ use modulation::wrap_phase;
 use modulation::{InsertModBuffer, InstrumentMods, InstrumentMove};
 use orbit::{stereo_pan, stereo_pan_gains};
 pub(crate) use render::DenormalFlushGuard;
+use render::entering;
 use std::sync::Arc;
 use voice::VoiceEnd;
 use voice::begin_frame;
@@ -1709,6 +1710,39 @@ struct InstrumentGainChange {
     value: InstrumentGain,
 }
 
+/// The blocks of the instruments and what follows them, by bus.
+#[derive(Default)]
+struct InstrumentOutputs {
+    /// The instruments with a block in the sub-block in hand, one bit for each
+    /// bus, and those of them a plugin worker renders.
+    submitted: u64,
+    pooled: u64,
+    /// A shared instrument's latest onset controls its output and tail.
+    gains: Vec<InstrumentGain>,
+    filters: Vec<[FilterChain; 2]>,
+    mods: InstrumentMods,
+    /// One change for each instrument note, at the output of the
+    /// instrument, in the order of bus and frame. A change leaves the list
+    /// when it applies. Reserved before rendering.
+    changes: Vec<InstrumentGainChange>,
+    /// Each submitted instrument keeps its own block until collection.
+    blocks: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
+    /// Stage instrument sends so worker collection cannot reorder orbit sums.
+    reverb_sends: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
+    delay_sends: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
+    /// The post gain of each frame of an instrument through its effects: the
+    /// chain applies it after them.
+    levels: Vec<[f32; crate::reverb::REVERB_BLOCK]>,
+}
+
+/// The chain an instrument goes on to through its effects.
+struct InstrumentChain<'a> {
+    /// Takes the sends of the instrument: see [`ChainRoom`].
+    room: Option<&'a mut ChainRoom>,
+    /// The effects still sound.
+    sounds: bool,
+}
+
 /// A group update and the frame it applies on.
 #[derive(Clone, Copy, PartialEq)]
 struct GroupChange {
@@ -1886,11 +1920,7 @@ pub struct ScalarBackend {
     /// of the copy in its leaving place. See [`InsertMix`].
     insert_dry: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
     insert_leaving_blocks: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
-    /// Each submitted instrument keeps its own block until collection.
-    instrument_blocks: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
-    /// Stage instrument sends so worker collection cannot reorder orbit sums.
-    instrument_reverb_sends: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
-    instrument_delay_sends: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
+    instrument_outputs: InstrumentOutputs,
     /// The latest onset owns the chain level, including its remaining tail.
     insert_postgains: Vec<InsertPostgain>,
     /// The levels the notes with an output lead give their chains at their
@@ -1953,14 +1983,6 @@ pub struct ScalarBackend {
     insert_fading: u64,
     /// The latest instrument note sends its output through the chain effects.
     instrument_to_effect: Vec<bool>,
-    /// A shared instrument's latest onset controls its output and tail.
-    instrument_gains: Vec<InstrumentGain>,
-    instrument_filters: Vec<[FilterChain; 2]>,
-    instrument_mods: InstrumentMods,
-    /// One change for each instrument note, at the output of the
-    /// instrument, in the order of bus and frame. A change leaves the list
-    /// when it applies. Reserved before rendering.
-    instrument_gain_changes: Vec<InstrumentGainChange>,
     /// The group updates of the render in progress.
     group_changes: Vec<GroupChange>,
     /// Offline only: builds a missing insert at activation, as the inline
@@ -2196,7 +2218,7 @@ impl ScalarBackend {
             voice.live_resonance.retarget(update, self.sample_rate);
             voice.live_fm_index.retarget(update, self.sample_rate);
         }
-        for instrument in &mut self.instrument_gains {
+        for instrument in &mut self.instrument_outputs.gains {
             instrument.gain.retarget(update, self.sample_rate);
             instrument.cutoff.retarget(update, self.sample_rate);
             instrument.resonance.retarget(update, self.sample_rate);
@@ -2538,13 +2560,15 @@ impl ScalarBackend {
         // of 0 keeps a tail that is still there silent after a resume. The
         // next note of the chain moves the level up from 0, and that tail
         // then sounds under the note.
-        for gain in &mut self.instrument_gains {
+        for gain in &mut self.instrument_outputs.gains {
             gain.gain = crate::live_control::Ramp::new(0, 0.0);
             // An instrument that feeds effects sets the level after them.
             gain.postgain = crate::live_control::Ramp::new(0, 0.0);
             gain.moved = InstrumentMove::default();
         }
-        self.instrument_filters.fill([FilterChain::default(); 2]);
+        self.instrument_outputs
+            .filters
+            .fill([FilterChain::default(); 2]);
         // Each chain keeps its count of silent frames. The drain of a stopped
         // output adds to it: see `drain_stopped_inserts`.
         for gain in &mut self.insert_postgains {
@@ -2552,7 +2576,7 @@ impl ScalarBackend {
         }
         // The levels the notes give at their output go with the notes, and so
         // do their sends.
-        self.instrument_gain_changes.clear();
+        self.instrument_outputs.changes.clear();
         self.level_changes.clear();
         self.insert_leads.fill(0);
         self.insert_clocks.fill(None);
