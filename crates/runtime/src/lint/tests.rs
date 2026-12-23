@@ -2515,6 +2515,7 @@ fn live_sound_names_read_only_what_plays() {
             at..at + word.len()
         }),
         keys: Vec::new(),
+        cc_keys: Vec::new(),
     };
     let mut found = live_plugins(score);
     let keys = std::mem::take(&mut found[0].keys);
@@ -2556,6 +2557,27 @@ fn live_sound_names_read_only_what_plays() {
         ["in gain", "mix", "100"]
     );
     assert!(words("s(\"bd\").vst('a').fm({ depth: 1 })").is_empty());
+    // The keys of a `cc` map are of their own. A name can hold a map.
+    for (object, keys, cc_keys) in [
+        (
+            "{ cc: { 1: 0.5, 'mod': 1 }, mix: 1 }",
+            &["mix"][..],
+            &["1", "mod"][..],
+        ),
+        ("{ 'cc': { 64: f({ x: 1 }) } }", &[], &["64"]),
+        ("{ cc: map }", &[], &[]),
+        ("{ cc: 0.7 }", &["cc"], &[]),
+        ("{ cc: \"0 1\" }", &["cc"], &[]),
+    ] {
+        let score = format!("note(\"c\").vsti('a', {object})");
+        let call = live_plugins(&score).remove(0);
+        let text = |keys: &[std::ops::Range<usize>]| {
+            let words = keys.iter().map(|key| score[key.clone()].to_owned());
+            words.collect::<Vec<_>>()
+        };
+        assert_eq!(text(&call.keys), keys, "{object}");
+        assert_eq!(text(&call.cc_keys), cc_keys, "{object}");
+    }
     // The first line of a call in a comment leaves a text with no call.
     assert!(live_plugins("// $: s(\"bd\").vst(\n  \"ott\", { depth: 1 })").is_empty());
     // A name or a preset the code builds is no name of the text.

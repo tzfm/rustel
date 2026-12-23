@@ -687,6 +687,8 @@ pub struct NamedPlugin {
     pub preset_at: Option<std::ops::Range<usize>>,
     /// The place of each key of the object of the call, in the text.
     pub keys: Vec<std::ops::Range<usize>>,
+    /// The place of each key of the `cc` map of that object, in the text.
+    pub cc_keys: Vec<std::ops::Range<usize>>,
 }
 
 /// The place of each key in the object of a plugin call: `depth` and
@@ -750,6 +752,38 @@ fn object_keys(
     keys
 }
 
+/// Takes `cc` off the keys of a plugin call when its value is a map, whose
+/// keys come back, or is code that can give one.
+fn take_cc_keys(
+    code: &str,
+    literals: &[Literal],
+    keys: &mut Vec<std::ops::Range<usize>>,
+    source: &str,
+    close: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let Some(cc) = keys.iter().position(|key| &source[key.clone()] == "cc") else {
+        return Vec::new();
+    };
+    let colon = keys[cc].end + code[keys[cc].end..close].find(':').unwrap_or(0);
+    let value = scan::space_after(code, colon + 1).min(close);
+    let text = literals
+        .iter()
+        .any(|text| (colon..value).contains(&text.content.start));
+    match code.as_bytes().get(value) {
+        // A text or a number sets a parameter with the name `cc`.
+        _ if text => Vec::new(),
+        Some(b'0'..=b'9' | b'.' | b'-') => Vec::new(),
+        Some(b'{') => {
+            keys.remove(cc);
+            object_keys(code, literals, value, close)
+        }
+        _ => {
+            keys.remove(cc);
+            Vec::new()
+        }
+    }
+}
+
 /// Reports each key in the object of a plugin call that is no parameter of
 /// the plugin. The check loads no plugin: a plugin not yet loaded is not
 /// judged. The engine then drops the value of the wrong key, keeps the
@@ -760,17 +794,31 @@ pub(super) fn plugin_key_problems(source: &str, diagnostics: &mut Vec<Diagnostic
         return;
     };
     for call in live_plugins(source) {
-        let Some(plugin) = host.loaded(&call.name).filter(|_| !call.keys.is_empty()) else {
+        let Some(plugin) = host.loaded(&call.name) else {
             continue;
         };
-        for key in &call.keys {
+        let keys = call.keys.iter();
+        let keys = keys.map(|key| (key, std::borrow::Cow::from(&source[key.clone()])));
+        // The engine takes `cc: { 1: 0.5 }` as `cc1: 0.5`.
+        let controllers = call.cc_keys.iter().map(|key| {
             let word = &source[key.clone()];
-            if word == "preset" || plugin.param(word).is_some() {
+            let number = word.parse::<u8>().is_ok_and(|number| number <= 127);
+            (
+                key,
+                if number {
+                    format!("cc{word}").into()
+                } else {
+                    word.into()
+                },
+            )
+        });
+        for (key, word) in keys.filter(|(_, word)| word != "preset").chain(controllers) {
+            if plugin.param(&word).is_some() {
                 continue;
             }
             let mut message = format!("{} has no parameter \"{word}\"", plugin.name());
             let known = plugin.params().iter().map(|param| param.key.as_str());
-            if let Some(near) = closest(word, known) {
+            if let Some(near) = closest(&word, known) {
                 message.push_str(&format!(" - did you mean \"{near}\"?"));
             }
             diagnostics.push(Diagnostic {
@@ -888,13 +936,16 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
                 && names_preset(value.content.start - 1)
                 && taken_as_written(source, &code, value, b'}')
         });
+        let mut keys = object_keys(&code, &literals, open, close);
+        let cc_keys = take_cc_keys(&code, &literals, &mut keys, source, close);
         let plugin = NamedPlugin {
             name: name.to_owned(),
             name_at: literal.content.clone(),
             instrument,
             preset: preset.map(|value| source[value.content.clone()].to_owned()),
             preset_at: preset.map(|value| value.content.clone()),
-            keys: object_keys(&code, &literals, open, close),
+            keys,
+            cc_keys,
         };
         plugins.push(PluginCall {
             plugin,

@@ -488,6 +488,14 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         assert_eq!(report.matches(line).count(), 1, "{score}: {report}");
         assert!(report.contains("1 issue(s) found"), "{score}: {report}");
     }
+    // The engine takes each key of a `cc` map as a controller of its own.
+    let (passed, report) = check(r#".vsti("rustel fixture tone", { cc: { 1: 0.5 } })"#);
+    assert!(passed, "{report}");
+    let (passed, report) = check(r#".vsti("rustel fixture tone", { cc: { 1: 0.5, 3: 1 } })"#);
+    assert!(!passed, "{report}");
+    let line = r#"Rustel Fixture Tone has no parameter "cc3""#;
+    assert!(report.contains(line), "{report}");
+    assert!(report.contains("1 issue(s) found"), "{report}");
 
     let listed = invoke(&["vst"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains(rustel_vst3_fixture::NAME));
