@@ -77,6 +77,8 @@ fn acidenv_sets_the_filter_envelope_from_its_argument() {
         control("s(\"sawtooth\").acidenv(0.45)", "resonance"),
         vec!["F64(2.0)"]
     );
+    // A word is an error, so the note does not play without its filter.
+    assert!(haps("s(\"sawtooth\").acidenv(\"bogus\")").is_empty());
 }
 
 /// `pg(x)` is `pat.mul(postgain(x))`. `accent(x)` multiplies `velocity` and
