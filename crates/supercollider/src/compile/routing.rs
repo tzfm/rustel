@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::ugen::BUS_CHANNELS;
+use crate::dsp::{MAX_AUDIO_BUSES, MAX_CONTROL_BUSES};
+use crate::server::MAX_PERSISTENT_NODES;
+use crate::ugen::{BUS_CHANNELS, UgenNode};
 
 /// Name prefix of the synth that a `\set` slot of a proxy plays. With the `::` it cannot be the
 /// name of a `SynthDef(\ident, ...)`.
@@ -9,7 +11,7 @@ pub(super) const NDEF_SYNTH: &str = "::ndef::";
 
 /// The rate, channel and proxy name of a control that stands for `Ndef(\name).ar` or `.kr`
 /// until the proxies have their buses.
-fn parse_ndef_marker(param_name: &str) -> Option<(bool, usize, String)> {
+pub(super) fn parse_ndef_marker(param_name: &str) -> Option<(bool, usize, String)> {
     let (is_control, rest) = if let Some(r) = param_name.strip_prefix("__ndef_kr_") {
         (true, r)
     } else {
@@ -35,6 +37,56 @@ fn input_channel(param_name: &str) -> Option<usize> {
     rest.strip_prefix('_')?.parse().ok()
 }
 
+/// A bit for each control bus and, above those, one for each audio bus.
+pub(super) type BusSet = u128;
+
+const ALL_CONTROL_BUSES: BusSet = (1 << MAX_CONTROL_BUSES) - 1;
+
+/// The set of the buses `(is_control, index)`. An index that is only known while the synth
+/// plays can be any bus.
+pub(super) fn bus_set(buses: impl IntoIterator<Item = (bool, Option<usize>)>) -> BusSet {
+    buses
+        .into_iter()
+        .map(|(is_control, bus)| match (is_control, bus) {
+            (true, Some(bus)) => 1 << (bus % MAX_CONTROL_BUSES),
+            (true, None) => ALL_CONTROL_BUSES,
+            (false, Some(bus)) => 1 << (MAX_CONTROL_BUSES + bus % MAX_AUDIO_BUSES),
+            (false, None) => ((1 << MAX_AUDIO_BUSES) - 1) << MAX_CONTROL_BUSES,
+        })
+        .fold(0, |set, bus| set | bus)
+}
+
+fn node_reads(node: &PersistentNodeSpec) -> BusSet {
+    bus_set(
+        node.graphs()
+            .flat_map(|graph| graph.bus_reads(&node.params)),
+    )
+}
+
+fn node_writes(node: &PersistentNodeSpec) -> BusSet {
+    bus_set(
+        node.graphs()
+            .flat_map(|graph| graph.bus_writes(&node.params)),
+    )
+}
+
+/// The control buses and the audio buses of proxies that a program reads.
+pub(super) fn program_reads(program: &ScProgramSpec) -> BusSet {
+    // An event can set every control, so a control as the index can be any bus.
+    let names = program.param_names.iter();
+    let by_event: Vec<(String, f64)> = names.map(|name| (name.clone(), f64::NAN)).collect();
+    let voices = program.synth_def.iter().map(|def| &def.graph);
+    let voices = voices.chain(&program.post_filters).map(|graph| {
+        let proxies = graph.proxy_buses().map(|bus| (false, Some(bus)));
+        bus_set(graph.bus_reads(&by_event)) & ALL_CONTROL_BUSES | bus_set(proxies)
+    });
+    // An effect can play in other programs as well, where the same proxy would sound again.
+    let effects = program.persistent_nodes.iter();
+    voices
+        .chain(effects.map(|node| node_reads(node) & ALL_CONTROL_BUSES))
+        .fold(0, |set, buses| set | buses)
+}
+
 impl ProgramCompiler {
     /// Gives `Ndef(\name)` its source. A proxy that had none takes its place in the tree.
     pub(super) fn set_ndef_graph(
@@ -57,13 +109,9 @@ impl ProgramCompiler {
         graph: &SynthGraph,
         params: &[(String, f64)],
     ) -> (Option<usize>, AddAction) {
-        let reads = graph.bus_reads(params);
+        let reads = bus_set(graph.bus_reads(params));
         let writes_one = |graph: &SynthGraph, params: &[(String, f64)]| {
-            graph.bus_writes(params).iter().any(|&(is_control, bus)| {
-                reads.iter().any(|&(read_control, read)| {
-                    is_control == read_control && (bus == read || bus.is_none() || read.is_none())
-                })
-            })
+            bus_set(graph.bus_writes(params)) & reads != 0
         };
         let read_proxies: Vec<String> = graph
             .nodes
@@ -120,6 +168,64 @@ impl ProgramCompiler {
         }
     }
 
+    /// Gives the program of each pattern copies of the nodes that write what its synths read,
+    /// also through other nodes, because a program has buses of its own.
+    pub(super) fn add_sources(&mut self, playing: &[PersistentNodeSpec]) -> Result<(), Diagnostic> {
+        // A proxy feeds its readers also when it does not play.
+        let silent: Vec<PersistentNodeSpec> = self
+            .jit
+            .ndefs
+            .values()
+            .filter(|entry| !entry.playing)
+            .filter_map(|entry| entry.to_persistent_node())
+            .collect();
+        // The place in the node tree. It is different for each node.
+        let mut nodes: BTreeMap<i32, (&PersistentNodeSpec, BusSet, BusSet)> = BTreeMap::new();
+        for node in playing.iter().chain(&silent) {
+            nodes.insert(node.order, (node, node_reads(node), node_writes(node)));
+        }
+        for program in &mut self.programs {
+            // The nodes behind the pattern run in the program already, and so does the proxy
+            // whose events it plays.
+            let mut there: BTreeSet<i32> =
+                program.persistent_nodes.iter().map(|n| n.order).collect();
+            if let Some(name) = program
+                .synth_def
+                .as_ref()
+                .and_then(|def| def.name.strip_prefix(NDEF_SYNTH))
+                && let Some(proxy) = self.jit.ndefs.get(name)
+            {
+                there.insert(proxy.order);
+            }
+            let mut wanted = program_reads(program);
+            let mut found = BTreeMap::new();
+            while let Some((&order, &(node, reads, _))) = nodes
+                .iter()
+                .find(|(order, (_, _, writes))| writes & wanted != 0 && !there.contains(order))
+            {
+                there.insert(order);
+                found.insert(order, node);
+                wanted |= reads;
+            }
+            if found.is_empty() {
+                continue;
+            }
+            if found.len() + program.persistent_nodes.len() > MAX_PERSISTENT_NODES {
+                return Err(Diagnostic {
+                    message: format!(
+                        "supercollider: the synths of a pattern read more than \
+                         {MAX_PERSISTENT_NODES} other nodes"
+                    ),
+                    offset: None,
+                });
+            }
+            program.sources = found.len();
+            let sources = found.into_values().cloned();
+            program.persistent_nodes.splice(0..0, sources);
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_ndef_routing(&mut self) {
         let mut routed_sources: Vec<(String, usize)> = self
             .jit
@@ -168,7 +274,7 @@ impl ProgramCompiler {
         // Ndef graphs and the graphs of synths, allocating private control/audio buses and
         // ordering each source before its consumers.
         let mut allocated_buses: HashMap<(String, bool), (usize, usize)> = HashMap::new();
-        let mut bus_channels_needed: BTreeMap<(String, bool), usize> = BTreeMap::new();
+        let mut bus_channels_needed: BTreeMap<(String, bool), (usize, bool)> = BTreeMap::new();
         let mut consumer_deps: Vec<(String, String)> = Vec::new();
         let mut synth_deps: Vec<(usize, String)> = Vec::new();
         let mut active_ndefs: BTreeSet<String> = self
@@ -179,8 +285,19 @@ impl ProgramCompiler {
             .map(|e| e.name.clone())
             .collect();
 
-        // Pass 1: discover every `(src_name, is_control)` referenced and max channel count
-        // in deterministic sorted order.
+        // Pass 1: discover every `(src_name, is_control)` referenced, max channel count and
+        // whether only patterns read it, in deterministic sorted order.
+        let mut read_proxy = |node: &UgenNode, by_pattern: bool| {
+            let UgenOp::Param { name, .. } = &node.op else {
+                return None;
+            };
+            let (is_ctrl, ch, src_name) = parse_ndef_marker(name)?;
+            let (channels, _) = bus_channels_needed
+                .entry((src_name.clone(), is_ctrl))
+                .or_insert((1, by_pattern));
+            *channels = (*channels).max(ch.saturating_add(1));
+            Some(src_name)
+        };
         let mut ndef_names: Vec<String> = self.jit.ndefs.keys().cloned().collect();
         ndef_names.sort();
         for consumer_name in &ndef_names {
@@ -189,13 +306,7 @@ impl ProgramCompiler {
             };
             let filters = entry.filters.iter().map(|(_, graph)| graph);
             for node in entry.graph.iter().chain(filters).flat_map(|g| &g.nodes) {
-                if let UgenOp::Param { name, .. } = &node.op
-                    && let Some((is_ctrl, ch, src_name)) = parse_ndef_marker(name)
-                {
-                    let entry = bus_channels_needed
-                        .entry((src_name.clone(), is_ctrl))
-                        .or_insert(1);
-                    *entry = (*entry).max(ch.saturating_add(1));
+                if let Some(src_name) = read_proxy(node, false) {
                     consumer_deps.push((consumer_name.clone(), src_name));
                 }
             }
@@ -205,16 +316,16 @@ impl ProgramCompiler {
                 continue;
             }
             for node in &synth.graph.nodes {
-                if let UgenOp::Param { name, .. } = &node.op
-                    && let Some((is_ctrl, ch, src_name)) = parse_ndef_marker(name)
-                {
-                    let entry = bus_channels_needed
-                        .entry((src_name.clone(), is_ctrl))
-                        .or_insert(1);
-                    *entry = (*entry).max(ch.saturating_add(1));
+                if let Some(src_name) = read_proxy(node, false) {
                     active_ndefs.insert(src_name.clone());
                     synth_deps.push((synth.id, src_name));
                 }
+            }
+        }
+        // The program of a pattern gets copies of its sources, so these need not play.
+        for def in self.programs.iter().filter_map(|p| p.synth_def.as_ref()) {
+            for node in &def.graph.nodes {
+                read_proxy(node, true);
             }
         }
         // Only activate referenced source `Ndef`s that feed a playing consumer.
@@ -229,7 +340,11 @@ impl ProgramCompiler {
         }
 
         // Pass 2: allocate buses deterministically and attach `OutBus` writers to each source `Ndef`.
-        for ((src_name, is_ctrl), ch_count) in bus_channels_needed {
+        // The proxies that only patterns read come last, so that they do not take the last free
+        // bus from another one.
+        let mut needed: Vec<_> = bus_channels_needed.into_iter().collect();
+        needed.sort_by_key(|(_, (_, by_pattern))| *by_pattern);
+        for ((src_name, is_ctrl), (ch_count, _)) in needed {
             let bus = if is_ctrl {
                 self.server.alloc_control_bus(ch_count.clamp(1, 16))
             } else {
@@ -320,6 +435,11 @@ impl ProgramCompiler {
         }
         for synth in self.server.synths.values_mut() {
             rewrite_graph(&mut synth.graph);
+        }
+        for program in &mut self.programs {
+            if let Some(def) = &mut program.synth_def {
+                rewrite_graph(&mut def.graph);
+            }
         }
     }
 }

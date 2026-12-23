@@ -29,6 +29,13 @@ impl BusMatrix {
         self.audio = [[0.0; 2]; MAX_AUDIO_BUSES];
     }
 
+    /// Exchanges the audio buses with those of `other`. The control buses stay.
+    #[inline]
+    pub(super) fn swap_audio(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.audio, &mut other.audio);
+        std::mem::swap(&mut self.prev_audio, &mut other.prev_audio);
+    }
+
     #[inline]
     pub(super) fn begin_control_block(&mut self) {
         self.control_epoch = self.control_epoch.wrapping_add(1);

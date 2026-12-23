@@ -184,7 +184,7 @@ mod value;
 mod value_stream;
 
 use routine::infer_callback_target;
-use routing::NDEF_SYNTH;
+use routing::{NDEF_SYNTH, bus_set, parse_ndef_marker, program_reads};
 use synth::push_control_values;
 use value::{
     TopVal, checked_array_index, collect_free_vars, const_pat_fn, eval_top_binary, is_prime_u64,
@@ -652,7 +652,8 @@ impl ProgramCompiler {
         let mut param_names: Vec<String> = Vec::new();
         for graph in std::iter::once(&def.graph).chain(filters.map(|(_, graph)| graph)) {
             for (name, _) in graph.param_names() {
-                if !param_names.contains(&name) {
+                // A control that stands for a proxy is gone when the synth plays.
+                if parse_ndef_marker(&name).is_none() && !param_names.contains(&name) {
                     param_names.push(name);
                 }
             }
@@ -661,13 +662,10 @@ impl ProgramCompiler {
         self.program_names.push(resolved_name.to_owned());
         self.programs.push(ScProgramSpec {
             synth_def: Some(def),
-            post_filters: Vec::new(),
             param_names: param_names.clone(),
-            persistent_nodes: Vec::new(),
-            buffers: Arc::from([]),
-            control_values: Vec::new(),
             mono,
             external_amp,
+            ..ScProgramSpec::default()
         });
         self.program_cache.insert(key, preset_id);
         Some((preset_id, param_names))
@@ -810,7 +808,6 @@ impl ProgramCompiler {
             }
         }
 
-        let mut attached_preset_ids: Vec<usize> = Vec::new();
         let mut consumed_fx: Vec<bool> = vec![false; persistent_nodes.len()];
         let any_fx_node = is_fx_node.iter().any(|&v| v);
 
@@ -890,10 +887,11 @@ impl ProgramCompiler {
                             consumed_fx[idx] = true;
                         }
                     }
-                    attached_preset_ids.push(preset_id);
                 }
             }
         }
+
+        self.add_sources(&persistent_nodes)?;
 
         // Share local buffers across all instrument programs with zero deep-cloning.
         for prog in &mut self.programs {
@@ -901,10 +899,12 @@ impl ProgramCompiler {
         }
 
         // Keep attached persistent FX engines alive from frame 0 so `SuperColliderInsert`
-        // renders reverb and delay tails between pattern notes without spamming Post Window.
-        for preset_id in attached_preset_ids {
-            if self.lanes.len() >= MAX_LANES {
-                break;
+        // renders reverb and delay tails between pattern notes without spamming Post Window,
+        // and so that each copy of a node runs in time with the others. There is one lane for
+        // a program at most, on top of the limit for the lanes of the score.
+        for (preset_id, prog) in self.programs.iter().enumerate() {
+            if prog.persistent_nodes.is_empty() {
+                continue;
             }
             let mut map = OrderedMap::new();
             map.insert("sc_synth".to_owned(), Value::F64(preset_id as f64));
@@ -932,14 +932,9 @@ impl ProgramCompiler {
                 .to_owned();
             self.program_names.push(label);
             self.programs.push(ScProgramSpec {
-                synth_def: None,
-                post_filters: Vec::new(),
-                param_names: Vec::new(),
                 persistent_nodes: remaining_persistent,
                 buffers: shared_buffers,
-                control_values: Vec::new(),
-                mono: false,
-                external_amp: false,
+                ..ScProgramSpec::default()
             });
             let mut map = OrderedMap::new();
             map.insert("sc_synth".to_owned(), Value::F64(preset_id as f64));
@@ -952,17 +947,18 @@ impl ProgramCompiler {
         }
 
         // Number the nodes of each program on their own, so that a live edit of the tree does
-        // not restart a program that keeps its nodes. For the same reason only a program that
-        // reads a control bus gets the values of the control buses.
+        // not restart a program that keeps its nodes. For the same reason a program gets only
+        // the values of the control buses that it reads.
         for prog in &mut self.programs {
-            if prog.reads_control_bus() {
-                let values = self.server.control_values.iter();
-                prog.control_values = values.map(|(&bus, &value)| (bus, value)).collect();
-            }
-            let mut orders: Vec<i32> = prog.persistent_nodes.iter().map(|n| n.order).collect();
-            orders.sort_unstable();
-            for node in &mut prog.persistent_nodes {
-                node.order = orders.partition_point(|&order| order < node.order) as i32;
+            let reads = program_reads(prog);
+            let values = self.server.control_values.iter();
+            prog.control_values = values
+                .filter(|(bus, _)| bus_set([(true, Some(**bus))]) & reads != 0)
+                .map(|(&bus, &value)| (bus, value))
+                .collect();
+            prog.persistent_nodes[prog.sources..].sort_by_key(|node| node.order);
+            for (order, node) in (0..).zip(&mut prog.persistent_nodes) {
+                node.order = order;
             }
         }
 

@@ -938,3 +938,40 @@ note("c4 e4 g4 c5").s("kbell").gain(0.8)
         );
     });
 }
+
+/// Checks that a synth of a pattern plays with the level 0.5 when it reads its level by `level`.
+fn assert_level_heard(score: &str, level: &str, keys: &str) {
+    let play = |score: &str, level: &str, keys: &str| {
+        render_scd(&format!(
+            "{score} SynthDef(\\v, {{ Out.ar(0, SinOsc.ar(220) * {level} * \\amount.kr(0) ! 2) }}).add;
+             Pbind(\\instrument, \\v, \\amount, 1, {keys} \\dur, 0.5).play;"
+        ))
+    };
+    let heard = play(score, level, keys);
+    let expected = play("", "0.5", "");
+    let differ = |(a, b): (&f32, &f32)| (a - b).abs() > 1e-4;
+    assert_eq!(
+        heard.iter().zip(&expected).position(differ),
+        None,
+        "{level}"
+    );
+}
+
+#[test]
+fn a_synth_of_a_pattern_hears_the_proxies_that_it_reads() {
+    on_score_thread(|| {
+        // `\mid` reads `\src`, and none of them plays.
+        let proxies = "Ndef(\\src, { DC.kr(0.25) }); Ndef(\\mid, { DC.ar(2) * Ndef(\\src).kr });";
+        assert_level_heard(proxies, "Ndef(\\mid).ar", "");
+    });
+}
+
+#[test]
+fn a_synth_of_a_pattern_hears_the_control_buses_that_other_synths_write() {
+    on_score_thread(|| {
+        let buses = "~a = Bus.control(s, 1); ~b = Bus.control(s, 1);";
+        let score = format!("{buses} {{ Out.kr(~b, DC.kr(0.5)) }}.play;");
+        assert_level_heard(&score, "In.kr(~b)", "");
+        assert_level_heard(&score, "In.kr(\\bus.kr(0))", "\\bus, ~b,");
+    });
+}

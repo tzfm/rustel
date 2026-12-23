@@ -132,7 +132,7 @@ pub(crate) struct SuperColliderInsert {
 
 impl SuperColliderInsert {
     pub(crate) fn new(key: InsertKey, spec: &ScProgramSpec, sample_rate: f64) -> Self {
-        let has_persistent = !spec.persistent_nodes.is_empty();
+        let has_persistent = !spec.heard_nodes().is_empty();
         let tail_frames = if has_persistent {
             0
         } else {
@@ -146,7 +146,7 @@ impl SuperColliderInsert {
         let persistent_grace_frames = (sample_rate * 0.025).max(1.0) as u32;
         let persistent_fade_total = ((sample_rate * 0.005).round() as u32).max(1);
         let has_explicit_crossfade = spec
-            .persistent_nodes
+            .heard_nodes()
             .iter()
             .any(|n| n.fade_time_secs > 0.0 && n.previous_graph.is_some());
         Self {
@@ -359,7 +359,8 @@ impl OrbitInsert for SuperColliderInsert {
 
     fn score(&mut self, score: u64, frames: u32) {
         match ScCommand::decode(score, self.persistent_default_lease_frames) {
-            Some(ScCommand::PersistentPing { lease_frames }) => {
+            // Without a node to hear, a ping only keeps the insert awake.
+            Some(ScCommand::PersistentPing { lease_frames }) if self.has_persistent => {
                 let lease = lease_frames.saturating_add(self.persistent_grace_frames);
                 if let Some((_, existing)) = self.pings[..self.ping_count]
                     .iter_mut()
@@ -380,7 +381,7 @@ impl OrbitInsert for SuperColliderInsert {
                     }
                 }
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -622,7 +623,7 @@ impl ScRegistry {
             } else {
                 (Vec::new(), ScConsumedControls::default(), false)
             };
-            let node_persistent = spec.is_some_and(|s| !s.persistent_nodes.is_empty());
+            let node_persistent = spec.is_some_and(|s| !s.heard_nodes().is_empty());
             has_persistent |= node_persistent;
             if let Some(name) = preset_names.get(idx) {
                 name_to_idx.entry(name.clone()).or_insert(idx);
@@ -1457,6 +1458,7 @@ fn specs_equivalent(a: &ScProgramSpec, b: &ScProgramSpec) -> bool {
         || a.param_names != b.param_names
         || a.control_values != b.control_values
         || a.persistent_nodes.len() != b.persistent_nodes.len()
+        || a.sources != b.sources
         || a.buffers.len() != b.buffers.len()
     {
         return false;

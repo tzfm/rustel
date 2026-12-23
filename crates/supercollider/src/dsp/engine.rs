@@ -203,6 +203,9 @@ pub struct ScProgramSpec {
     pub param_names: Vec<String>,
     /// Persistent nodes sorted in Server Node Tree / Group execution order.
     pub persistent_nodes: Vec<PersistentNodeSpec>,
+    /// How many of the persistent nodes, from the first, only feed the buses that the synths
+    /// of a pattern read. They run before the voices, and nobody hears them.
+    pub sources: usize,
     /// Shared preloaded sample and wavetable buffers (`Buffer.read` / `Buffer.alloc` / `LocalBuf`).
     pub buffers: Arc<[ScBuffer]>,
     /// Control buses that hold a value from the start, by index (`aBus.set(0.5)`).
@@ -220,6 +223,7 @@ impl Default for ScProgramSpec {
             post_filters: Vec::new(),
             param_names: Vec::new(),
             persistent_nodes: Vec::new(),
+            sources: 0,
             buffers: Arc::from([]),
             control_values: Vec::new(),
             mono: false,
@@ -228,16 +232,16 @@ impl Default for ScProgramSpec {
     }
 }
 
+impl PersistentNodeSpec {
+    pub(crate) fn graphs(&self) -> impl Iterator<Item = &SynthGraph> {
+        self.filters.iter().chain([&self.graph])
+    }
+}
+
 impl ScProgramSpec {
-    /// Whether one of the graphs reads a control bus.
-    pub(crate) fn reads_control_bus(&self) -> bool {
-        self.persistent_nodes
-            .iter()
-            .flat_map(|node| node.filters.iter().chain([&node.graph]))
-            .chain(self.synth_def.iter().map(|def| &def.graph))
-            .chain(&self.post_filters)
-            .flat_map(|graph| graph.bus_reads(&[]))
-            .any(|(is_control, _)| is_control)
+    /// The persistent nodes that are heard: all but the ones that only feed the voices.
+    pub fn heard_nodes(&self) -> &[PersistentNodeSpec] {
+        self.persistent_nodes.get(self.sources..).unwrap_or(&[])
     }
 }
 
@@ -249,7 +253,13 @@ pub struct ScVoiceEngine {
     /// For each control of a filter the id in an event, the filter and the slot there.
     post_filter_params: Vec<(usize, usize, usize)>,
     persistent: Vec<PersistentNode>,
+    /// How many of the persistent nodes, from the first, only feed the voices.
+    sources: usize,
     buses: BusMatrix,
+    /// Holds the audio buses of the sources, so that only the proxies among them are heard.
+    source_buses: BusMatrix,
+    /// The audio buses of the proxies that the voices read.
+    proxy_buses: Vec<usize>,
     /// What the control buses hold after a reset.
     control_values: Vec<(usize, f64)>,
     buffers: Vec<ScBuffer>,
@@ -311,7 +321,10 @@ impl Clone for ScVoiceEngine {
             post_filters: self.post_filters.clone(),
             post_filter_params: self.post_filter_params.clone(),
             persistent: self.persistent.clone(),
+            sources: self.sources,
             buses: self.buses.clone(),
+            source_buses: self.source_buses.clone(),
+            proxy_buses: self.proxy_buses.clone(),
             control_values: self.control_values.clone(),
             buffers: clone_buffer_table(&self.buffers, &self.writable_mask),
             writable_mask: self.writable_mask.clone(),
@@ -415,7 +428,7 @@ impl ScVoiceEngine {
         let mut voices = Vec::with_capacity(voice_count);
         let release_fade_total = ((sr * 0.015).round() as u32).max(1);
         let persistent_budget_share =
-            if spec.persistent_nodes.is_empty() && spec.post_filters.is_empty() {
+            if spec.heard_nodes().is_empty() && spec.post_filters.is_empty() {
                 0
             } else {
                 MAX_ENGINE_DELAY_SAMPLES / 4
@@ -431,6 +444,8 @@ impl ScVoiceEngine {
             for _ in 0..voice_count {
                 let mut voice_budget = per_voice_budget;
                 let mut dsp = DspGraph::new_with_budget(def.graph.clone(), sr, &mut voice_budget);
+                // The other nodes get what the voice leaves.
+                delay_budget += voice_budget;
                 if spec.external_amp {
                     dsp.set_param_by_name("amp", 1.0);
                 }
@@ -516,6 +531,16 @@ impl ScVoiceEngine {
             })
             .collect();
 
+        let sources = spec.sources.min(persistent.len());
+        let mut proxy_buses: Vec<usize> = post_filters
+            .iter()
+            .chain(voices.first().map(|v| &v.dsp))
+            .flat_map(|dsp| dsp.graph.proxy_buses())
+            .map(|bus| bus % MAX_AUDIO_BUSES)
+            .collect();
+        proxy_buses.sort_unstable();
+        proxy_buses.dedup();
+
         let mut post_filter_params = Vec::new();
         for (id, name) in spec.param_names.iter().enumerate() {
             for (filter, graph) in post_filters.iter().enumerate() {
@@ -533,6 +558,7 @@ impl ScVoiceEngine {
                 .unwrap_or(0),
         );
         let engine_block_eligible = post_filters.is_empty()
+            && sources == 0
             && voices.iter().all(|v| v.dsp.block_eligible)
             && persistent
                 .iter()
@@ -631,7 +657,10 @@ impl ScVoiceEngine {
             post_filters,
             post_filter_params,
             persistent,
+            sources,
             buses: BusMatrix::default(),
+            source_buses: BusMatrix::default(),
+            proxy_buses,
             control_values: spec.control_values.clone(),
             buffers,
             writable_mask,
@@ -655,6 +684,7 @@ impl ScVoiceEngine {
     }
 
     fn reset_buses(&mut self) {
+        self.source_buses.reset();
         self.buses.reset();
         for &(bus, value) in &self.control_values {
             self.buses.control[bus % MAX_CONTROL_BUSES] = value;
@@ -779,13 +809,14 @@ impl ScVoiceEngine {
         }
     }
 
-    /// Deactivate all persistent nodes (`Ndef`, `{ ... }.play`, imperative `Synth`).
+    /// Deactivate the persistent nodes that are heard (`Ndef`, `{ ... }.play`, imperative
+    /// `Synth`). The nodes that feed the voices run on, because a voice can still ring. For the
+    /// same reason the control buses keep their values.
     pub fn stop_persistent(&mut self) {
-        for p in &mut self.persistent {
+        for p in &mut self.persistent[self.sources..] {
             p.active = false;
             p.fading_out_active = false;
         }
-        self.reset_buses();
     }
 
     /// Re-activate persistent nodes for playback, arming any pending `Ndef.fadeTime` crossfade.
@@ -847,7 +878,7 @@ impl ScVoiceEngine {
 
     #[inline]
     pub fn is_busy(&self) -> bool {
-        self.has_active_voices() || self.persistent.iter().any(|p| p.active)
+        self.has_active_voices() || self.persistent[self.sources..].iter().any(|p| p.active)
     }
 
     /// Render one stereo audio block in place.
@@ -986,6 +1017,20 @@ impl ScVoiceEngine {
             let mut sum_l = 0.0_f64;
             let mut sum_r = 0.0_f64;
 
+            // The nodes that feed the voices run first, on audio buses of their own.
+            let (sources, persistent) = self.persistent.split_at_mut(self.sources);
+            if !sources.is_empty() {
+                self.buses.swap_audio(&mut self.source_buses);
+                self.buses.begin_sample();
+                for p in sources {
+                    p.tick(&mut self.buses, buffers);
+                }
+                self.buses.swap_audio(&mut self.source_buses);
+                for &bus in &self.proxy_buses {
+                    self.buses.audio[bus] = self.source_buses.audio[bus];
+                }
+            }
+
             // 1. Tick active polyphonic SynthDef voices.
             for v in &mut self.voices {
                 if !v.is_active() {
@@ -1046,7 +1091,7 @@ impl ScVoiceEngine {
             }
 
             // 2. Tick persistent nodes in Group/Server order (including FX & Ndef filters).
-            for p in &mut self.persistent {
+            for p in persistent {
                 let [l, r] = p.tick(&mut self.buses, buffers);
                 sum_l += l;
                 sum_r += r;

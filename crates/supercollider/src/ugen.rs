@@ -1289,9 +1289,29 @@ impl SynthGraph {
                 UgenOp::In { bus, .. } | UgenOp::InFeedback { bus, .. } => {
                     Some((false, self.bus_index(*bus, params)))
                 }
+                UgenOp::InBus {
+                    bus,
+                    channel,
+                    is_control,
+                } => Some((
+                    *is_control,
+                    Some(bus + if *is_control { *channel } else { 0 }),
+                )),
                 _ => None,
             })
             .collect()
+    }
+
+    /// The audio buses of the proxies that the graph reads.
+    pub(crate) fn proxy_buses(&self) -> impl Iterator<Item = usize> {
+        self.nodes.iter().filter_map(|node| match node.op {
+            UgenOp::InBus {
+                bus,
+                is_control: false,
+                ..
+            } => Some(bus),
+            _ => None,
+        })
     }
 
     /// The buses that the graph writes, each as `(is_control, index)`. Outputs without an
