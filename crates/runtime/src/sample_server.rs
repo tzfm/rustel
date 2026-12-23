@@ -1254,8 +1254,26 @@ impl ServedRoot {
         let opened = self
             .prepare_sample(relative)
             .and_then(|prepared| prepared.open_read(self))
-            .map_err(|_| "local sample is unavailable beneath the permitted root".to_owned())?;
+            .map_err(|_| match self.holds_nothing_at(relative) {
+                true => "the file does not exist".to_owned(),
+                false => "local sample is unavailable beneath the permitted root".to_owned(),
+            })?;
         Ok((opened.file, opened.len))
+    }
+
+    /// Whether nothing is at `relative`. A path past a link gets no: the
+    /// answer says nothing of a file outside the root.
+    fn holds_nothing_at(&self, relative: &Path) -> bool {
+        let mut path = self.path.clone();
+        for component in relative.components() {
+            path.push(component);
+            match path.symlink_metadata() {
+                Ok(metadata) if metadata.is_symlink() => return false,
+                Ok(_) => {}
+                Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+            }
+        }
+        false
     }
 
     fn prepare_sample(&self, relative: &Path) -> Result<PreparedSample, OpenSampleError> {
@@ -2655,17 +2673,37 @@ mod tests {
         let root = ServedRoot::open(&fixture.path).expect("served root");
         // The URL uses the root's normalized spelling without resolving the
         // junction. The opened file's final path must still be refused.
-        let url =
-            url::Url::from_file_path(root.path().join("kit").join("escape").join("secret.wav"))
+        // A name with no file behind the junction gets the same answer.
+        for name in ["secret.wav", "missing.wav"] {
+            let url = url::Url::from_file_path(root.path().join("kit").join("escape").join(name))
                 .expect("junction URL");
-        let path = url.to_file_path().expect("junction path");
-        let error = root
-            .open_score_sample_with(&path, || {})
-            .expect_err("a junction escaping the root must be refused");
-        assert!(
-            error.contains("unavailable beneath the permitted root"),
-            "{error}"
-        );
+            let path = url.to_file_path().expect("junction path");
+            let error = root
+                .open_score_sample_with(&path, || {})
+                .expect_err("a junction escaping the root must be refused");
+            assert!(
+                error.contains("unavailable beneath the permitted root"),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    /// A map can name a file or a folder that is not there. The reason is
+    /// then the missing file, not the root.
+    #[test]
+    fn a_missing_sample_is_told_from_a_refused_one() {
+        let _lock = TEST_LOCK.lock().expect("test lock");
+        let fixture = Fixture::new("missing");
+        fixture.write("kit/kick.wav", b"RIFF");
+        let root = ServedRoot::open(&fixture.path).expect("served root");
+        let refusal = |folder: &str, name: &str| {
+            let path = root.path().join(folder).join(name);
+            let opened = root.open_score_sample_with(&path, || {});
+            opened.expect_err("no sample is there")
+        };
+        assert_eq!(refusal("kit", "snare.wav"), "the file does not exist");
+        assert_eq!(refusal("808", "kick.wav"), "the file does not exist");
+        assert!(refusal("kit", "").contains("unavailable beneath the permitted root"));
     }
 
     #[test]

@@ -689,7 +689,7 @@ fn run_command(
             }
             let failures = sample_import_failures(&source, &mut session);
             // The lint may have placed the same finding already.
-            for failure in failures.placed {
+            for failure in failures.placed.into_iter().chain(failures.files) {
                 if !check.diagnostics.contains(&failure) {
                     check.diagnostics.push(failure);
                 }

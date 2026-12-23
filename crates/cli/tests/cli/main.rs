@@ -5354,6 +5354,28 @@ fn one_shot_commands_fail_when_an_allowed_local_sample_folder_is_missing() {
     );
 }
 
+/// A map can name a file that is not there. The check reports the file that
+/// a note asks for, and the reason is not the grant.
+#[test]
+fn check_names_the_missing_file_of_a_local_map() {
+    let allowed = tempfile::tempdir().expect("local sample root");
+    let root = allowed.path().to_str().expect("UTF-8 sample root");
+    let map = r#"{ "kick": ["kick/k0.wav"], "unused": ["other.wav"] }"#;
+    std::fs::write(allowed.path().join("map.json"), map).expect("the map is written");
+    let source = "// A map.\nsamples('local:map.json')\ns('kick')";
+    let check = run(&["check", "-e", source, "--allow-local-samples", root]);
+    let report = String::from_utf8_lossy(&check.stdout);
+    assert!(!check.status.success(), "{report}");
+    let missing = "kick/k0.wav: the file does not exist";
+    assert!(
+        report
+            .lines()
+            .any(|line| line.contains("line 2") && line.contains(missing)),
+        "{report}"
+    );
+    assert!(!report.contains("other.wav"), "{report}");
+}
+
 #[test]
 fn a_refused_samples_import_is_reported_where_it_is_written() {
     let allowed = tempfile::tempdir().expect("local sample root");
