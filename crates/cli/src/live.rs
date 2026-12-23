@@ -2196,15 +2196,17 @@ pub(super) fn play_live(
         monitor
     });
     let mut installs = 0usize;
-    // The state the set opened on. Without it a replay would start from the
-    // first edit, so everything before that edit - usually the whole opening -
-    // would be missing from the tape.
+    // An opening score that was refused does not play, so it is not announced.
     if (announce_score || follow)
+        && initial_error.is_none()
         && let Ok(source) = std::fs::read_to_string(path)
     {
         installs += 1;
         announce_active_score(installs, None, 0.0, &source, announce_score, follow);
     }
+    // The state the set opened on. Without it a replay would start from the
+    // first edit, so everything before that edit - usually the whole opening -
+    // would be missing from the tape.
     if let Some(recorder) = recorder.as_mut()
         && let Ok(source) = std::fs::read_to_string(path)
     {

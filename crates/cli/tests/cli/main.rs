@@ -2754,6 +2754,33 @@ fn play_prints_a_repeated_log_line_each_time() {
     let _ = std::fs::remove_file(score);
 }
 
+/// `--score-events` announces the score that plays. An opening score that is
+/// refused does not play.
+#[cfg(feature = "device-audio")]
+#[test]
+fn a_refused_opening_score_is_not_announced() {
+    let score = scratch("refused-opening.strudel");
+    std::fs::write(&score, "$: note(\"c3\" (((broken\n").expect("write score");
+    let out = run(&[
+        "play",
+        score.to_str().expect("UTF-8 score"),
+        "--watch",
+        "--score-events",
+        "--no-save-session",
+        "--output",
+        "silent",
+        "--duration",
+        "0.2",
+    ]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("Expected `)`"),
+        "the score is refused: {said}"
+    );
+    assert!(!said.contains("score_active"), "{said}");
+    let _ = std::fs::remove_file(score);
+}
+
 #[test]
 fn musician_prebake_cpu_deadline_is_a_typed_resource_refusal() {
     let prebake = scratch("musician-prebake-runaway.js");
