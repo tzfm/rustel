@@ -3002,7 +3002,7 @@ mod tests {
         /// The map of a server takes its time, and the check waits for it.
         #[test]
         fn check_reports_a_misspelled_sound_of_a_served_bank() {
-            use std::io::{Read, Write};
+            use std::io::{BufRead, Write};
 
             let server = std::net::TcpListener::bind("127.0.0.1:0").expect("server");
             let origin = format!("http://{}", server.local_addr().expect("address"));
@@ -3011,7 +3011,8 @@ mod tests {
             session.samples = Some(Arc::clone(&library));
             std::thread::spawn(move || {
                 let (mut stream, _) = server.accept().expect("request");
-                stream.read(&mut [0; 4096]).expect("request read");
+                let mut head = std::io::BufReader::new(&stream).lines();
+                assert!(head.any(|line| line.expect("request line").is_empty()));
                 std::thread::sleep(Duration::from_millis(200));
                 let map = r#"{"kick":["kick.wav"]}"#;
                 write!(
