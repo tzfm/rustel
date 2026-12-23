@@ -2347,7 +2347,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "set",
         synonyms: &[],
-        summary: "When called on a pattern `a`, with a input pattern `b` (`a.set(b)`), combines `a` and `b` such that anything defined in `b` and anything defined in `a` that is ",
+        summary: "When called on a pattern `a`, with a input pattern `b` (`a.set(b)`), combines `a` and `b` such that anything defined in `b`, and anything defined in `a` that is *not* defined in `b` will be in the resulting pattern",
         description: "When called on a pattern `a`, with a input pattern `b` (`a.set(b)`),\ncombines `a` and `b` such that anything defined in `b`\nand anything defined in `a` that is *not* defined in `b`\nwill be in the resulting pattern.\n\nThe structure is maintained from `a`,\nbecause the default pattern alignment is `in`,\nsee the section on `Pattern Alignment`\nin the technical manual in the docs\n\nThis is the inverse of `keep`\n\nSee examples below",
         params: &[ReferenceParam {
             name: "pat",
