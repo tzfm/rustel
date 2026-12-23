@@ -56,8 +56,8 @@ impl ScoreCheck {
 /// Evaluate `source` once against `session`, with the mini-notation
 /// compatibility fallback disabled, then lint it.
 ///
-/// When sample checking is enabled, local imports have up to five seconds
-/// to finish before linting. Pending manifests still defer sound-name checks.
+/// When sample checking is enabled, imports have up to five seconds to
+/// finish before linting. Pending manifests still defer sound-name checks.
 /// Cancellation interrupts that wait and makes the check unsuccessful.
 ///
 /// `session` is spent by this call: it installs whatever `source` evaluates
@@ -147,13 +147,8 @@ pub fn check_score_with(
     if eval_error.is_none()
         && library.is_some()
         && !cancellation.load(Ordering::Relaxed)
-        && crate::sounds::samples_imports(source).iter().any(|import| {
-            import
-                .spec
-                .as_deref()
-                .is_some_and(|spec| spec.starts_with("local:"))
-        })
         && let Some(samples) = session.sample_library()
+        && samples.manifests_pending() > 0
     {
         samples.wait_until_idle_cancellable(Duration::from_secs(5), || {
             cancellation.load(Ordering::Relaxed)

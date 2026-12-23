@@ -3016,6 +3016,42 @@ mod tests {
             assert!(!check.is_ok());
         }
 
+        /// The map of a server takes its time, and the check waits for it.
+        #[test]
+        fn check_reports_a_misspelled_sound_of_a_served_bank() {
+            use std::io::{Read, Write};
+
+            let server = std::net::TcpListener::bind("127.0.0.1:0").expect("server");
+            let origin = format!("http://{}", server.local_addr().expect("address"));
+            let mut session = session_with_sample_origin(&origin);
+            let library = Arc::new(SampleLibrary::empty());
+            session.samples = Some(Arc::clone(&library));
+            std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().expect("request");
+                stream.read(&mut [0; 4096]).expect("request read");
+                std::thread::sleep(Duration::from_millis(200));
+                let map = r#"{"kick":["kick.wav"]}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{map}",
+                    map.len()
+                )
+                .expect("answer");
+            });
+            let check = check_score(
+                &format!(
+                    "samples('{origin}/check-{}.json'); s(\"kik\")",
+                    std::process::id()
+                ),
+                Language::Strudel,
+                Some(&library),
+                &mut session,
+                &AtomicBool::new(false),
+            );
+            let messages: Vec<_> = check.diagnostics.iter().map(|said| &said.message).collect();
+            assert_eq!(messages, ["unknown sound \"kik\" - did you mean \"kick\"?"]);
+        }
+
         #[test]
         fn check_accepts_a_sound_in_the_granted_local_folder() {
             let (_folder, mut session, library) = local_session(true);
