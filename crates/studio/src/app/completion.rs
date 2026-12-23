@@ -363,14 +363,16 @@ impl App {
         // chord's colon is not its own (`G:7b9` voices nothing), so that
         // token stops where the word does.
         let sound = matches!(role, Some(StringRole::Sound | StringRole::Scale));
-        // A colon with a word on both sides. The caret after a colon stands
-        // where the word is typed.
+        // A colon with a word on both sides, or the hyphen of a scale name:
+        // `C:half-whole:diminished`. The caret after one stands where the
+        // word is typed.
         let joins = |at: usize| {
-            sound
-                && bytes.get(at) == Some(&b':')
-                && at > inside
-                && word_at(at - 1)
-                && (at + 1 == caret.0 || word_at(at + 1))
+            let joint = match bytes.get(at) {
+                Some(b':') => sound,
+                Some(b'-') => role == Some(StringRole::Scale),
+                _ => false,
+            };
+            joint && at > inside && word_at(at - 1) && (at + 1 == caret.0 || word_at(at + 1))
         };
         let mut from = caret.0;
         while from > inside && (word_at(from - 1) || joins(from - 1)) {
@@ -2073,15 +2075,23 @@ mod tests {
                 app.editor().source()
             );
 
-            // The name of a scale can have colons of its own.
-            seed(&mut app, "$: n(0).scale(\"C4:minor:pent|atonic\")");
-            press(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
-            let panel = app.reference_panel.as_ref().expect("Ctrl+D answered");
-            assert_eq!(panel.scale_query, "");
-            assert_eq!(
-                panel.selected_scale().as_deref(),
-                Some("C:minor:pentatonic")
-            );
+            // The name of a scale can have colons and hyphens of its own.
+            for (score, scale) in [
+                (
+                    "$: n(0).scale(\"C4:minor:pent|atonic\")",
+                    "C:minor:pentatonic",
+                ),
+                (
+                    "$: n(0).scale(\"C4:ha|lf-whole:diminished\")",
+                    "C:half-whole:diminished",
+                ),
+            ] {
+                seed(&mut app, score);
+                press(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
+                let panel = app.reference_panel.as_ref().expect("Ctrl+D answered");
+                assert_eq!(panel.scale_query, "");
+                assert_eq!(panel.selected_scale().as_deref(), Some(scale));
+            }
         }
 
         /// Ctrl+D asks about the call the caret is in, and no other.
