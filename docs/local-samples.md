@@ -124,6 +124,9 @@ with an entry outside the grant is refused as a whole: none of its banks
 load, and the refusal names the entry. The map must be 4 MiB or less. A map
 from the network cannot read local files.
 
+A map can name a file that does not exist. The other files of the map play,
+and `rustel check` names the missing file when a note asks for it.
+
 ## How a folder becomes banks
 
 ```text
