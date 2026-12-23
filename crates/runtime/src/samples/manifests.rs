@@ -88,7 +88,10 @@ impl ManifestContext {
                             return self.register_score_custom_value(
                                 &map,
                                 base,
-                                Some(EntryBase::Local(&folder)),
+                                Some(EntryBase::Local {
+                                    folder: &folder,
+                                    prefix: "",
+                                }),
                                 access,
                                 depth + 1,
                                 budget,
@@ -157,14 +160,14 @@ impl ManifestContext {
                 let written_base = base
                     .filter(|base| !base.is_empty())
                     .or(map_base.filter(|base| !base.is_empty()));
+                let own_base = fallback_base.unwrap_or(EntryBase::Web(""));
                 let expanded_base;
-                let effective_base = match (written_base, fallback_base) {
-                    (None, Some(EntryBase::Local(folder))) => EntryBase::Local(folder),
-                    (Some(written), _) | (None, Some(EntryBase::Web(written))) => {
+                let effective_base = match (written_base, own_base) {
+                    (None, EntryBase::Local { .. }) => own_base,
+                    (Some(written), _) | (None, EntryBase::Web(written)) => {
                         expanded_base = expand_base(written);
-                        EntryBase::Web(&expanded_base)
+                        own_base.with_written(&expanded_base)
                     }
-                    (None, None) => EntryBase::Web(""),
                 };
                 let mut staged = Vec::new();
                 staged
@@ -183,8 +186,11 @@ impl ManifestContext {
                     let entry_base = entry
                         .get("_base")
                         .and_then(serde_json::Value::as_str)
+                        .filter(|base| !base.is_empty())
                         .map(expand_base);
-                    let base = entry_base.as_deref().map_or(effective_base, EntryBase::Web);
+                    let base = entry_base
+                        .as_deref()
+                        .map_or(effective_base, |written| own_base.with_written(written));
                     match parse_score_bank(entry, base, access, &mut sources)? {
                         Some(bank) => staged.push((name.clone(), bank)),
                         None => unsupported

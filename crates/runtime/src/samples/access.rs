@@ -856,10 +856,29 @@ fn is_web_address(entry: &str) -> bool {
 pub(super) enum EntryBase<'a> {
     /// An address prefix such as `https://example.com/kits/`.
     Web(&'a str),
-    /// A folder beneath the local root, for a map read from that root.
-    /// Only a map read with `local:` gets one, so a fetched map never
-    /// reaches local files.
-    Local(&'a str),
+    /// A folder beneath the local root, for a map read from that root, and
+    /// the path that a `_base` puts in front of each entry. Only a map read
+    /// with `local:` gets one, so a fetched map never reaches local files.
+    Local { folder: &'a str, prefix: &'a str },
+}
+
+impl<'a> EntryBase<'a> {
+    /// The base of a map that names `written` as its base, such as with
+    /// `_base`. In a map read with `local:`, a base with no scheme is a path,
+    /// as its entries are.
+    pub(super) fn with_written(self, written: &'a str) -> Self {
+        match self {
+            Self::Local { folder, .. }
+                if Url::parse(written) == Err(url::ParseError::RelativeUrlWithoutBase) =>
+            {
+                Self::Local {
+                    folder,
+                    prefix: written,
+                }
+            }
+            _ => Self::Web(written),
+        }
+    }
 }
 
 fn approve_score_url(
@@ -877,8 +896,10 @@ fn approve_score_url(
         .try_reserve(1)
         .map_err(|_| "not enough host memory for sample sources".to_owned())?;
     let (url, source_access) = match base {
-        EntryBase::Local(folder) if !is_web_address(file) => access.approve_local(folder, file)?,
-        EntryBase::Local(_) => access.approve_remote(file)?,
+        EntryBase::Local { folder, prefix } if !is_web_address(file) => {
+            access.approve_local(folder, &join_url(prefix, file))?
+        }
+        EntryBase::Local { .. } => access.approve_remote(file)?,
         EntryBase::Web(base) => access.approve_remote(&join_url(base, file))?,
     };
     sources.push((url.clone(), source_access));

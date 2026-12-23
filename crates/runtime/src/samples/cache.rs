@@ -2859,7 +2859,6 @@ mod tests {
             let _ = std::fs::remove_file(&outside);
         }
 
-        #[cfg(unix)]
         #[test]
         fn local_score_sample_maps_read_files_beneath_the_granted_root() {
             let root = test_cache_base("score-local-maps");
@@ -2876,8 +2875,21 @@ mod tests {
             .expect("nested map");
             std::fs::write(root.join("q2.json"), r#"{"top": "sets/sub/kick.wav"}"#)
                 .expect("root map");
+            std::fs::write(
+                root.join("sets/based.json"),
+                r#"{"_base": "./sub/", "based": "kick.wav",
+                    "bank": {"_base": "/sets/sub/", "c3": "kick.wav"}}"#,
+            )
+            .expect("map with a base");
+            std::fs::write(root.join("bare.json"), r#"{"argued": "kick.wav"}"#)
+                .expect("map for a written base");
             std::fs::write(root.join("escape.json"), r#"{"out": "../outside.wav"}"#)
                 .expect("escaping map");
+            std::fs::write(
+                root.join("sets/up.json"),
+                r#"{"_base": "../sets/sub/", "up": "kick.wav"}"#,
+            )
+            .expect("map with an escaping base");
             std::fs::write(root.join("sets/self.json"), r#"{"self": "."}"#).expect("folder map");
             std::fs::write(
                 root.join("sets/host.json"),
@@ -2888,9 +2900,14 @@ mod tests {
             let mut access = ScoreSampleAccess::denied();
             access.permit_local_root(&root).expect("local root");
             let library = empty_library();
-            for source in [r#""local:sets/sub/q.json/""#, r#""local:q2.json""#] {
+            for (source, base) in [
+                (r#""local:sets/sub/q.json/""#, None),
+                (r#""local:q2.json""#, None),
+                (r#""local:sets/based.json""#, None),
+                (r#""local:bare.json""#, Some("sets/sub/")),
+            ] {
                 library
-                    .register_score_custom(source, None, &access)
+                    .register_score_custom(source, base, &access)
                     .expect(source);
             }
             let kick = format!(
@@ -2898,12 +2915,16 @@ mod tests {
                 root.file_name().unwrap().to_str().unwrap()
             );
             let custom = library.custom.read().expect("custom banks");
-            for name in ["near", "far", "top"] {
+            for name in ["near", "far", "top", "based", "argued"] {
                 let Some(Bank::Array(urls)) = custom.get(name) else {
                     panic!("{name} was not an array bank");
                 };
                 assert!(urls[0].ends_with(&kick), "{name}: {urls:?}");
             }
+            let Some(Bank::Notes(notes)) = custom.get("bank") else {
+                panic!("bank was not a note bank");
+            };
+            assert!(notes[0].1[0].ends_with(&kick), "{notes:?}");
             let Some(Bank::Array(urls)) = custom.get("sharp") else {
                 panic!("sharp was not an array bank");
             };
@@ -2914,6 +2935,7 @@ mod tests {
                 r#""local:escape.json""#,
                 r#""local:sets/self.json""#,
                 r#""local:sets/host.json""#,
+                r#""local:sets/up.json""#,
                 r#""local:sets/../q2.json""#,
                 r#""local:/q2.json""#,
                 // Only a map read from the root reads files in it.
