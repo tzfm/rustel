@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::{AudioBackend, OnsetEvent};
 
+/// The frames of one block. A render asks the backend for whole blocks, also
+/// where it ends inside one: a room convolves whole blocks, so a short last
+/// block would lose its reverb.
+const BLOCK: usize = 128;
+
 /// Buffer size for WAV file writes so each 128-frame block does not trigger
 /// an OS write syscall.
 const WAV_WRITE_BUFFER_BYTES: usize = 256 * 1024;
@@ -51,13 +56,12 @@ pub fn render_pcm_events_until(
     backend.reset();
     let mut events = events.into_iter().peekable();
     let mut pcm = vec![0.0f32; frames * 2];
-    const BLOCK: usize = 128;
-    let mut offset = 0usize;
-    while offset < frames {
+    let mut block = [0.0f32; BLOCK * 2];
+    for (index, kept) in pcm.chunks_mut(BLOCK * 2).enumerate() {
         if stop() {
             return Err(RENDER_CANCELLED.to_owned());
         }
-        let admit_before = offset
+        let admit_before = (index * BLOCK)
             .saturating_add((sample_rate as usize / 10).max(1))
             .saturating_add(2 * BLOCK) as u64;
         while events
@@ -68,9 +72,8 @@ pub fn render_pcm_events_until(
             backend.prepare_note(&event)?;
             backend.note(event);
         }
-        let count = (frames - offset).min(BLOCK);
-        backend.process_block(&mut pcm[offset * 2..(offset + count) * 2], count);
-        offset += count;
+        backend.process_block(&mut block, BLOCK);
+        kept.copy_from_slice(&block[..kept.len()]);
     }
     Ok(pcm)
 }
@@ -537,7 +540,6 @@ fn write_render_wav_events_inner(
     mut stems: Option<&mut StemTracks>,
 ) -> Result<usize, String> {
     const CHANNELS: u16 = 2;
-    const BLOCK: usize = 128;
     let RenderControl {
         mut observer,
         cancelled,
@@ -657,10 +659,10 @@ fn write_render_wav_events_inner(
         let input_count = (frames - offset + skip).min(BLOCK);
         let render_count = input_count.min(rendered_frames.saturating_sub(input_offset));
         if render_count > 0 {
-            backend.process_block(&mut pcm[..render_count * CHANNELS as usize], render_count);
+            backend.process_block(&mut pcm, BLOCK);
         }
-        // Flush delayed frames with silence, without rendering extra music
-        // beyond the requested end. The backend still sees its usual blocks.
+        // Flush delayed frames with silence, without keeping music beyond the
+        // requested end.
         pcm[render_count * CHANNELS as usize..input_count * CHANNELS as usize].fill(0.0);
         input_offset += input_count;
         if let Some(steps) = fader {
@@ -1365,8 +1367,12 @@ mod export_limiter_tests {
             self.frames = 0;
         }
         fn note(&mut self, _: OnsetEvent) {}
+        /// Loud past the end of the signal: a frame kept from there shows.
         fn process_block(&mut self, out: &mut [f32], frames: usize) {
-            out.copy_from_slice(&self.pcm[self.frames * 2..(self.frames + frames) * 2]);
+            let rest = &self.pcm[(self.frames * 2).min(self.pcm.len())..];
+            let count = rest.len().min(out.len());
+            out[..count].copy_from_slice(&rest[..count]);
+            out[count..].fill(0.9);
             self.frames += frames;
         }
         fn preroll_frames(&self) -> usize {
@@ -1419,7 +1425,11 @@ mod export_limiter_tests {
                     WavSampleFormat::Float32,
                 )
                 .unwrap();
-                assert_eq!(backend.frames, frames + preroll, "no extra music rendered");
+                assert_eq!(
+                    backend.frames,
+                    (frames + preroll).next_multiple_of(BLOCK),
+                    "whole blocks, and none past the end"
+                );
                 assert_eq!(bytes, frames * 8);
                 let wav = std::fs::read(&path).unwrap();
                 assert_eq!(wav.len(), 44 + bytes);
@@ -1664,6 +1674,59 @@ mod stems_tests {
             control,
             WavSampleFormat::Float32,
         )
+    }
+
+    /// The room plays up to the last frame of a render that ends inside a
+    /// block, as a longer render plays it there. The last frames were once
+    /// dry, in the file, in its stem and in memory.
+    #[test]
+    fn a_render_that_ends_inside_a_block_keeps_its_room() {
+        let dir = std::env::temp_dir().join(format!("rustel-room-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let hit = || {
+            OnsetEvent::new(0, 440.0, 0.5, 0.01).with_controls(OscillatorControls {
+                orbit: 0,
+                reverb: Some(crate::ReverbControls {
+                    wet: 1.0,
+                    size_secs: 1.0,
+                    fade_secs: 0.1,
+                    lp_start_hz: 15_000.0,
+                    lp_end_hz: 1_000.0,
+                    ir: None,
+                }),
+                ..Default::default()
+            })
+        };
+        let render = |frames: usize| {
+            let mut backend = ScalarBackend::prepared(48_000, 16).expect("backend");
+            backend.capture_stems();
+            let memory = render_pcm_events(&mut backend, 48_000, frames, [hit()]).expect("render");
+            let path = dir.join(frames.to_string()).join("bounce.wav");
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            write_stems_wav_events_controlled(
+                &path,
+                &mut backend,
+                48_000,
+                frames,
+                [hit()],
+                RenderControl::default(),
+                WavSampleFormat::Float32,
+            )
+            .expect("stems bounce");
+            let files =
+                ["main.wav", "0.wav"].map(|file| float_wav(&stems_folder(&path).join(file)));
+            (memory, files)
+        };
+        let end = 40 * BLOCK + 55;
+        let (memory, files) = render(end);
+        let (longer, longer_files) = render(41 * BLOCK);
+        assert!(memory[40 * BLOCK * 2..].iter().any(|sample| *sample != 0.0));
+        assert!(memory == longer[..end * 2], "in memory");
+        for (file, longer) in files.iter().zip(&longer_files) {
+            assert!(*file == longer[..end * 2], "in a file");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The stems are tapped before the limiter, so a limiter on the main
