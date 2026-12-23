@@ -696,6 +696,46 @@ fn assert_plays_as(rows: &[(&str, &str)]) {
     }
 }
 
+/// The pairs of a list are arguments of their own, as `[3, "bd"]` is.
+#[test]
+fn tidal_list_functions_take_pairs() {
+    assert_plays_as(&[
+        (
+            r#"d1 $ s $ timeCat [(3, "bd*2"), (1, "sd")]"#,
+            r#"$: s(timeCat([3, "bd*2"], [1, "sd"]))"#,
+        ),
+        (
+            r#"d1 $ s $ s_cat [(3, "bd*2"), (1, "sd")]"#,
+            r#"$: s(s_cat([3, "bd*2"], [1, "sd"]))"#,
+        ),
+        (
+            r#"d1 $ seg 4 $ wchoose [(s "bd", 3), (s "sd", 1)]"#,
+            r#"$: wchoose([s("bd"), 3], [s("sd"), 1]).seg(4)"#,
+        ),
+        (
+            r#"d1 $ wrandcat [(s "bd*3", 3), (s "sd", 1)]"#,
+            r#"$: wrandcat([s("bd*3"), 3], [s("sd"), 1])"#,
+        ),
+        (
+            r#"d1 $ arrange [(1, s "bd*2"), (1, s "sd")]"#,
+            r#"$: arrange([1, s("bd*2")], [1, s("sd")])"#,
+        ),
+        (
+            r#"d1 $ seqPLoop [(0, 1, s "bd*2"), (1, 2, s "sd")]"#,
+            r#"$: seqPLoop([0, 1, s("bd*2")], [1, 2, s("sd")])"#,
+        ),
+        (
+            r#"d1 $ slowcatPrime [s "bd*2", s "sd"]"#,
+            r#"$: slowcatPrime(s("bd*2"), s("sd"))"#,
+        ),
+        // A list of functions stays one argument, and the pattern follows it.
+        (
+            r#"d1 $ superimpose [fast 2, fast 3] $ s "bd""#,
+            r#"$: s("bd").superimpose(x => x.fast(2), x => x.fast(3))"#,
+        ),
+    ]);
+}
+
 /// `pick` and `squeeze` wait for their second argument, in both languages.
 #[test]
 fn a_pick_can_get_its_arguments_one_at_a_time() {

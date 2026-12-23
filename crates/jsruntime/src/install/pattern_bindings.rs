@@ -123,6 +123,24 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
 /// rewrote it), so this sees only the single-quoted form the docs use.
 pub(super) const LITERAL_STRING_CONTROLS: &[&str] = &["byteBeatExpression", "bbexpr", "bb"];
 
+/// The step functions under their older names, each with the name it has now.
+pub(super) const OLD_STEP_NAMES: [(&str, &str); 14] = [
+    ("timeCat", "stepcat"),
+    ("s_cat", "stepcat"),
+    ("s_taper", "shrink"),
+    ("s_taperlist", "shrinklist"),
+    ("s_add", "take"),
+    ("s_alt", "stepalt"),
+    ("s_polymeter", "polymeter"),
+    ("s_sub", "drop"),
+    ("s_expand", "expand"),
+    ("s_extend", "extend"),
+    ("s_contract", "contract"),
+    ("s_tour", "tour"),
+    ("s_zip", "zip"),
+    ("steps", "pace"),
+];
+
 fn hr_value_opt_pat<F>(f: F) -> F
 where
     F: for<'js> Fn(
@@ -354,22 +372,7 @@ pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Res
     // share identity and do not acquire private `_alias` methods.
     // In particular, registering `steps` would overwrite the real
     // `_steps` accessor with a raw method.
-    for (alias, canonical) in [
-        ("timeCat", "stepcat"),
-        ("s_cat", "stepcat"),
-        ("s_taper", "shrink"),
-        ("s_taperlist", "shrinklist"),
-        ("s_add", "take"),
-        ("s_alt", "stepalt"),
-        ("s_polymeter", "polymeter"),
-        ("s_sub", "drop"),
-        ("s_expand", "expand"),
-        ("s_extend", "extend"),
-        ("s_contract", "contract"),
-        ("s_tour", "tour"),
-        ("s_zip", "zip"),
-        ("steps", "pace"),
-    ] {
+    for (alias, canonical) in OLD_STEP_NAMES {
         let value: rquickjs::Value = globals.get(canonical).map_err(|error| error.to_string())?;
         globals
             .set(alias, value)

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
 
-use super::pattern_bindings::LITERAL_STRING_CONTROLS;
+use super::pattern_bindings::{LITERAL_STRING_CONTROLS, OLD_STEP_NAMES};
 use super::*;
 
 /// How a call reads one argument. The default is a pattern.
@@ -101,6 +101,11 @@ fn entry(name: &str) -> Option<&'static ReferenceEntry> {
                 }
             }
         }
+        for (old, name) in OLD_STEP_NAMES {
+            if let Some(&entry) = entries.get(name) {
+                entries.entry(old).or_insert(entry);
+            }
+        }
         entries
     });
     entries.get(name).copied()
@@ -173,6 +178,15 @@ pub(super) fn declared_arguments(name: &str) -> Option<usize> {
         usize::MAX
     } else {
         positional(parameters).count()
+    })
+}
+
+/// Whether the library function `name` joins any number of patterns, as
+/// `stack(a, b)`. `superimpose` takes functions, and then its pattern.
+pub(super) fn joins_patterns(name: &str) -> bool {
+    entry(name).is_some_and(|entry| match entry.params {
+        [only] => repeats(only) && !Reading::declared(only.r#type).value,
+        _ => false,
     })
 }
 

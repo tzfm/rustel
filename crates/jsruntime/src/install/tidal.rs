@@ -22,38 +22,12 @@ use crate::surface::{BuiltinGlobal, prove_builtin_global};
 use super::native_surface::plugin_from_words;
 use super::notation::{
     Reading, ScoreCall, clone_scope, constant, declared_arguments, first_value, holds,
-    holds_controls, is_controls, new_scope, reading,
+    holds_controls, is_controls, joins_patterns, new_scope, reading,
 };
 use super::*;
 
 const MAX_TIDAL_EVAL_DEPTH: usize = 128;
 const MAX_TIDAL_RANGE_ITEMS: usize = 1024;
-
-const LIST_FNS: &[&str] = &[
-    "stack",
-    "stackLeft",
-    "stackRight",
-    "stackCenter",
-    "stackCentre",
-    "stackRepeat",
-    "polymeter",
-    "pm",
-    "polyrhythm",
-    "pr",
-    "cat",
-    "slowcat",
-    "fastcat",
-    "seq",
-    "sequence",
-    "timecat",
-    "choose",
-    "chooseCycles",
-    "randcat",
-    "stepcat",
-    "stepalt",
-    "zip",
-    "tour",
-];
 
 /// The lane helpers `initTidal()` installs as globals, and Tidal reads.
 pub const LANE_NAMES: [&str; 16] = [
@@ -230,8 +204,8 @@ impl_callable_js_class!(TidalOpFn<'js>, "TidalOpFn", |this, params| {
     }
 });
 
-/// Adapts variadic Strudel list combinators (`stack`, `cat`, ...) to Haskell's
-/// single list-argument convention (`stack [a, b]`).
+/// A library function that joins any number of patterns, as `stack(a, b)`.
+/// Tidal gives it one list, as `stack [a, b]`.
 #[derive(Trace, JsLifetime)]
 struct TidalListAdapter<'js> {
     target: Function<'js>,
@@ -986,7 +960,7 @@ fn eval_get<'js>(
             rquickjs::Exception::throw_reference(ctx, &format!("tidal: unknown identifier {name}"))
         });
     }
-    if LIST_FNS.contains(&name)
+    if joins_patterns(name)
         && let Some(target) = value.as_function().cloned()
     {
         return Ok(
