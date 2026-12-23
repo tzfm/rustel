@@ -7,9 +7,34 @@ pub(super) struct DefaultLibrary {
     unread_set: Option<String>,
 }
 
-/// Gives the library that a duration lookup reads. A default library that
-/// waits for its first use starts here.
-pub(super) type LookupLibrary = std::rc::Rc<dyn Fn() -> Result<Option<Arc<SampleLibrary>>, String>>;
+/// Where a duration lookup leaves the default library that it started.
+pub(super) type StartedLibrary = std::rc::Rc<std::cell::RefCell<Option<DefaultLibrary>>>;
+
+/// The library that a duration lookup reads.
+pub(super) enum LookupLibrary {
+    /// The one of the session, if it has one.
+    Own(Option<Arc<SampleLibrary>>),
+    /// The default library, which waits for its first use, and what starts it.
+    Waiting(
+        Box<dyn Fn() -> Result<DefaultLibrary, String>>,
+        StartedLibrary,
+    ),
+}
+
+impl LookupLibrary {
+    fn get(&self) -> Result<Option<Arc<SampleLibrary>>, String> {
+        match self {
+            Self::Own(library) => Ok(library.clone()),
+            Self::Waiting(start, started) => {
+                let mut started = started.borrow_mut();
+                if started.is_none() {
+                    *started = Some(start()?);
+                }
+                Ok(started.as_ref().map(|default| default.library.clone()))
+            }
+        }
+    }
+}
 
 impl Session {
     /// Start the manifest-verified default sample library.
@@ -64,7 +89,7 @@ impl Session {
     /// Keeps the default library that a duration lookup of the script that
     /// just ran started.
     pub(super) fn keep_started_library(&mut self) {
-        if let Some(started) = self.started_library.take() {
+        if let Some(started) = self.started_library.get().and_then(|slot| slot.take()) {
             self.adopt_default_library(started);
         }
     }
@@ -426,18 +451,10 @@ impl Session {
 
     pub(super) fn lookup_library(&self) -> LookupLibrary {
         if self.samples.is_some() || self.default_samples_on_demand == DefaultSamplesOnDemand::Off {
-            let library = self.samples.clone();
-            return std::rc::Rc::new(move || Ok(library.clone()));
+            return LookupLibrary::Own(self.samples.clone());
         }
-        let start = self.default_library();
-        let started = self.started_library.clone();
-        std::rc::Rc::new(move || {
-            let mut started = started.borrow_mut();
-            if started.is_none() {
-                *started = Some(start()?);
-            }
-            Ok(started.as_ref().map(|default| default.library.clone()))
-        })
+        let started = self.started_library.get_or_init(Default::default);
+        LookupLibrary::Waiting(Box::new(self.default_library()), started.clone())
     }
 
     pub(super) fn install_sample_duration_lookup(
@@ -455,7 +472,7 @@ impl Session {
                     );
                 }
                 let deadline = std::time::Duration::from_secs(5);
-                if let Some(lib) = library()? {
+                if let Some(lib) = library.get()? {
                     for (map_json, base) in staged_samples {
                         lib.register_score_custom(map_json, base.as_deref(), &access)?;
                     }

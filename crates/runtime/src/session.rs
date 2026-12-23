@@ -1248,8 +1248,9 @@ pub struct Session {
     samples: Option<std::sync::Arc<crate::samples::SampleLibrary>>,
     /// What starts the default sample library while it waits for its first use.
     default_samples_on_demand: DefaultSamplesOnDemand,
-    /// The default library that a duration lookup of the running script started.
-    started_library: std::rc::Rc<std::cell::RefCell<Option<assets::DefaultLibrary>>>,
+    /// The default library that a duration lookup of the running script
+    /// started. Made when such a library waits.
+    started_library: OnceCell<assets::StartedLibrary>,
     /// The orchestra store of this session, made at the first use: a score
     /// with no orchestra pays for none.
     csound: OnceCell<crate::csound::State>,
@@ -1521,7 +1522,7 @@ impl Session {
             last_play_iterations: 0,
             samples: None,
             default_samples_on_demand: DefaultSamplesOnDemand::Off,
-            started_library: Default::default(),
+            started_library: OnceCell::new(),
             csound: OnceCell::new(),
             websocket_hub: None,
             import_sources: std::collections::BTreeMap::new(),
