@@ -338,8 +338,7 @@ impl StudioEngine {
     /// plugin copies of the edit build while its sounds load.
     pub fn hold_update(&mut self, source: &str, language: Language, rewind: bool) -> bool {
         if !self.waits_for_sounds()
-            || self.live.is_none()
-            || self.is_stopping()
+            || self.next_score_starts()
             || self.start_is_held()
             // One update waits at a time, so this part plays at once and
             // its sounds join as they load.

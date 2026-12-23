@@ -4,7 +4,8 @@ impl StudioEngine {
     // ---- takes ---------------------------------------------------------
 
     /// Start writing the final mix to `path`. With nothing playing the
-    /// device is opened on a silent score first, so the take starts now.
+    /// output opens parked, as a Stop leaves it: the take starts now, and the
+    /// next score still starts the transport.
     /// Returns the path the writer opened: `path`, or `path` with `-2`,
     /// `-3`... when it is taken.
     pub fn start_recording(
@@ -25,18 +26,14 @@ impl StudioEngine {
             ));
         }
         if self.live.is_none() {
-            self.start_silence()?;
+            self.open_piano_output()?;
         }
-        let live = self.live.as_mut().expect("device opened");
-        // A preview may have opened this otherwise-idle transport. Recording
-        // takes ownership now, so the preview horizon must not retire it.
-        live.audition_owned = false;
-        let sample_rate = live.device.sample_rate();
+        let device = self.audio_device().expect("output opened");
+        let sample_rate = device.sample_rate();
         let writer = TakeWriter::start(path, sample_rate)
             .map_err(|error| RuntimeError::Message(format!("cannot record: {error}")))?;
         let opened = writer.path().to_path_buf();
-        let capture = live
-            .device
+        let capture = device
             .start_recording_capture()
             .map_err(|error| RuntimeError::Message(format!("cannot record: {error}")))?;
         self.recording = Some(Recording {

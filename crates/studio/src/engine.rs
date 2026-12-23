@@ -1476,8 +1476,8 @@ pub struct StudioEngine {
     /// `None` once a tab has left and none does.
     played_text: Option<String>,
     /// Whether the transport has yet to install the performer's score: it
-    /// may have opened on the silence or the snippet a preview or a take
-    /// plays over, and the first install that is no preview starts it.
+    /// may have opened on the silence or the snippet of a preview, and the
+    /// first install that is no preview starts it.
     awaiting_score: bool,
     /// [`Self::played_by_score`] and [`Self::played_by_text`] as they stood
     /// before a snippet was previewed under the set, while the snippet is

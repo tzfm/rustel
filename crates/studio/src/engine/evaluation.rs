@@ -131,18 +131,27 @@ impl StudioEngine {
         self.session.set_replacement_headroom_floor(floor);
     }
 
+    /// Whether the next score starts the transport from cycle zero: nothing
+    /// plays, the last score rings out, or a preview plays alone.
+    pub(super) fn next_score_starts(&self) -> bool {
+        self.live.is_none()
+            || self.is_stopping()
+            || (self.awaiting_score && !self.next_install.preview)
+    }
+
     fn evaluate_guarded_inner(
         &mut self,
         source: &str,
         language: Language,
         cancelled: impl Fn() -> bool,
     ) -> Result<StudioInstall, RuntimeError> {
-        // Evaluating while a tail is still ringing out means "play this
-        // now": finish the stop at once and start fresh from cycle zero.
-        if self.is_stopping() {
-            let _ = self.stop(self.config.stop_timeout);
-        }
-        if self.live.is_none() {
+        if self.next_score_starts() {
+            // Evaluating while a tail is still ringing out, or over a preview
+            // alone, means "play this now": finish the stop at once and start
+            // fresh from cycle zero.
+            if self.live.is_some() {
+                let _ = self.stop(self.config.stop_timeout);
+            }
             self.session.transport().start();
             if cancelled() {
                 self.session.transport().stop();
@@ -843,8 +852,8 @@ impl StudioEngine {
         self.played_by_score.clone_from(&self.played_by_text);
     }
 
-    /// Open the output on silence, for a preview or a take while nothing
-    /// plays. Silence is no score of the performer's, so what the last one
+    /// Open the output on silence, for a preview while nothing plays.
+    /// Silence is no score of the performer's, so what the last one
     /// sounded stays kept for it. It is of no scene either: it installs in
     /// [`rustel_runtime::PREVIEW_DOCUMENT`], and the document mark stays.
     pub(super) fn start_silence(&mut self) -> Result<(), RuntimeError> {

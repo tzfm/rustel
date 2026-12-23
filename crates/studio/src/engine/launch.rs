@@ -78,7 +78,7 @@ impl StudioEngine {
         unit_cycles: f64,
         rewind: bool,
     ) -> Result<Option<LaunchInfo>, RuntimeError> {
-        if self.live.is_none() || self.is_stopping() {
+        if self.next_score_starts() {
             self.pending_launch = None;
             self.recent_rewind = None;
             return Ok(None);
