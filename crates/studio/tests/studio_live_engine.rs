@@ -4230,9 +4230,12 @@ fn a_stop_during_a_slow_evaluation_sends_nothing_the_shield_held() {
     let error = engine
         .evaluate("while (true) {}", Language::Strudel)
         .expect_err("the stop cancels the save");
-    let stopped = unix_now();
     stopper.join().expect("the stop was asked for");
     assert_eq!(error.kind(), "cancelled");
+    // The first turn after the cancelled save hushes the set.
+    let hushing = engine.tick(accepted_update).expect("the hushing tick");
+    let hushed = unix_now();
+    assert!(matches!(hushing, StudioTick::Stopping));
     let settling = Instant::now();
     while settling.elapsed() < Duration::from_millis(1_500) {
         let tick = engine.tick(accepted_update).expect("a stopping tick");
@@ -4256,14 +4259,16 @@ fn a_stop_during_a_slow_evaluation_sends_nothing_the_shield_held() {
     engine.stop(timeout);
     ports.settle();
 
-    let late_ons: Vec<f64> = onsets_where(&note_ons(&ports.midi), outgoing)
+    let [(_, note_ons), ..] = ports.onsets();
+    let late_ons: Vec<f64> = onsets_where(&note_ons, outgoing)
         .into_iter()
-        .map(|at| at - stopped)
+        .map(|due| due - hushed)
         .filter(|past| *past > HALF_STEP)
         .collect();
     assert!(
         late_ons.is_empty(),
-        "outgoing note-ons started {late_ons:.3?}s after the stop"
+        "outgoing note-ons were due {late_ons:.3?}s after the hush ({})",
+        ports.receipt_delays()
     );
     for (what, onsets) in ports.onsets() {
         let carried: Vec<f64> = onsets_where(&onsets, outgoing)
