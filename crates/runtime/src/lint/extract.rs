@@ -488,6 +488,20 @@ pub struct NamedSound {
     pub banks: Vec<String>,
 }
 
+impl NamedSound {
+    /// The names the voice looks the sound up by: one for each machine of
+    /// its bank, else its own.
+    pub fn spellings(&self) -> Vec<String> {
+        if self.banks.is_empty() {
+            return vec![self.name.clone()];
+        }
+        self.banks
+            .iter()
+            .map(|bank| rustel_voice::banked_name(bank, &self.name))
+            .collect()
+    }
+}
+
 /// The links applying to `literal` in `code`, computed once using a prebuilt
 /// paren index so callers can inspect both banks and external outputs.
 pub(super) fn literal_applied_links(
@@ -631,27 +645,56 @@ pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::
 /// another instrument plays and a bank named by anything but a quoted string
 /// name nothing here; nor do rests, numbers and the input `in`.
 pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
+    let words = sample_words(source).into_iter();
+    let live = words.filter(|word| !word.muted && !word.impulse);
+    live.map(|word| word.sound).collect()
+}
+
+/// Every sample the code names, in the order written: the sounds, and the
+/// impulse responses of `ir`, which no bank renames. A muted lane counts,
+/// and the rest is read as in [`live_sound_names`].
+pub fn named_samples(source: &str) -> Vec<NamedSound> {
+    let words = sample_words(source).into_iter();
+    words.map(|word| word.sound).collect()
+}
+
+/// A word of the code that names a sample.
+struct SampleWord {
+    sound: NamedSound,
+    /// It names the impulse response of a reverb.
+    impulse: bool,
+    /// The lane of the word has a mute.
+    muted: bool,
+}
+
+/// Each word of the code that names a sample, in the order written.
+fn sample_words(source: &str) -> Vec<SampleWord> {
     let code = code_only(source);
     let parens = scan::ParenIndex::new(&code);
     let lines = LineSpans::new(&code);
     let mut named = Vec::new();
     for literal in string_literals(source) {
-        if !matches!(literal_role(source, &literal), Some("s" | "sound"))
-            || in_muted_lane(&code, &parens, &lines, literal.content.start)
-        {
-            continue;
-        }
+        let impulse = match literal_role(source, &literal) {
+            Some("s" | "sound") => false,
+            Some("ir" | "iresponse") => true,
+            _ => continue,
+        };
         let links = literal_applied_links(&code, &parens, &literal);
         if links_play_elsewhere(&code, &links) {
             continue;
         }
-        let (banks, banked_opaquely) = banks_from_links(source, &code, &links);
+        let (banks, banked_opaquely) = if impulse {
+            (Vec::new(), false)
+        } else {
+            banks_from_links(source, &code, &links)
+        };
         let Some(words) = mini_words_of(&source[literal.content.clone()]) else {
             continue;
         };
         if banked_opaquely {
             continue;
         }
+        let muted = in_muted_lane(&code, &parens, &lines, literal.content.start);
         for word in words {
             let mut parts = word.text.split(':');
             let head = parts.next().unwrap_or_default();
@@ -663,10 +706,14 @@ pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
                 .and_then(|index| index.parse::<f64>().ok())
                 .filter(|n| n.is_finite())
                 .unwrap_or(0.0);
-            named.push(NamedSound {
-                name: head.to_owned(),
-                n,
-                banks: banks.clone(),
+            named.push(SampleWord {
+                sound: NamedSound {
+                    name: head.to_owned(),
+                    n,
+                    banks: banks.clone(),
+                },
+                impulse,
+                muted,
             });
         }
     }

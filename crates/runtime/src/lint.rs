@@ -2039,8 +2039,8 @@ mod tests;
 
 pub use extract::{
     Blanked, MiniWord, NamedPlugin, NamedSound, applied_bank, blanked_at, callee_before, code_only,
-    live_plugins, live_sound_names, mini_words_of, rejection, rejection_of, rejection_with,
-    statement_around,
+    live_plugins, live_sound_names, mini_words_of, named_samples, rejection, rejection_of,
+    rejection_with, statement_around,
 };
 pub(crate) use extract::{Literal, callee_after, string_literals};
 

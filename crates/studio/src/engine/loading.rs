@@ -214,16 +214,7 @@ impl StudioEngine {
             return followed;
         }
         for sound in rustel_runtime::lint::live_sound_names(source) {
-            let spellings = if sound.banks.is_empty() {
-                vec![sound.name]
-            } else {
-                sound
-                    .banks
-                    .iter()
-                    .map(|bank| format!("{bank}_{}", sound.name))
-                    .collect()
-            };
-            for name in spellings {
+            for name in sound.spellings() {
                 if !rustel_voice::is_synth_only_sound(&name) {
                     push_new(&mut followed, Followed::Named { name, n: sound.n });
                 }

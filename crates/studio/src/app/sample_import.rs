@@ -256,19 +256,25 @@ impl App {
         let mut wanted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for scene in self.scenes.scores() {
             let source = scene.editor.source();
+            let named = rustel_runtime::lint::named_samples(&source);
             let banks = rustel_runtime::sounds::banks_in_score(&source);
             for sound in rustel_runtime::sounds::in_score(&source) {
                 let name = sound
                     .split_once(':')
                     .map_or(sound.as_str(), |(name, _)| name);
-                // The bank the score plays the sound from is the one to
-                // copy: the first spelling the library knows.
+                if named.iter().any(|sample| sample.name == name) {
+                    continue;
+                }
+                // A sound in a comment, or under a bank the score computes,
+                // has no bank of its own: the first spelling the library
+                // knows stands for it.
                 let played = rustel_runtime::sounds::spellings(name, &banks)
                     .into_iter()
                     .find(|spelling| library.knows(spelling))
                     .unwrap_or_else(|| name.to_owned());
                 wanted.insert(played);
             }
+            wanted.extend(named.iter().flat_map(|sample| sample.spellings()));
         }
         if wanted.is_empty() {
             self.status = "nothing to copy - this set's scores name no samples".into();
@@ -1094,14 +1100,23 @@ mod tests {
             );
         }
 
-        /// Copy samples into the set takes the bank a `.bank()` sound plays
-        /// from, not a bank of the bare name.
+        /// Copy samples into the set takes the banks its sounds and its
+        /// impulse responses play from: for a `.bank()` sound the banked
+        /// name, in each of its banks, and not a bank of the bare name.
         #[test]
-        fn copying_samples_takes_the_bank_a_banked_sound_plays_from() {
+        fn copying_samples_takes_the_banks_the_scores_play_from() {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = crate::app::tests::support::app_over(directory.path());
             let imported = tempfile::tempdir().expect("imported folder");
-            for bank in ["testkit_hit", "hit"] {
+            for bank in [
+                "kitA_hit",
+                "kitB_hit",
+                "tap",
+                "hall",
+                "hit",
+                "kitA_tap",
+                "kitB_hall",
+            ] {
                 let folder = imported.path().join(bank);
                 std::fs::create_dir_all(&folder).expect("bank");
                 std::fs::write(folder.join("0.wav"), b"fixture").expect("sample");
@@ -1109,16 +1124,29 @@ mod tests {
             let spec = imported.path().display().to_string();
             assert_eq!(app.add_sample_sources(std::slice::from_ref(&spec)), 1);
             app.settle_sample_sources();
-            app.scenes.current_mut().editor =
-                crate::editor::Editor::new("$: s(\"hit\").bank(\"testkit\")").expect("score");
+            app.scenes.current_mut().editor = crate::editor::Editor::new(
+                "$: s(\"hit\").bank(\"kitA\")\n\
+                 _$: s(\"hit\").ir(\"hall:0\").bank(\"kitB\")\n\
+                 $: s(\"tap\")",
+            )
+            .expect("score");
 
             app.consolidate_samples();
-            assert!(
-                directory.path().join("testkit_hit").join("0.wav").exists(),
+            let mut copied = std::fs::read_dir(directory.path())
+                .expect("the set")
+                .filter_map(|entry| {
+                    let path = entry.ok()?.path();
+                    let bank = path.file_name()?.to_str()?.to_owned();
+                    path.join("0.wav").exists().then_some(bank)
+                })
+                .collect::<Vec<_>>();
+            copied.sort();
+            assert_eq!(
+                copied,
+                ["hall", "kitA_hit", "kitB_hit", "tap"],
                 "{}",
                 app.status
             );
-            assert!(!directory.path().join("hit").exists());
         }
 
         /// Alt+R on the samples browser opens the prompt that `r` opens on
