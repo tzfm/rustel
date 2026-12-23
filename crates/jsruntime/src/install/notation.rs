@@ -96,7 +96,10 @@ fn entry(name: &str) -> Option<&'static ReferenceEntry> {
         let mut entries = HashMap::new();
         for entry in documented {
             for name in std::iter::once(entry.name).chain(entry.synonyms.iter().copied()) {
-                if registry().get(name).is_none() && control_registry().get(name).is_none() {
+                // `diode` is a control and a function of two arguments.
+                let control =
+                    control_registry().get(name).is_some() && !DISTORTIONS.contains(&name);
+                if registry().get(name).is_none() && !control {
                     entries.entry(name).or_insert(entry);
                 }
             }

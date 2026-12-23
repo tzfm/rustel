@@ -728,6 +728,14 @@ fn tidal_list_functions_take_pairs() {
             r#"d1 $ slowcatPrime [s "bd*2", s "sd"]"#,
             r#"$: slowcatPrime(s("bd*2"), s("sd"))"#,
         ),
+        (
+            r#"d1 $ note "c3 e3" # diode 2 0.5"#,
+            r#"$: note("c3 e3").diode(2, 0.5)"#,
+        ),
+        (
+            r#"d1 $ note "c3 e3" # diode "2:0.5""#,
+            r#"$: note("c3 e3").diode("2:0.5")"#,
+        ),
         // A list of functions stays one argument, and the pattern follows it.
         (
             r#"d1 $ superimpose [fast 2, fast 3] $ s "bd""#,
