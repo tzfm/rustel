@@ -402,10 +402,11 @@ impl App {
             self.clear_prebake_error(scope);
             return Ok(());
         }
-        let context = match scope {
+        let mut context = match scope {
             PrebakeScope::Global => LintContext::default().as_setup(),
             PrebakeScope::Local => self.global_setup_lint_context(global_override).as_setup(),
         };
+        context.synths = self.held_synths();
         let library = self.worker.library();
         let diagnostics = lint_with(source, Language::Strudel, library.as_deref(), &context);
         match rejection_of(source, &diagnostics) {

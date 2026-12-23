@@ -162,6 +162,12 @@ pub fn check_score_with(
     } else {
         Vec::new()
     };
+    // The session holds the SynthDefs of the score and of what ran before it.
+    #[cfg(feature = "supercollider")]
+    let context = &lint::LintContext {
+        synths: session.supercollider_preset_names(),
+        ..context.clone()
+    };
     // Evaluation queues imports under the session's existing sample grants.
     // The linter judges only the sources the loader has finished publishing.
     let mut diagnostics = lint::lint_with(source, language, library, context);
@@ -547,6 +553,32 @@ mod tests {
         }
         let right = check_without_samples(r#"note("c4").nrpnn("1:8").nrpv("64:1").midi()"#);
         assert!(right.diagnostics.is_empty(), "{right:?}");
+    }
+
+    /// A SynthDef that a setup defines is a sound of the scores after it.
+    #[cfg(feature = "supercollider")]
+    #[test]
+    fn a_synthdef_of_a_setup_is_a_sound() {
+        let library = SampleLibrary::empty();
+        library
+            .register_trusted_custom(r#"{"kick":["http://127.0.0.1:9/a.wav"]}"#, None)
+            .expect("bank");
+        let mut session = Session::new().expect("session");
+        session
+            .evaluate_prebake(r"scd`SynthDef(\bell, { Out.ar(0, SinOsc.ar(440)) }).add;`")
+            .expect("setup");
+        let mut check = |source| {
+            let cancellation = AtomicBool::new(false);
+            let library = Some(&library);
+            check_score(source, Language::Strudel, library, &mut session, &cancellation)
+        };
+        let right = check(r#"note("c4").s("bell")"#);
+        assert!(right.is_ok(), "{right:?}");
+        let wrong = check(r#"note("c4").s("belll")"#);
+        assert_eq!(
+            wrong.diagnostics[0].message,
+            "unknown sound \"belll\" - did you mean \"bell\"?"
+        );
     }
 
     /// A position inside a character moves back to its start, so a

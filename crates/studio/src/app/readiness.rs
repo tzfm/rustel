@@ -25,6 +25,8 @@ pub(super) struct LintKnowledge {
     policies_taken: u64,
     midi_inputs: Option<Vec<String>>,
     midi_outputs: Option<Vec<String>>,
+    /// The SynthDefs of the engine, each a sound a score can name.
+    synths: Arc<[String]>,
 }
 
 /// How long typing has to pause before the text is checked. Short enough
@@ -789,7 +791,17 @@ impl App {
             policies_taken,
             midi_inputs: self.lint_midi_ports(MidiDirection::In),
             midi_outputs: self.lint_midi_ports(MidiDirection::Out),
+            synths: self.held_synths(),
         }
+    }
+
+    /// The SynthDefs that the engine holds, by its last snapshot.
+    pub(super) fn held_synths(&self) -> Arc<[String]> {
+        #[cfg(feature = "supercollider")]
+        if let Some(snapshot) = &self.snapshot {
+            return Arc::clone(&snapshot.supercollider_presets);
+        }
+        Arc::default()
     }
 
     pub(super) fn refresh_input_lint(&mut self, previous: Option<usize>) {
@@ -837,6 +849,7 @@ impl App {
                 context.setup_has_dynamic_methods = true;
             }
         }
+        context.synths = self.held_synths();
         context.input_channels = self.lint_input_channels();
         // What is plugged in right now, so a score naming a port that is
         // not there says so before it is evaluated in front of anyone.

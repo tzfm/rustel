@@ -114,6 +114,9 @@ pub struct LintContext {
     pub room: bool,
     /// The bank aliases and voicings the setup registered.
     pub setup_registrations: rustel_transpiler::SoundRegistrations,
+    /// The SuperCollider SynthDefs the session holds: a setup's, those of an
+    /// imported script and the score's own. Each is a sound.
+    pub synths: std::sync::Arc<[String]>,
 }
 
 impl LintContext {
@@ -401,6 +404,7 @@ fn lint_with_scan(
         .iter()
         .filter_map(|import| import.keys.as_deref())
         .flatten()
+        .chain(context.synths.iter().filter(|_| !context.room))
         .cloned()
         .collect::<Vec<_>>();
     let code = code_only(source);
