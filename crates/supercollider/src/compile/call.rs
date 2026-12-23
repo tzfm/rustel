@@ -90,6 +90,7 @@ impl ProgramCompiler {
                     .clamp(0.0, 255.0) as u8;
                 Ok(TopVal::MidiOut(MidiOutHandle { port, channel: 0 }))
             }
+            "Rest" => Ok(TopVal::Rest(self.rest_beats(args))),
             "OSCdef" => {
                 let def_name = find_arg(args, 0, "key")
                     .and_then(|e| self.eval_sym_or_str(e))
@@ -321,5 +322,12 @@ impl ProgramCompiler {
             }
             _ => Ok(TopVal::Nil),
         }
+    }
+
+    /// The beats of `Rest(dur)`.
+    pub(super) fn rest_beats(&mut self, args: &[Arg]) -> f64 {
+        self.named_arg_num(args, 0, "dur")
+            .filter(|beats| beats.is_finite())
+            .unwrap_or(1.0)
     }
 }

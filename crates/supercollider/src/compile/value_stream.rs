@@ -467,8 +467,7 @@ impl ProgramCompiler {
 
         match class {
             "Rest" => {
-                let d = self.eval_arg_num(args, 0).unwrap_or(0.25);
-                Ok(ValueStream::Const(PatVal::Rest(d)))
+                Ok(ValueStream::Const(PatVal::Rest(self.rest_beats(args))))
             }
             "Pseq" => {
                 let items = parse_list(self, 0)?;
@@ -1095,12 +1094,6 @@ impl ProgramCompiler {
     }
 
     pub(super) fn eval_pat_val(&mut self, expr: &Expr) -> Result<PatVal, Diagnostic> {
-        if let ExprKind::Call { callee, args } = &expr.kind
-            && ident_name(callee) == Some("Rest")
-        {
-            let d = self.eval_arg_num(args, 0).unwrap_or(0.25);
-            return Ok(PatVal::Rest(d));
-        }
         let val = self.eval_top_value(expr)?;
         Ok(top_val_to_pat_val(val))
     }

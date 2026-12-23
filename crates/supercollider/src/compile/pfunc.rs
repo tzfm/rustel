@@ -693,11 +693,8 @@ impl ProgramCompiler {
                 }))
             }
             ExprKind::Call { callee, args } if ident_name(callee) == Some("Rest") => {
-                let d = self
-                    .eval_arg_num(args, 0)
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(0.25);
-                Ok(Arc::new(move |_, _, _, _, _| PatVal::Rest(d)))
+                let beats = self.rest_beats(args);
+                Ok(Arc::new(move |_, _, _, _, _| PatVal::Rest(beats)))
             }
             ExprKind::Call { callee, .. } => {
                 let name = ident_name(callee).unwrap_or("?");

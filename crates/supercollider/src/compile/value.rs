@@ -8,6 +8,8 @@ pub(super) enum TopVal {
     Sym(String),
     Str(String),
     Nil,
+    /// `Rest(beats)`.
+    Rest(f64),
     Array(Vec<TopVal>),
     Event(HashMap<String, TopVal>),
     Bus(BusHandle),
@@ -108,6 +110,11 @@ impl TopVal {
             return;
         }
         match self {
+            Self::Rest(beats) => {
+                push_capped(out, "Rest(");
+                Self::Num(*beats).write_post_bounded(out, max_bytes, depth + 1);
+                push_capped(out, ")");
+            }
             Self::Num(n) => {
                 let s = if n.is_nan() {
                     "nan".to_owned()
@@ -474,7 +481,9 @@ pub(super) fn num_eq(a: f64, b: f64, tol: f64) -> bool {
 
 pub(super) fn top_val_eq(a: &TopVal, b: &TopVal) -> bool {
     match (a, b) {
-        (TopVal::Num(x), TopVal::Num(y)) => num_eq(*x, *y, 1e-9),
+        (TopVal::Num(x) | TopVal::Rest(x), TopVal::Num(y) | TopVal::Rest(y)) => {
+            num_eq(*x, *y, 1e-9)
+        }
         (TopVal::Bool(x), TopVal::Bool(y)) => x == y,
         (TopVal::Sym(x) | TopVal::Str(x), TopVal::Sym(y) | TopVal::Str(y)) => x == y,
         (TopVal::Nil, TopVal::Nil) => true,
@@ -742,6 +751,7 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
             PatVal::Array(out)
         }
         TopVal::Nil => PatVal::Nil,
+        TopVal::Rest(beats) => PatVal::Rest(beats),
         _ => PatVal::Num(0.0),
     }
 }
@@ -751,7 +761,7 @@ pub(super) fn pat_val_to_top_val(val: PatVal) -> TopVal {
     match val {
         PatVal::Num(n) => TopVal::Num(n),
         PatVal::Sym(s) => TopVal::Sym(s),
-        PatVal::Rest(_) => TopVal::Sym("rest".to_owned()),
+        PatVal::Rest(beats) => TopVal::Rest(beats),
         PatVal::Nil => TopVal::Nil,
         PatVal::Array(items) => TopVal::Array(items.into_iter().map(pat_val_to_top_val).collect()),
         PatVal::Scale(sc) => TopVal::Scale(*sc),
@@ -882,23 +892,24 @@ pub(super) fn eval_top_binary(
         (BinOp::Shr, TopVal::Num(a), TopVal::Num(b)) => {
             Ok(TopVal::Num(((a as i64) >> ((b as u32).min(31))) as f64))
         }
+        // `Rest(1) * 2` is a rest of two beats.
+        (op, TopVal::Rest(a), TopVal::Num(b) | TopVal::Rest(b))
+        | (op, TopVal::Num(a), TopVal::Rest(b)) => {
+            let value = eval_top_binary(op, TopVal::Num(a), TopVal::Num(b), orig)?;
+            Ok(match value {
+                TopVal::Num(beats) => TopVal::Rest(beats),
+                other => other,
+            })
+        }
         // Element-wise array + scalar arithmetic (very common in sclang!).
-        (BinOp::Add, TopVal::Array(arr), TopVal::Num(b)) => Ok(TopVal::Array(
-            arr.into_iter()
-                .map(|v| match v {
-                    TopVal::Num(a) => TopVal::Num(a + b),
-                    other => other,
-                })
-                .collect(),
-        )),
-        (BinOp::Mul, TopVal::Array(arr), TopVal::Num(b)) => Ok(TopVal::Array(
-            arr.into_iter()
-                .map(|v| match v {
-                    TopVal::Num(a) => TopVal::Num(a * b),
-                    other => other,
-                })
-                .collect(),
-        )),
+        (op @ (BinOp::Add | BinOp::Mul), TopVal::Array(arr), TopVal::Num(b)) => arr
+            .into_iter()
+            .map(|v| match v {
+                TopVal::Num(_) | TopVal::Rest(_) => eval_top_binary(op, v, TopVal::Num(b), orig),
+                other => Ok(other),
+            })
+            .collect::<Result<_, _>>()
+            .map(TopVal::Array),
         _ => Ok(TopVal::Expr(orig.clone())),
     }
 }

@@ -292,6 +292,8 @@ fn a_rest_in_any_key_silences_its_event() {
     for src in [
         r"Pstretch(2, Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1))).play;",
         r"Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1) * 2).play;",
+        r"Pbind(\midinote, 60, \dur, Pseq([3, Rest(), 1], 1)).play;",
+        r"~beats = [1, Rest(1), 1]; Pbind(\midinote, 60, \dur, Pseq(~beats * 2, 1)).play;",
     ] {
         assert_eq!(beats(src), [0.0, 4.0], "{src}");
     }
