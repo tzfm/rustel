@@ -183,7 +183,6 @@ impl JsRuntime {
             native_last_good: RefCell::new(None),
             last_good_active: RefCell::new(None),
             parts: RefCell::default(),
-            last_good_timeline: RefCell::new(None),
             pointer,
             websocket_bus: OnceCell::new(),
             script_may_have_run: Cell::new(true),

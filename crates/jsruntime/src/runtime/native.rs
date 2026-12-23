@@ -1815,14 +1815,6 @@ impl JsRuntime {
             })?;
             effects.cps = Some(cps);
         }
-        if let Some(offsets) = self
-            .timeline_state
-            .get()
-            .map(rustel_core::TimelineState::take)
-            && !offsets.is_empty()
-        {
-            self.last_good_timeline.borrow_mut().get_or_insert(offsets);
-        }
         *self.native_staged.borrow_mut() = Some(score.pattern.mark_walked());
         self.evaluated_natively.set(true);
         Ok(())

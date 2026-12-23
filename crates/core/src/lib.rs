@@ -703,50 +703,45 @@ impl<'a> NodeRef<'a> {
     }
 }
 
+/// Where each timeline of `timeline()` starts. An edit keeps the offsets, and
+/// a new start of the music drops them.
 #[derive(Clone, Debug, Default)]
-pub struct TimelineState {
-    offsets: Arc<Mutex<BTreeMap<String, Fraction>>>,
+pub struct TimelineState(Arc<Mutex<TimelineOffsets>>);
+
+#[derive(Debug, Default)]
+struct TimelineOffsets {
+    /// The transport lifetime of the offsets: the `cyclist` control of the
+    /// queries that play.
+    lifetime: Option<Value>,
+    by_key: BTreeMap<String, Fraction>,
 }
 
 impl TimelineState {
-    /// Clears the offsets, and gives the offsets before.
-    pub fn take(&self) -> BTreeMap<String, Fraction> {
-        std::mem::take(
-            &mut self
-                .offsets
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        )
+    fn lock(&self) -> std::sync::MutexGuard<'_, TimelineOffsets> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Puts back offsets that [`Self::take`] gave.
-    pub fn restore(&self, offsets: BTreeMap<String, Fraction>) {
-        *self
-            .offsets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = offsets;
+    /// Drops the offsets of another transport lifetime.
+    fn follow(&self, lifetime: &Value) {
+        let mut offsets = self.lock();
+        if offsets.lifetime.as_ref() != Some(lifetime) {
+            offsets.lifetime = Some(lifetime.clone());
+            offsets.by_key.clear();
+        }
     }
 
     fn get(&self, key: &str) -> Option<Fraction> {
-        self.offsets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(key)
-            .copied()
+        self.lock().by_key.get(key).copied()
     }
 
-    fn insert(&self, key: String, value: Fraction) {
-        self.offsets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key, value);
+    fn insert(&self, key: String, offset: Fraction) {
+        self.lock().by_key.insert(key, offset);
     }
 
     fn remove(&self, key: &str) {
-        self.offsets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(key);
+        self.lock().by_key.remove(key);
     }
 }
 

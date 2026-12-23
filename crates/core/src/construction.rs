@@ -668,7 +668,7 @@ fn same_node<'g>(
         },
         Node::JsQuery(id) => matches!(right, Node::JsQuery(other) if id == other),
         Node::Timeline(a, state) => match right {
-            Node::Timeline(b, other_state) if Arc::ptr_eq(&state.offsets, &other_state.offsets) => {
+            Node::Timeline(b, other_state) if Arc::ptr_eq(&state.0, &other_state.0) => {
                 pending.push((&a.0, &b.0));
                 child!(&a.1, &b.1)
             }

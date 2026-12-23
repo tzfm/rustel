@@ -192,10 +192,10 @@ impl Session {
     }
 
     /// [`Self::query_report`] at the tempo the score plays. The query carries
-    /// `_cps`, as each scheduler fill does, so `loopAt`, `fit` and `splice`
-    /// show the speed the render plays. `_cps` also marks a played query, so
-    /// a `glide` moves its memory: use this only on a session that does not
-    /// play.
+    /// the controls of a scheduler fill, so `loopAt`, `fit` and `splice` show
+    /// the speed the render plays, and `timeline` its place. Such a query
+    /// moves the memory of a `glide` and of a `timeline`: use this only on a
+    /// session that does not play.
     pub fn played_query_report(
         &self,
         begin: Fraction,
@@ -211,7 +211,8 @@ impl Session {
         begin: Fraction,
         end: Fraction,
     ) -> Result<Vec<Hap>, RuntimeError> {
-        self.query_with_controls(begin, end, &[("_cps", self.cps())], QUERY_JS_CPU_BUDGET)
+        let controls = [("_cps", self.cps()), ("cyclist", self.scheduler.lifetime())];
+        self.query_with_controls(begin, end, &controls, QUERY_JS_CPU_BUDGET)
     }
 
     fn report(&self, begin: Fraction, end: Fraction, haps: Vec<Hap>) -> QueryReport {

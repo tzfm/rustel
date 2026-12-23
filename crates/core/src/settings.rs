@@ -382,6 +382,12 @@ impl RuntimeSettingsSnapshot {
 }
 
 impl RuntimeSettings {
+    /// The settings that a query reads when no runtime is bound.
+    #[doc(hidden)]
+    pub fn ambient() -> Self {
+        FALLBACK.clone()
+    }
+
     /// Lock-free check for whether this runtime still holds untouched default
     /// settings.
     #[doc(hidden)]
@@ -663,6 +669,9 @@ impl RuntimeSettings {
             .is_default_query
             .store(is_default_query, Ordering::Relaxed);
         self.inner.is_fresh_default.store(false, Ordering::Relaxed);
+        if Arc::ptr_eq(&self.inner, &FALLBACK.inner) {
+            FALLBACK_MODIFIED.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Return a detached snapshot of the currently selected module state.

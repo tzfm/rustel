@@ -105,6 +105,9 @@ pub use up::merge as up_merge;
 /// Switch Angel's `strudel-scripts/prebake.strudel` collection.
 pub const ORIGIN: Origin = Origin::new("switch angel");
 
+/// The collection as Strudel JavaScript: see [`crate::prebake_js`].
+pub(crate) const PREBAKE_SOURCE: &str = include_str!("../../assets/switch_angel.strudel");
+
 /// Exact authored source used for the compatibility inventory.
 pub const PREBAKE_SOURCE_URL: &str =
     "https://github.com/switchangel/strudel-scripts/blob/main/prebake.strudel";
@@ -263,7 +266,6 @@ pub(crate) const EXTENSION: Extension = Extension {
     value_callables: VALUE_CALLABLES,
     reference_groups: &[SURFACE_REFERENCES, PREBAKE_REFERENCES],
     reference_numbers: REFERENCE_NUMBERS,
-    prebake_source: include_str!("../../assets/switch_angel.strudel"),
 };
 
 fn install(registry: &mut Registry) {

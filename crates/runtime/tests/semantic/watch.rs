@@ -566,6 +566,37 @@ fn live_scheduler_replacement_never_delivers_the_old_generation() {
     );
 }
 
+/// A timeline keeps its start through each cycle and each edit, and begins
+/// again when its number changes or the music starts again.
+#[test]
+fn a_timeline_keeps_its_start_while_the_music_plays() {
+    fn score(notes: &str, timeline: i32) -> String {
+        format!(r#"setCps(1); "<{notes}>".timeline({timeline})"#)
+    }
+    fn played(session: &mut Session, cycles: std::ops::Range<u32>) -> String {
+        cycles
+            .flat_map(|cycle| session.schedule_at(f64::from(cycle)).expect("live tick"))
+            .map(|event| event.value_show)
+            .collect()
+    }
+
+    let mut session = Session::new().expect("session");
+    session
+        .evaluate(&score("a b c d", 1))
+        .expect("initial evaluation");
+    assert_eq!(played(&mut session, 0..6), "abcdab");
+    session
+        .reload_at(&score("A B C D", 1), Language::Strudel, 5.2)
+        .expect("edit on the same timeline");
+    assert_eq!(played(&mut session, 6..8), "CD");
+    session
+        .reload_at(&score("A B C D", -1), Language::Strudel, 7.2)
+        .expect("edit on a new timeline");
+    assert_eq!(played(&mut session, 8..11), "BCD");
+    session.restart_transport_at(20.0);
+    assert_eq!(played(&mut session, 20..23), "ABC");
+}
+
 #[test]
 fn direct_reload_does_not_restart_a_stopped_transport() {
     let mut session = Session::new().expect("session");
