@@ -2182,6 +2182,13 @@ impl SampleLibrary {
                 })
     }
 
+    /// Whether a `samples("local:…")` is in. Its folder can hold more since
+    /// then, and to read it again takes no network.
+    pub fn samples_folder_is_in(&self, spec: &str) -> bool {
+        matches!(read_source(spec, ""), SampleSource::LocalFolder(_))
+            && self.samples_source_state(spec) == Some(SourceState::Ready)
+    }
+
     /// Mark `map` as on its way. A failure keeps its reason until the job's
     /// verdict replaces it, so asking again does not lift the refusal the
     /// failure explains.
@@ -2200,8 +2207,9 @@ impl SampleLibrary {
     /// evaluated, as the checker sees it: its map is fetched under the same
     /// grant an evaluation would use, so its banks are in the browser to
     /// look at, and its names judged, while the score is still being
-    /// typed. A spec nobody has asked for is asked, and one whose failure
-    /// has rested is asked again ([`Self::samples_source_rested`]); one on
+    /// typed. A spec nobody has asked for is asked, one whose failure has
+    /// rested is asked again ([`Self::samples_source_rested`]), and so is a
+    /// folder that is in ([`Self::samples_folder_is_in`]); any other one on
     /// its way or in is left as it stands. A refusal is recorded as the
     /// spec's failure, so a checker can show it.
     pub fn look_up_samples_source(
@@ -2220,7 +2228,10 @@ impl SampleLibrary {
                 .map(|standing| standing.failures)
         };
         let asked = failures();
-        if asked.is_some() && !self.samples_source_rested(spec, false) {
+        if asked.is_some()
+            && !self.samples_source_rested(spec, false)
+            && !self.samples_folder_is_in(spec)
+        {
             return Ok(());
         }
         self.register_batch_async_into_with_intent(

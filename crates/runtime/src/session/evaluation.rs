@@ -3036,6 +3036,20 @@ mod tests {
             assert_eq!(messages, ["unknown sound \"kik\" - did you mean \"kick\"?"]);
         }
 
+        /// A sound added after the folder was read is there once the import is
+        /// looked up again.
+        #[test]
+        fn a_later_look_up_finds_a_sound_added_to_the_granted_folder() {
+            let (folder, mut session, library) = local_session(true);
+            for name in ["kick", "snare"] {
+                std::fs::write(folder.path().join(name).with_extension("wav"), b"")
+                    .expect("sample name");
+                session.look_up_samples_source("local:").expect("asked");
+                library.wait_until_idle(std::time::Duration::from_secs(30));
+                assert!(library.knows_sound(name), "{name}");
+            }
+        }
+
         #[test]
         fn check_accepts_a_sound_in_the_granted_local_folder() {
             let (_folder, mut session, library) = local_session(true);

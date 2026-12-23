@@ -369,6 +369,12 @@ impl App {
             }
             return false;
         };
+        // The granted folder can hold a sound that came after it was read.
+        // It is read again, and as for a failed import, the next update
+        // knows what it brought.
+        self.ask_for_imports(id, |library, spec| {
+            library.is_some_and(|library| library.samples_folder_is_in(spec))
+        });
         // Where it was refused is marked in the editor unless the syntax
         // check is off. The log and the footer say why whatever the mode: an
         // error that keeps a score from playing is never kept quiet.

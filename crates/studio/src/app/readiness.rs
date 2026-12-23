@@ -372,7 +372,7 @@ impl App {
         });
     }
 
-    fn ask_for_imports(
+    pub(super) fn ask_for_imports(
         &mut self,
         scene_id: SceneId,
         due: impl Fn(Option<&rustel_runtime::samples::SampleLibrary>, &str) -> bool,

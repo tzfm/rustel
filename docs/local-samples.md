@@ -109,6 +109,10 @@ The second form selects a subfolder. Absolute paths, `..`, paths outside the
 grant, and symlink entries are refused or skipped. There is no fallback to
 the working directory.
 
+Studio can refuse an update for a sound that you added after it read the
+folder. It then reads the folder again. Press **Ctrl+S** again to play the
+sound.
+
 ## A sample map in the folder
 
 ```javascript
