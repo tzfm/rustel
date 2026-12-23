@@ -33,7 +33,13 @@ pub(super) const NOTE: ControlRow = ControlRow {
         synonyms: &[],
         summary: "Plays the given note name or midi number.",
         description: "Plays the given note name or midi number. A note name consists of\n\n- a letter (a-g or A-G)\n- optional accidentals (b or #)\n- optional (possibly negative) octave number (0-9). Defaults to 3\n\nExamples of valid note names: `c`, `bb`, `Bb`, `f#`, `c3`, `A4`, `Eb2`, `c#5`\n\nYou can also use midi numbers instead of note names, where 69 is mapped to A4 440Hz in 12EDO.",
-        params: &[],
+        params: &[
+            ReferenceParam {
+                name: "value",
+                r#type: "number | string | Pattern",
+                description: "a note name or a MIDI number",
+            },
+        ],
         examples: &[
             "note(\"c a f e\")",
             "note(\"c4 a4 f4 e4\")",

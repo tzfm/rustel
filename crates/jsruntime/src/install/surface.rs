@@ -28,7 +28,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Assumes a pattern of numbers.",
         description: "Assumes a pattern of numbers. Adds the given number to each item in the pattern.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "value",
+            r#type: "number | Pattern",
+            description: "the number to add",
+        }],
         examples: &[
             "// Here, the triad 0, 2, 4 is shifted by different amounts\nn(\"0 2 4\".add(\"<0 3 4 0>\")).scale(\"C:major\")\n// Without add, the equivalent would be:\n// n(\"<[0 2 4] [3 5 7] [4 6 8] [0 2 4]>\").scale(\"C:major\")",
             "// You can also use add with notes:\nnote(\"c3 e3 g3\".add(\"<0 5 7 0>\"))\n// Behind the scenes, the notes are converted to midi numbers:\n// note(\"48 52 55\".add(\"<0 5 7 0>\"))",
@@ -140,7 +144,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Selects voices of a chord with a function.",
         description: "Selects voices of a chord with a function. The function takes the list of the voices.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "func",
+            r#type: "function",
+            description: "takes the list of the voices and gives the ones to play",
+        }],
         examples: &["note(\"<[c,eb,g]!2 [c,f,ab] [d,f,ab]>\")\n.arpWith(haps => haps[2])"],
         tags: &["temporal"],
         no_autocomplete: false,
@@ -152,7 +160,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Allows to arrange multiple patterns together over multiple cycles.",
         description: "Allows to arrange multiple patterns together over multiple cycles.\nTakes a variable number of arrays with two elements specifying the number of cycles and the pattern to use.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "sections",
+            r#type: "...any",
+            description: "arrays of a number of cycles and a pattern",
+        }],
         examples: &["arrange(\n  [4, \"<c a f e>(3,8)\"],\n  [2, \"<g a>(5,8)\"]\n).note()"],
         tags: &["combiners"],
         no_autocomplete: false,
@@ -499,7 +511,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &["randcat"],
         summary: "Picks one of the elements at random each cycle.",
         description: "Picks one of the elements at random each cycle.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "xs",
+            r#type: "...any",
+            description: "the elements to choose from",
+        }],
         examples: &[
             "chooseCycles(\"bd\", \"hh\", \"sd\").s().fast(8)",
             "s(\"bd | hh | sd\").fast(8)",
@@ -652,7 +668,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "configures the default midimap, which is used when no \"midimap\" port is set",
         description: "configures the default midimap, which is used when no \"midimap\" port is set",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "mapping",
+            r#type: "Object",
+            description: "control names with the CC number of each, or with an object of ccn, min, max and exp",
+        }],
         examples: &[
             "defaultmidimap({ lpf: 74 })\n$: note(\"c a f e\").midi();\n$: lpf(sine.slow(4).segment(16)).midi();",
         ],
@@ -689,7 +709,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Divides each number by the given factor.",
         description: "Divides each number by the given factor.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "factor",
+            r#type: "number | Pattern",
+            description: "the number to divide by",
+        }],
         examples: &[],
         tags: &["math"],
         no_autocomplete: false,
@@ -1193,7 +1217,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Layers the result of the given function(s).",
         description: "Layers the result of the given function(s). Like `superimpose`, but without the original pattern:",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "funcs",
+            r#type: "...function",
+            description: "the functions, one for each layer",
+        }],
         examples: &[
             "\"<0 2 4 6 ~ 4 ~ 2 0!3 ~!5>*8\"\n  .layer(x=>x.add(\"0,2\"))\n  .scale('C minor').note()",
         ],
@@ -1328,7 +1356,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Returns silence when mask is 0 or \"~\"",
         description: "Returns silence when mask is 0 or \"~\"",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pat",
+            r#type: "Pattern",
+            description: "lets the events through while it is true or 1",
+        }],
         examples: &["note(\"c [eb,g] d [eb,g]\").mask(\"<1 [0 1]>\")"],
         tags: &["temporal"],
         no_autocomplete: false,
@@ -1367,7 +1399,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Adds midimaps to the registry.",
         description: "Adds midimaps to the registry. Inside each midimap, control names (e.g. lpf) are mapped to cc numbers.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "maps",
+            r#type: "Object",
+            description: "names with the map of each, written as for defaultmidimap",
+        }],
         examples: &[
             "midimaps({ mymap: { lpf: 74 } })\n$: note(\"c a f e\")\n.lpf(sine.slow(4))\n.midimap('mymap')\n.midi()",
             "midimaps({ mymap: {\n  lpf: { ccn: 74, min: 0, max: 20000, exp: 0.5 }\n}})\n$: note(\"c a f e\")\n.lpf(sine.slow(2).range(400,2000))\n.midimap('mymap')\n.midi()",
@@ -1401,7 +1437,23 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Takes two binary rhythms represented as lists of 1s and 0s, and a number between 0 and 1 that morphs between them.",
         description: "Takes two binary rhythms represented as lists of 1s and 0s, and a number\nbetween 0 and 1 that morphs between them. The two lists should contain the same\nnumber of true values.",
-        params: &[],
+        params: &[
+            ReferenceParam {
+                name: "from",
+                r#type: "number[] | Pattern",
+                description: "the rhythm at 0",
+            },
+            ReferenceParam {
+                name: "to",
+                r#type: "number[] | Pattern",
+                description: "the rhythm at 1",
+            },
+            ReferenceParam {
+                name: "by",
+                r#type: "number | Pattern",
+                description: "the position between the two, from 0 to 1",
+            },
+        ],
         examples: &[
             "sound(\"hh\").struct(morph([1,0,1,0,1,0,1,0], // straight rhythm\n                         [1,1,0,1,0,1,0], // wonky rhythm\n                         0.25 // creates a slightly wonky rhythm\n                        )\n                  )",
             "sound(\"hh\").struct(morph(\"1:0:1:0:1:0:1:0\", // straight rhythm\n                         \"1:1:0:1:0:1:0\", // wonky rhythm\n                         sine.slow(8) // slowly morph between the rhythms\n                        )\n                  )",
@@ -1440,7 +1492,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Multiplies each number by the given factor.",
         description: "Multiplies each number by the given factor.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "factor",
+            r#type: "number | Pattern",
+            description: "the number to multiply by",
+        }],
         examples: &["\"<1 1.5 [1.66, <2 2.33>]>*4\".mul(150).freq()"],
         tags: &["math"],
         no_autocomplete: false,
@@ -1594,7 +1650,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Turns a list of patterns into a single pattern which outputs list-values",
         description: "Turns a list of patterns into a single pattern which outputs list-values",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "any[]",
+            description: "the list of patterns",
+        }],
         examples: &[],
         tags: &["combiners"],
         no_autocomplete: false,
@@ -1934,7 +1994,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &["pm"],
         summary: "*Experimental*",
         description: "*Experimental*\n\nAligns the steps of the patterns, creating polymeters. The patterns are repeated until they all fit the cycle. For example, in the below the first pattern is repeated twice, and the second is repeated three times, to fit the lowest common multiple of six steps.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the patterns to align",
+        }],
         examples: &[
             "// The same as note(\"{c eb g, c2 g2}%6\")\npolymeter(\"c eb g\", \"c2 g2\").note()",
         ],
@@ -2091,7 +2155,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "exposes a custom value at query time.",
         description: "exposes a custom value at query time. basically allows mutating state without evaluation",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "accessor",
+            r#type: "function",
+            description: "gives the value at each query",
+        }],
         examples: &[],
         tags: &["internals"],
         no_autocomplete: false,
@@ -2133,7 +2201,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Returns an array without its undefined values.",
         description: "Takes an array and returns it without its undefined values, for example removeUndefineds([s(\"bd\"), undefined]).",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "xs",
+            r#type: "any[]",
+            description: "the array to copy",
+        }],
         examples: &[],
         tags: &["internals"],
         no_autocomplete: true,
@@ -2207,7 +2279,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Allows you to scrub an audio file like a tape loop by passing values that represents the position in the audio file in the optional array syntax ex: \"0.5:2\", the second value controls the speed of playback",
         description: "Allows you to scrub an audio file like a tape loop by passing values that represents the position in the audio file\nin the optional array syntax ex: \"0.5:2\", the second value controls the speed of playback",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "positions",
+            r#type: "number | Pattern",
+            description: "the position in the file from 0 to 1, with an optional speed as in 0.5:2",
+        }],
         examples: &[
             "samples('github:switchangel/pad')\ns(\"swpad:0\").scrub(\"{0.1!2 .25@3 0.7!2 <0.8:1.5>}%8\")",
             "samples('github:yaxu/clean-breaks/main');\ns(\"amen/4\").fit().scrub(\"{0@3 0@2 4@3}%8\".div(16))",
@@ -2222,7 +2298,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &["fastcat"],
         summary: "Like cat, but the items are crammed into one cycle.",
         description: "Like cat, but the items are crammed into one cycle.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the items, which share one cycle",
+        }],
         examples: &[
             "seq(\"e5\", \"b4\", [\"d5\", \"c5\"]).note()\n// \"e5 b4 [d5 c5]\".note()",
             "// As a chained function:\ns(\"hh*4\").seq(\n  note(\"c4(5,8)\")\n)",
@@ -2237,7 +2317,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Similarly to `arrange`, allows you to arrange multiple patterns together over multiple cycles.",
         description: "Similarly to `arrange`, allows you to arrange multiple patterns together over multiple cycles.\nUnlike `arrange`, you specify a start and stop time for each pattern rather than duration, which\nmeans that patterns can overlap.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "parts",
+            r#type: "...any",
+            description: "arrays of a start cycle, a stop cycle and a pattern",
+        }],
         examples: &["seqPLoop(\n[0, 2, \"bd(3,8)\"],\n[1, 3, \"cp(3,8)\"]\n).sound()"],
         tags: &["combiners"],
         no_autocomplete: false,
@@ -2249,7 +2333,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "See `fastcat`",
         description: "See `fastcat`",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the items, which share one cycle",
+        }],
         examples: &[],
         tags: &["combiners"],
         no_autocomplete: false,
@@ -2545,7 +2633,18 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Works the same as slice, but changes the playback speed of each slice to match the duration of its step.",
         description: "Works the same as slice, but changes the playback speed of each slice to match the duration of its step.",
-        params: &[],
+        params: &[
+            ReferenceParam {
+                name: "pieces",
+                r#type: "number | Pattern",
+                description: "how many equal pieces to cut the sound into",
+            },
+            ReferenceParam {
+                name: "pattern",
+                r#type: "Pattern",
+                description: "which piece to play, and when, from 0",
+            },
+        ],
         examples: &[
             "samples('github:tidalcycles/dirt-samples')\ns(\"breaks165\")\n.splice(8,  \"0 1 [2 3 0]@2 3 0@2 7\")",
         ],
@@ -2606,7 +2705,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &["polyrhythm", "pr"],
         summary: "The given items are played at the same time at the same length.",
         description: "The given items are played at the same time at the same length.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the items to play at the same time",
+        }],
         examples: &[
             "stack(\"g3\", \"b3\", [\"e4\", \"d4\"]).note()\n// \"g3,b3,[e4 d4]\".note()",
             "// As a chained function:\ns(\"hh*4\").stack(\n  note(\"c4(5,8)\")\n)",
@@ -2621,7 +2724,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Aligns pattern starts and pads shorter patterns with rests.",
         description: "Uses the longest pattern's step count for every lane. Shorter lanes start together, then rest for the remaining steps.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the patterns to stack",
+        }],
         examples: &["stackLeft(\"bd sd cp\", \"hh hh\").sound()"],
         tags: &["stepwise"],
         no_autocomplete: false,
@@ -2633,7 +2740,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Aligns pattern ends and pads shorter patterns with rests.",
         description: "Uses the longest pattern's step count for every lane. Shorter lanes rest first, then finish with the longest lane.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the patterns to stack",
+        }],
         examples: &["stackRight(\"bd sd cp\", \"hh hh\").sound()"],
         tags: &["stepwise"],
         no_autocomplete: false,
@@ -2645,7 +2756,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &["stackCentre"],
         summary: "Centers shorter patterns between equal rests.",
         description: "Uses the longest pattern's step count for every lane. Shorter lanes have equal rest lengths before and after them. A rest can use half a step.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the patterns to stack",
+        }],
         examples: &["stackCenter(\"bd sd cp\", \"hh hh\").sound()"],
         tags: &["stepwise"],
         no_autocomplete: false,
@@ -2657,7 +2772,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Repeats shorter patterns at the longest pattern's step rate.",
         description: "Uses the longest pattern's step count for every lane. Each shorter pattern repeats at that step rate, so its start can move between cycles.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the patterns to stack",
+        }],
         examples: &["stackRepeat(\"bd sd cp\", \"hh oh\").sound()"],
         tags: &["stepwise"],
         no_autocomplete: false,
@@ -2669,7 +2788,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "*Experimental*",
         description: "*Experimental*\n\nConcatenates patterns stepwise, according to an inferred 'steps per cycle'.\nSimilar to `stepcat`, but if an argument is a list, the whole pattern will alternate between the elements in the list.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "groups",
+            r#type: "...any",
+            description: "patterns, or lists of patterns to alternate between",
+        }],
         examples: &[
             "stepalt([\"bd cp\", \"mt\"], \"bd\").sound()\n// The same as \"bd cp bd mt bd\".sound()",
         ],
@@ -2683,7 +2806,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &["timeCat", "timecat"],
         summary: "'Concatenates' patterns like `fastcat`, but proportional to a number of steps per cycle.",
         description: "'Concatenates' patterns like `fastcat`, but proportional to a number of steps per cycle.\nThe steps can either be inferred from the pattern, or provided as a [length, pattern] pair.\nHas the alias `timecat`.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "patterns, or arrays of a number of steps and a pattern",
+        }],
         examples: &[
             "stepcat([3,\"e3\"],[1, \"g3\"]).note()\n// the same as \"e3@3 g3\".note()",
             "stepcat(\"bd sd cp\",\"hh hh\").sound()\n// the same as \"bd sd cp hh hh\".sound()",
@@ -2698,7 +2825,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Applies the given structure to the pattern:",
         description: "Applies the given structure to the pattern:",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pat",
+            r#type: "Pattern",
+            description: "plays an event at each true value, such as x or 1",
+        }],
         examples: &["note(\"c,eb,g\")\n  .struct(\"x ~ x ~ ~ x ~ x ~ ~ ~ x ~ x ~ ~\")\n  .slow(2)"],
         tags: &["temporal"],
         no_autocomplete: false,
@@ -2710,7 +2841,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Like add, but the given numbers are subtracted.",
         description: "Like add, but the given numbers are subtracted.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "value",
+            r#type: "number | Pattern",
+            description: "the number to subtract",
+        }],
         examples: &[
             "n(\"0 2 4\".sub(\"<0 1 2 3>\")).scale(\"C4:minor\")\n// See add for more information.",
         ],
@@ -2724,7 +2859,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Superimposes the result of the given function(s) on top of the original pattern:",
         description: "Superimposes the result of the given function(s) on top of the original pattern:",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "funcs",
+            r#type: "...function",
+            description: "the functions, one for each added copy",
+        }],
         examples: &[
             "\"<0 2 4 6 ~ 4 ~ 2 0!3 ~!5>*8\"\n  .superimpose(x=>x.add(2))\n  .scale('C minor').note()",
         ],
@@ -2793,7 +2932,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "*Experimental*",
         description: "*Experimental*\n\nInserts a pattern into a list of patterns. On the first repetition it will be inserted at the end of the list, then moved backwards through the list\non successive repetitions. The patterns are added together stepwise, with all repetitions taking place over a single cycle. Using `pace` to set the\nnumber of steps per cycle is therefore usually recommended.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the patterns to move through",
+        }],
         examples: &[
             "\"[c g]\".tour(\"e f\", \"e f g\", \"g f e c\").note()\n.sound(\"folkharp\")\n.pace(8)",
         ],
@@ -2926,7 +3069,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &["wrandcat"],
         summary: "Picks one of the elements at random each cycle by giving a probability to each element",
         description: "Picks one of the elements at random each cycle by giving a probability to each element",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pairs",
+            r#type: "...any",
+            description: "arrays of an element and its weight",
+        }],
         examples: &[
             "wchooseCycles([\"bd\",10], [\"hh\",1], [\"sd\",1]).s().fast(8)",
             "wchooseCycles([\"c c c\",5], [\"a a a\",3], [\"f f f\",1]).fast(4).note()",
@@ -3030,7 +3177,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "*Experimental*",
         description: "*Experimental*\n\n'zips' together the steps of the provided patterns. This can create a long repetition, taking place over a single, dense cycle.\nUsing `pace` to set the number of steps per cycle is therefore usually recommended.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pats",
+            r#type: "...any",
+            description: "the patterns to zip together",
+        }],
         examples: &[
             "zip(\"e f\", \"e f g\", \"g [f e] a f4 c\").note()\n.sound(\"folkharp\")\n.pace(8)",
         ],
