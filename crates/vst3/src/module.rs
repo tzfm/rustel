@@ -96,6 +96,22 @@ fn start_com() {
     }
 }
 
+/// Starts the random numbers of the C library again, as at the start of the
+/// process. All plugins of the process draw from the same numbers, and on
+/// Linux each library made with the VST3 SDK seeds them with a memory address
+/// at its load. So a render calls this after its loads, to give the same file
+/// each time. On Windows no such library seeds them.
+pub fn restart_random() {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn srand(seed: std::ffi::c_uint);
+        }
+        // SAFETY: the call takes any number. A process starts with 1.
+        unsafe { srand(1) };
+    }
+}
+
 impl Module {
     /// Loads a plugin library. On macOS the load runs on the process's
     /// main thread, and the calling thread waits for it: the entry call

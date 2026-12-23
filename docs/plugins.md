@@ -802,6 +802,8 @@ other presets of its plugin until its copy is ready.
 - A plugin call longer than the rest of the audio buffer crackles the whole
   output. Rustel does not render a plugin ahead of the audio.
 - An export runs its plugins on one thread.
+- An export of a plugin that seeds random numbers of its own can sound a
+  little different at each run.
 - A copy that plays keeps the state its preset file had at its load, also
   after you save the file again.
 - A plugin that reports no tail counts as silent once it is quiet for 0.25
