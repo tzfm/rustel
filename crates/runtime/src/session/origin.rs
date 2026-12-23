@@ -125,7 +125,7 @@ impl super::Session {
         js.set_shared_score(true);
         Self::install_sample_duration_lookup(
             &js,
-            self.samples.clone(),
+            self.lookup_library(),
             self.config.score_sample_access.for_shared(),
         );
         js

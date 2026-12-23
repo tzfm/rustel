@@ -169,7 +169,6 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
-        self.ensure_sample_library_for_durations(source);
         if source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }
@@ -208,6 +207,7 @@ impl Session {
                 .js
                 .evaluate_prelude_with_effects(source, &transpile_options, budget),
         };
+        self.keep_started_library();
         let defined_names = if result.is_ok() {
             let shared = rustel_transpiler::script_imports(source);
             Some(self.js.finish_surface_write_capture(&shared))
@@ -356,8 +356,6 @@ impl Session {
             };
             // A script can set `n` in a helper that this text cannot show.
             self.prebake_selects_variants = true;
-            // Nor can it show the sample lookups the script makes.
-            self.ensure_sample_library_for_durations(&text);
             if self.samples.is_none() && text.contains("loadSoundfont") {
                 self.ensure_sample_library_for_soundfont();
             }
@@ -374,6 +372,7 @@ impl Session {
                 cancellation.unwrap_or(&never),
                 scope,
             );
+            self.keep_started_library();
             let effects = match ran.map_err(RuntimeError::from) {
                 Ok(effects) => effects,
                 Err(RuntimeError::Js(message)) => {
@@ -782,7 +781,7 @@ impl Session {
         if let Some(samples) = &self.samples {
             samples.begin_score();
         }
-        self.ensure_sample_library_for_durations(source);
+        self.sync_sample_duration_lookup();
         if !shared && self.samples.is_none() && source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }
@@ -814,6 +813,7 @@ impl Session {
                 })
         };
         self.js.set_shared_score(self.is_shared_js_active());
+        self.keep_started_library();
         if evaluated.is_err() {
             // The playing score keeps the names of its own imports.
             self.js.show_last_good_imports();
