@@ -647,12 +647,10 @@ impl StudioEngine {
         let mut ready = library.ready_ids();
         wanted
             .extend(ready.of_variants(score.chain(&self.live_pinned).chain(&launch).map(variants)));
-        // A font is forgotten whole, so an in-use zone keeps its siblings.
         wanted.extend(self.played_by_score.iter().copied());
-        wanted.extend(library.whole_fonts_of(&self.played_by_score));
-        let in_use = self.sample_use_until.keys().copied().collect();
-        wanted.extend(library.whole_fonts_of(&in_use));
-        wanted.extend(in_use);
+        wanted.extend(self.sample_use_until.keys().copied());
+        // A font is forgotten whole, so a wanted zone keeps its siblings.
+        wanted.extend(library.whole_fonts_of(&wanted));
         // The oldest visit goes first: each tab is kept whole or not at
         // all, and a tab that does not fit ends the list, so a big tab
         // visited long ago cannot outstay the smaller ones after it. A
@@ -1946,6 +1944,36 @@ mod tests {
         engine.force_sample_idle_for_test(Duration::from_secs(5));
 
         assert_eq!(retained_names(&engine), ["snare"]);
+    }
+
+    /// The file of `loadSoundfont` is one decode, so a score that plays one
+    /// preset keeps the others for a later pick.
+    #[test]
+    fn a_soundfont_the_score_plays_keeps_every_preset() {
+        let folder = tempfile::tempdir().expect("folder");
+        let presets = [("One", 261.63, 60), ("Two", 523.25, 72)];
+        std::fs::write(
+            folder.path().join("two.sf2"),
+            rustel_runtime::samples::build_test_sf2(&presets),
+        )
+        .expect("write sf2");
+        let mut engine = engine_with_five_sounds(0);
+        engine.set_sample_grants(SampleGrants {
+            local_root: Some(folder.path().to_owned()),
+            ..SampleGrants::default()
+        });
+        let source = "const sf = await loadSoundfont('two.sf2')\nnote('c4').soundfont(sf, 0)";
+        engine.session.evaluate(source).expect("score");
+        play_silently(&mut engine);
+        engine
+            .warm_source(source, Duration::from_secs(1))
+            .expect("warm score");
+        engine.install_ready_samples();
+        assert_eq!(engine.retained_sample_count(), 5 + 2);
+
+        engine.force_sample_idle_for_test(Duration::from_secs(5));
+
+        assert_eq!(engine.retained_sample_count(), 2);
     }
 
     /// An always-kept tab keeps a hyphenated name whole through a stopped

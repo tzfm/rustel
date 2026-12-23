@@ -1,5 +1,28 @@
 use super::*;
 
+/// The keys of the decoded fonts that hold one of `ids`. One decode makes
+/// every preset of a `.sf2` file, so one preset names the others too.
+pub(super) fn fonts_decoded_with(
+    files: &HashMap<String, CustomSoundfontEntry>,
+    fonts: &HashMap<Arc<str>, FontState>,
+    ids: &HashSet<SampleId>,
+) -> HashSet<Arc<str>> {
+    let mut found: HashSet<Arc<str>> = fonts
+        .iter()
+        .filter(|(_, state)| match state {
+            FontState::Ready(zones) => zones.iter().any(|zone| ids.contains(&zone.id)),
+            FontState::Loading | FontState::Failed { .. } => false,
+        })
+        .map(|(font, _)| Arc::clone(font))
+        .collect();
+    for file in files.values() {
+        if file.preset_keys.iter().any(|key| found.contains(key)) {
+            found.extend(file.preset_keys.iter().cloned());
+        }
+    }
+    found
+}
+
 /// Which file of a bank an onset plays, and how far it is transposed.
 /// An empty bank selects nothing.
 pub(super) fn pick_from_bank(bank: &Bank, n: f64, midi: f64) -> Option<(Arc<str>, f64)> {
@@ -218,7 +241,8 @@ impl SampleLibrary {
             .unwrap_or_default()
     }
 
-    /// Every zone of each decoded font that holds one of `ids`.
+    /// Every zone of each decoded font that holds one of `ids`, and of the
+    /// other presets of its `.sf2` file.
     ///
     /// A font is one decode over one run of ids and is forgotten whole -
     /// see [`Self::forget_decoded`] - so a zone kept on its own is not
@@ -228,16 +252,20 @@ impl SampleLibrary {
         if ids.is_empty() {
             return Vec::new();
         }
-        let table = self.shared.fonts.read().expect("font table");
-        let mut whole = Vec::new();
-        for state in table.values() {
-            if let FontState::Ready(zones) = state
-                && zones.iter().any(|zone| ids.contains(&zone.id))
-            {
-                whole.extend(zones.iter().map(|zone| zone.id));
-            }
-        }
-        whole
+        let files = self
+            .shared
+            .custom_soundfonts
+            .read()
+            .expect("custom soundfonts");
+        let fonts = self.shared.fonts.read().expect("font table");
+        fonts_decoded_with(&files, &fonts, ids)
+            .iter()
+            .filter_map(|font| match fonts.get(font) {
+                Some(FontState::Ready(zones)) => Some(zones),
+                _ => None,
+            })
+            .flat_map(|zones| zones.iter().map(|zone| zone.id))
+            .collect()
     }
 
     /// [`Self::peek_ready_ids`] for many names at once, resolved the same

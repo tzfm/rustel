@@ -96,9 +96,9 @@ use font_queue::FontQueue;
 use manifest_queue::{ManifestJobs, ManifestQueue};
 #[cfg(any(test, feature = "test-support"))]
 pub use sf2::build_test_sf2;
-use soundfonts::load_font;
 #[cfg(test)]
 use soundfonts::{decode_font, fold_number_arithmetic};
+use soundfonts::{load_font, load_forgotten_preset};
 use time_stretch::{Stretch, StretchedUrl};
 
 /// Tests that change the sample ceiling of the process take turns, so one
@@ -225,7 +225,9 @@ impl ScoreFetchAccess {
 }
 
 /// One custom SoundFont 2 (`.sf2`) bank loaded via `loadSoundfont`, keeping
-/// its source grant so permission revocation withdraws it cleanly.
+/// its source grant so permission revocation withdraws it cleanly. It stays
+/// when the host forgets the decoded presets: the next note that asks loads
+/// the file again.
 struct CustomSoundfontEntry {
     preset_keys: Vec<Arc<str>>,
     cache_key: String,
@@ -1414,6 +1416,13 @@ struct DefaultManifestEntry {
 impl Shared {
     fn note_settled(&self) {
         self.settled_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn set_font(&self, font: &Arc<str>, state: FontState) {
+        self.fonts
+            .write()
+            .expect("font table")
+            .insert(Arc::clone(font), state);
     }
 
     fn init_default_manifests(&self, sources: &[PinnedSource], seeded: &HashSet<String>) {
