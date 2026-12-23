@@ -842,7 +842,10 @@ impl Parser<'_> {
                 }
                 Ok(())
             }
-            other => Err(format!("bytebeat expression stops early at {other:?}")),
+            Some(Token::Symbol(symbol)) => {
+                Err(format!("bytebeat expression has no value before {symbol}"))
+            }
+            None => Err("bytebeat expression stops early".to_owned()),
         }
     }
 }
@@ -929,10 +932,10 @@ mod tests {
         );
         let err = compile("t * q").expect_err("unknown name");
         assert!(err.contains('q'), "the error must name the variable: {err}");
-        assert!(
-            compile("t +").is_err(),
-            "a truncated expression cannot compile"
-        );
+        let err = compile("t +").expect_err("a truncated expression");
+        assert_eq!(err, "bytebeat expression stops early");
+        let err = compile("(t * )").expect_err("a missing value");
+        assert_eq!(err, "bytebeat expression has no value before )");
         assert!(compile("(t").is_err(), "an unclosed paren cannot compile");
         assert!(
             compile("t ? 1").is_err(),
