@@ -1860,6 +1860,24 @@ fn an_instrument_plays_the_note_it_gets() {
     assert!(output[102..200].iter().any(|sample| *sample != 0.0));
     assert!(output[200..].iter().all(|sample| *sample == 0.0));
 
+    // The end of a note leaves a longer note on another key.
+    insert.note(note, 0);
+    insert.note(
+        InsertNote {
+            pitch: pitch + 12.0,
+            frames: 200,
+            ..note
+        },
+        0,
+    );
+    let output = [
+        block(insert.as_mut(), 0.0, 128),
+        block(insert.as_mut(), 0.0, 128),
+    ]
+    .concat();
+    assert!(output[102..200].iter().any(|sample| *sample != 0.0));
+    assert!(output[200..].iter().all(|sample| *sample == 0.0));
+
     // Coincident notes on one key keep the longer duration without
     // starting two voices whose first note-off would end both.
     for lengths in [[100, 200], [200, 100]] {

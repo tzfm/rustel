@@ -235,6 +235,8 @@ it leaves the output.
 - `.vsti()` gives the plugin the pitch, the `velocity` and the length of each
   note. The `s` of the note makes no sound. One plugin copy holds 128 notes
   at one time, one for each key.
+- `clip` changes the length of the note. `attack`, `decay`, `sustain` and
+  `release` do nothing on an instrument: set the envelope in its parameters.
 - Each `.vst()` call adds one effect to the chain, in call order. A chain
   holds 4 effects at most.
 - `.vst()` with an instrument, or `.vsti()` with an effect, plays the note

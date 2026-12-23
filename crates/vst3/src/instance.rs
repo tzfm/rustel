@@ -71,6 +71,9 @@ struct TimedParam {
 /// instance.
 #[derive(Clone, Copy, Default)]
 struct HeldNote {
+    /// The number of the note, from 1 up: some plugins end each note with
+    /// the number of the end.
+    id: i32,
     on_at: i64,
     off_at: i64,
     key: i16,
@@ -81,12 +84,11 @@ struct HeldNote {
 }
 
 impl HeldNote {
-    /// The start or the end of the note as an event `offset` frames into
+    /// The start or the end of the note as an event at the first frame of
     /// the block, at the position `beats` in quarter notes.
-    fn event(&self, on: bool, offset: i64, beats: f64) -> Event {
+    fn event(&self, on: bool, beats: f64) -> Event {
         // SAFETY: an event is numbers only, and all zero is an event.
         let mut event: Event = unsafe { std::mem::zeroed() };
-        event.sampleOffset = offset.max(0) as i32;
         event.ppqPosition = beats;
         if on {
             event.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
@@ -96,7 +98,7 @@ impl HeldNote {
                 tuning: self.tuning,
                 velocity: self.velocity,
                 length: 0,
-                noteId: -1,
+                noteId: self.id,
             };
         } else {
             event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
@@ -104,7 +106,7 @@ impl HeldNote {
                 channel: 0,
                 pitch: self.key,
                 velocity: 0.0,
-                noteId: -1,
+                noteId: self.id,
                 tuning: self.tuning,
             };
         }
@@ -697,6 +699,7 @@ impl Loaded {
             events: Events::new(),
             notes: [HeldNote::default(); MAX_NOTES],
             note_count: 0,
+            note_id: 0,
             cut_at: None,
             params: [TimedParam::default(); MAX_TIMED_PARAMS],
             param_count: 0,
@@ -860,6 +863,8 @@ pub(crate) struct Instance {
     events: ComWrapper<Events>,
     notes: [HeldNote; MAX_NOTES],
     note_count: usize,
+    /// The number of the last note: see [`HeldNote`].
+    note_id: i32,
     /// A rewind ends each note at this frame count of the instance.
     cut_at: Option<i64>,
     params: [TimedParam; MAX_TIMED_PARAMS],
@@ -1146,38 +1151,43 @@ impl Instance {
         unsafe { std::slice::from_raw_parts_mut(self.channels[channel], frames) }
     }
 
-    /// Puts the note starts and the note ends of the next `frames` frames
-    /// in the event list. The sort puts an end before a start at the same
-    /// frame, so a key is free for the note that follows on the same key.
-    /// The last pass ends a note that starts and ends in these frames.
+    /// The frames to the next start or end of a note, `frames` at most.
+    fn frames_to_note(&self, frames: usize) -> usize {
+        self.notes[..self.note_count]
+            .iter()
+            .flat_map(|note| [note.on_at, note.off_at])
+            .filter(|at| *at > self.frames)
+            .min()
+            .map_or(frames, |at| {
+                frames.min(usize::try_from(at - self.frames).unwrap_or(frames))
+            })
+    }
+
+    /// Puts the note ends and then the note starts of this frame in the
+    /// event list, so a key is free for the note that follows on the same
+    /// key. The block of `frames` frames holds no later start or end: see
+    /// [`OrbitInsert::process`].
     fn queue_note_events(&mut self, frames: usize) {
         self.events.clear();
         let now = self.frames;
-        let end = now + frames as i64;
-        let beats_for_frame = self.tempo / 60.0 / self.sample_rate;
-        let beats = self.beats;
-        let position = |at: i64| beats + (at - now).max(0) as f64 * beats_for_frame;
-        for ends in [true, false, true] {
-            let mut at = 0;
-            while at < self.note_count {
-                let note = &mut self.notes[at];
-                if ends && note.started && note.off_at < end {
-                    let event = note.event(false, note.off_at - now, position(note.off_at));
-                    self.events.push(event);
-                    self.note_count -= 1;
-                    self.notes[at] = self.notes[self.note_count];
-                    continue;
-                }
-                if !ends && !note.started && note.on_at < end {
-                    note.started = true;
-                    let event = note.event(true, note.on_at - now, position(note.on_at));
-                    self.events.push(event);
-                }
+        let mut at = 0;
+        while at < self.note_count {
+            let note = self.notes[at];
+            if note.started && note.off_at <= now {
+                self.events.push(note.event(false, self.beats));
+                self.note_count -= 1;
+                self.notes[at] = self.notes[self.note_count];
+            } else {
                 at += 1;
             }
         }
-        self.events.sort();
-        if self.cut_at.is_some_and(|cut| cut < end) {
+        for note in &mut self.notes[..self.note_count] {
+            if !note.started && note.on_at <= now {
+                note.started = true;
+                self.events.push(note.event(true, self.beats));
+            }
+        }
+        if self.cut_at.is_some_and(|cut| cut < now + frames as i64) {
             self.cut_at = None;
         }
     }
@@ -1316,7 +1326,9 @@ impl OrbitInsert for Instance {
             self.notes[at].off_at = self.notes[at].off_at.max(off_at);
             return;
         }
+        self.note_id = self.note_id.wrapping_add(1).max(1);
         self.notes[self.note_count] = HeldNote {
+            id: self.note_id,
             on_at,
             off_at,
             key: key as i16,
@@ -1391,8 +1403,18 @@ impl OrbitInsert for Instance {
         self.beats = beats - f64::from(frames) * self.tempo / 60.0 / self.sample_rate;
     }
 
+    /// The plugin gets a new block at each start and end of a note, so each
+    /// note event is at the first frame of a block. Some plugins, such as
+    /// the mda instruments of Steinberg, lose an event at a later frame, and
+    /// a note with no end sounds for ever.
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.run(left, right, true);
+        let frames = left.len().min(right.len()).min(MAX_BLOCK);
+        let mut from = 0;
+        while from < frames {
+            let to = from + self.frames_to_note(frames - from);
+            self.run(&mut left[from..to], &mut right[from..to], true);
+            from = to;
+        }
     }
 
     fn tail_frames(&self) -> u32 {

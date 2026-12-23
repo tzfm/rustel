@@ -959,6 +959,7 @@ impl IEditControllerTrait for Controller {
 /// One sounding note of the instrument.
 struct ToneVoice {
     key: i16,
+    id: i32,
     /// Radians for each frame.
     step: f64,
     phase: f64,
@@ -969,6 +970,10 @@ struct ToneVoice {
 /// ones after its start. A real instrument does this for its first 4 calls
 /// of 128 frames, so a host runs silent blocks before the first note.
 const TONE_DEAF_CALLS: u32 = 4;
+
+/// The instrument loses an event at each multiple of this many frames past
+/// the start of a block, as the mda instruments of Steinberg do.
+const TONE_LOST_FRAMES: i32 = 16;
 
 /// Parameter values for the instrument fixture, including hidden parameters
 /// exposed via `IMidiMapping`.
@@ -1069,15 +1074,17 @@ impl Tone {
             if voices.len() < voices.capacity() {
                 voices.push(ToneVoice {
                     key: note.pitch,
+                    id: note.noteId,
                     step: std::f64::consts::TAU * hertz / self.sample_rate.get(),
                     phase: 0.0,
                     level: note.velocity * TONE_LEVEL,
                 });
             }
         } else if event.r#type == Event_::EventTypes_::kNoteOffEvent as u16 {
-            // As a synth does: the end of a key ends each note on the key.
-            let key = unsafe { event.__field0.noteOff }.pitch;
-            voices.retain(|voice| voice.key != key);
+            // Some synths end each note on the key, and some end each note
+            // with the id.
+            let end = unsafe { event.__field0.noteOff };
+            voices.retain(|voice| voice.key != end.pitch && voice.id != end.noteId);
         }
     }
 }
@@ -1299,7 +1306,9 @@ impl IAudioProcessorTrait for Tone {
                 {
                     break;
                 }
-                self.apply(&event);
+                if event.sampleOffset == 0 || event.sampleOffset % TONE_LOST_FRAMES != 0 {
+                    self.apply(&event);
+                }
                 next += 1;
             }
             let level_scale = gain * (1.0 + modwheel) * (1.0 + 0.5 * aftertouch);
