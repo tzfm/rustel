@@ -1499,6 +1499,17 @@ pub(super) fn loop_fractions(begin: f64, end: f64) -> (f64, f64) {
     }
 }
 
+/// The value of a list control. Its free form, as in
+/// `partials(partials([1, 1]))`, hands over the list under the name of the
+/// control.
+fn list_control<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    let value = object.get(name)?;
+    Some(value.get(name).unwrap_or(value)).filter(|value| !value.is_null())
+}
+
 /// `partials`: an array of magnitudes, or a count of all-1 magnitudes
 /// (`n` doubles as that count on synth sounds), scaled by the base
 /// waveform's Fourier terms and rotated by optional `phases`.
@@ -1518,10 +1529,7 @@ pub(super) fn partials_controls(
     ) {
         return Ok(None);
     }
-    let raw = object
-        .get("partials")
-        .filter(|v| !v.is_null())
-        .or_else(|| object.get("n").filter(|v| !v.is_null()));
+    let raw = list_control(object, "partials").or_else(|| object.get("n").filter(|v| !v.is_null()));
     let Some(raw) = raw else {
         return Ok(None);
     };
@@ -1571,7 +1579,7 @@ pub(super) fn partials_controls(
             }),
         );
     }
-    let phases: Vec<f64> = match object.get("phases") {
+    let phases: Vec<f64> = match list_control(object, "phases") {
         Some(serde_json::Value::Array(items)) => {
             items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()
         }

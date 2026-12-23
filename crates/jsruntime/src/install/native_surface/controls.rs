@@ -148,14 +148,7 @@ fn with_list_control(pattern: Pattern, values: Pattern, name: &'static str) -> P
             Value::Object(controls) => controls,
             _ => rustel_core::OrderedMap::new(),
         };
-        let value = rustel_core::materialize_js_value(value);
-        // The free form of the control, as in `partials(partials([1, 1]))`,
-        // hands over its list under the name of the control.
-        let list = match &value {
-            Value::Object(made) => made.get(name).cloned(),
-            _ => None,
-        };
-        controls.insert(name.into(), list.unwrap_or(value));
+        controls.insert(name.into(), rustel_core::materialize_js_value(value));
         Value::Object(controls)
     })
 }
