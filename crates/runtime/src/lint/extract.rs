@@ -522,11 +522,13 @@ pub(super) fn links_play_elsewhere(code: &str, links: &[scan::Link]) -> bool {
 /// root alone, and a chord that no `voicing()` reads plays nothing.
 pub(super) fn chord_is_voiced(code: &str, parens: &scan::ParenIndex, links: &[scan::Link]) -> bool {
     let voiced = |links: &[scan::Link]| {
-        links.iter().find_map(|link| match &code[link.name.clone()] {
-            "voicing" => Some(true),
-            "rootNotes" => Some(false),
-            _ => None,
-        })
+        links
+            .iter()
+            .find_map(|link| match &code[link.name.clone()] {
+                "voicing" => Some(true),
+                "rootNotes" => Some(false),
+                _ => None,
+            })
     };
     voiced(links).unwrap_or_else(|| {
         let head = links.iter().map(|link| link.name.start).min();

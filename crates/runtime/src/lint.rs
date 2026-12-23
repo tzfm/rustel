@@ -2048,6 +2048,8 @@ use catalog::{
     JAVASCRIPT_GLOBALS, pattern_methods_on_value_callbacks, refused_setup_calls,
     replaced_engine_names, unknown_calls,
 };
+#[cfg(feature = "supercollider")]
+use extract::assigned_name;
 use extract::{
     banks_from_links, character_at, chord_is_voiced, clamp_boundary, helper_arguments,
     ignored_midi_options, is_plain_atom, links_play_elsewhere, links_reach_a_helper,
@@ -2055,7 +2057,5 @@ use extract::{
     names_its_dictionaries, next_boundary, plays_instead, push_word_diagnostics,
     template_tag_before,
 };
-#[cfg(feature = "supercollider")]
-use extract::assigned_name;
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};
