@@ -4,6 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Widget;
+use unicode_width::UnicodeWidthStr;
 
 use rustel_runtime::ui_events::UiScheduledEvent;
 
@@ -611,25 +612,23 @@ impl Widget for PianoRoll<'_, '_> {
         // the way the browser writes it over the rectangle.
         for label in labelled {
             let y = area.y + label.row as u16;
-            if y >= area.bottom() {
+            let room = usize::from(area.width).saturating_sub(label.cell_x);
+            if y >= area.bottom() || room == 0 {
                 continue;
             }
-            for (offset, glyph) in label.text.chars().enumerate() {
-                let cell_x = label.cell_x + offset;
-                if cell_x >= usize::from(area.width) {
-                    break;
-                }
-                let Some(cell) = buffer.cell_mut((area.x + cell_x as u16, y)) else {
-                    break;
-                };
-                cell.set_char(glyph);
-                if label.bar_cells.contains(&cell_x) {
+            let x = area.x + label.cell_x as u16;
+            uncover(buffer, area, x, y);
+            let style = Style::default()
+                .fg(label.color)
+                .add_modifier(Modifier::BOLD);
+            let (end, _) = buffer.set_stringn(x, y, &label.text, room, style);
+            for x in x..end {
+                if label.bar_cells.contains(&usize::from(x - area.x))
+                    && let Some(cell) = buffer.cell_mut((x, y))
+                {
                     cell.set_fg(readable_over(label.color, theme));
                     cell.set_bg(label.color);
-                } else {
-                    cell.set_fg(label.color);
                 }
-                cell.modifier.insert(Modifier::BOLD);
             }
         }
 
@@ -642,6 +641,7 @@ impl Widget for PianoRoll<'_, '_> {
             if playhead_x >= 0 && (playhead_x as usize) < time_len {
                 let cell_x = area.x + (playhead_x as usize / points_across) as u16;
                 for y in area.y..area.bottom() {
+                    uncover(buffer, area, cell_x, y);
                     if let Some(cell) = buffer.cell_mut((cell_x, y)) {
                         cell.set_symbol(crate::terminal::symbol("▏"));
                         cell.set_fg(self.playhead_color);
@@ -649,6 +649,17 @@ impl Widget for PianoRoll<'_, '_> {
                 }
             }
         }
+    }
+}
+
+/// Blank the character left of a cell when it is two cells wide: it would
+/// hide what is written into the cell.
+fn uncover(buffer: &mut Buffer, area: Rect, x: u16, y: u16) {
+    if x > area.x
+        && let Some(cell) = buffer.cell_mut((x - 1, y))
+        && cell.symbol().width() > 1
+    {
+        cell.set_symbol(" ");
     }
 }
 

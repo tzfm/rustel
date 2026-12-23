@@ -348,6 +348,35 @@ fn the_roll_writes_the_active_label_only_while_the_note_sounds() {
     assert!(!text.contains('a') && !text.contains('?'), "{text}");
 }
 
+/// A character two cells wide takes two cells of the roll, and one that
+/// does not fit at the right edge is left out.
+#[test]
+fn a_wide_label_keeps_to_the_cells_of_the_roll() {
+    let labelled = |sequence, begin, end, seconds| {
+        let mut note = event(sequence, begin, end, seconds);
+        note.label = Some("鐘声".to_owned());
+        note
+    };
+    let state = playing(
+        "$: s(\"bd\")._pianoroll()",
+        vec![
+            labelled(1, "0/1", "1/2", 10.0),
+            labelled(2, "15/16", "1/1", 13.75),
+        ],
+        0.25,
+    );
+    let picture = draw(
+        "pianoroll",
+        "{cycles: 1, playhead: 0.25, labels: 1}",
+        &state,
+        Rect::new(0, 0, 40, 1),
+    );
+    let cell = |x| picture.cell((x, 0)).unwrap().symbol();
+    assert_eq!([0, 1, 2, 3].map(cell), ["鐘", " ", "声", " "]);
+    assert_eq!([37, 38].map(cell), ["鐘", " "]);
+    assert_ne!(cell(39), "声");
+}
+
 /// An event ahead of the clock waits its turn, and the newest event
 /// that sounded is on the last line.
 #[test]
