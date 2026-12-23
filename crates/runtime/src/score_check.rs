@@ -17,6 +17,7 @@ use crate::lint::{self, Diagnostic, Level};
 use crate::samples::SampleLibrary;
 use crate::session::{RuntimeError, ScoreEngine, Session};
 use rustel_transpiler::Language;
+use rustel_voice::VoiceError;
 
 /// Where an evaluation failure happened, when the underlying message says.
 ///
@@ -186,40 +187,28 @@ pub fn check_score_with(
         });
     }
     if eval_error.is_none()
-        && library.is_some()
-        && !cancellation.load(Ordering::Relaxed)
-        && let Some(report) = &first_cycle
-    {
-        // A resolve says why a note skips a plugin or a value as a notice.
-        // The check gives findings, so it keeps no notice.
-        let (outside, _notices) = rustel_voice::with_diagnostic_policy(false, || {
-            notes_outside_their_fonts(report, session, source, cancellation)
-        });
-        diagnostics.extend(outside);
-    }
-    if eval_error.is_none()
         && !cancellation.load(Ordering::Relaxed)
         && let Some(report) = &first_cycle
     {
         diagnostics.extend(talkit_settings(report, source));
         diagnostics.extend(ignored_loop_points(report, source));
         diagnostics.extend(refused_midi_controls(report, source));
-    }
-    // A control no voice can play, as `gain(Infinity)` or a roomsize above
-    // 10, is refused by a live update, so the check says so too. It comes
-    // after the findings above, which name their line.
-    if eval_error.is_none()
-        && first_cycle.is_some()
-        && !cancellation.load(Ordering::Relaxed)
-        && !diagnostics
+        let with_samples = library.is_some();
+        let invalid = voice_findings(
+            session,
+            source,
+            with_samples,
+            cancellation,
+            &mut diagnostics,
+        );
+        // A control no voice can play, as `gain(Infinity)` or a roomsize
+        // above 10, comes after the findings above, which can name it too.
+        if !diagnostics
             .iter()
             .any(|diagnostic| diagnostic.level != Level::Note)
-        && let Ok(Some(message)) = session.invalid_audio_control(Fraction::ZERO, Fraction::ONE)
-    {
-        eval_error = Some(EvalError {
-            message: format!("the score contains an invalid audio control ({message})"),
-            line: None,
-        });
+        {
+            eval_error = invalid;
+        }
     }
     if eval_error.is_none() && cancellation.load(Ordering::Relaxed) {
         eval_error = Some(EvalError {
@@ -277,11 +266,7 @@ fn later_cycle_refusal(session: &mut Session, cancellation: &AtomicBool) -> Opti
 /// function, or have a name that the score builds.
 fn unvoiced_chords(chords: &[String], source: &str, diagnostics: &mut Vec<Diagnostic>) {
     for chord in chords {
-        let quoted = format!("\"{chord}\"");
-        if diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains(&quoted))
-        {
+        if names(diagnostics, chord) {
             continue;
         }
         let place = [chord.as_str(), "voicing"].into_iter().find_map(|word| {
@@ -293,90 +278,134 @@ fn unvoiced_chords(chords: &[String], source: &str, diagnostics: &mut Vec<Diagno
         let place = place.unwrap_or(0..0);
         diagnostics.push(Diagnostic {
             level: Level::Value,
-            message: format!("cannot voice chord {quoted} - it is silent"),
+            message: format!("cannot voice chord \"{chord}\" - it is silent"),
             from: place.start,
             to: place.end,
         });
     }
 }
 
-/// The notes of the first cycle that a soundfont has no zone for: they play
-/// as silence, and the check says so with the words a render uses. Each
-/// note is resolved as a voice resolves it, so the sound is the one that
-/// plays. The fonts the cycle names are fetched first, for at most a few
-/// seconds; a font that does not come in, or a `samples()` still on its way
-/// that may name the sound, is not judged.
-fn notes_outside_their_fonts(
-    report: &crate::hap_json::QueryReport,
+/// Adds what the voice stage says of the notes of the first cycle, in the
+/// words of a render: a note its soundfont has no zone for, a plugin call the
+/// host does not serve, and a control that plays as something else. Each
+/// sentence comes one time, at the first note that has it. Gives the first
+/// control that no voice can play.
+fn voice_findings(
     session: &Session,
     source: &str,
+    with_samples: bool,
     cancellation: &AtomicBool,
-) -> Vec<Diagnostic> {
-    let Some(samples) = session.sample_library() else {
-        return Vec::new();
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<EvalError> {
+    let ask = || {
+        let voices = session.checked_voices(Fraction::ZERO, Fraction::ONE);
+        voices.unwrap_or_default()
     };
-    let cps = session.config().cps;
-    let onsets: Vec<_> = report
-        .haps
-        .iter()
-        .filter(|hap| hap.has_onset)
-        .filter_map(|hap| match &hap.value {
-            crate::hap_json::ValueJson::Raw(value @ serde_json::Value::Object(_)) => {
-                Some((value, hap.context.first().copied()))
-            }
-            _ => None,
-        })
-        .collect();
-    let resolve = |value| {
-        rustel_voice::resolve_voice_with_samples_detailed(
-            value,
-            0,
-            0.25,
-            0.0,
-            0.0,
-            48_000,
-            cps,
-            samples.as_ref(),
-        )
-    };
-    // Asking is what starts the fetch.
-    let loading = onsets.iter().fold(false, |loading, (value, _)| {
-        matches!(
-            resolve(value),
-            Err(rustel_voice::VoiceError::SampleLoading(_))
-        ) || loading
-    });
-    if loading {
+    let samples = session.sample_library().filter(|_| with_samples);
+    let mut voices = ask();
+    // Asking is what starts the fetch of a sound. The voice says the rest
+    // once the sound is in.
+    if let Some(samples) = samples
+        && voices
+            .iter()
+            .any(|voice| matches!(voice.refusal, Some(VoiceError::SampleLoading(_))))
+    {
         samples.wait_until_idle_cancellable(Duration::from_secs(5), || {
             cancellation.load(Ordering::Relaxed)
         });
+        voices = ask();
     }
-    if samples.manifests_pending() > 0 {
-        return Vec::new();
-    }
-    let mut said = std::collections::HashSet::new();
-    let mut diagnostics = Vec::new();
-    for (value, at) in onsets {
-        let Err(rustel_voice::VoiceError::NoteOutsideFont(message)) = resolve(value) else {
-            continue;
+    // A `samples()` still on its way may name the sound.
+    let knows_sounds = samples.is_some_and(|samples| samples.manifests_pending() == 0);
+    let mut invalid = None;
+    for voice in voices {
+        let (from, to) = voice.place.unwrap_or((0, 0));
+        let (from, to) = (char_floor(source, from), char_floor(source, to));
+        let outside = match voice.refusal {
+            Some(VoiceError::NoteOutsideFont(message)) if knows_sounds => Some(message),
+            Some(VoiceError::InvalidControl(message)) if invalid.is_none() => {
+                invalid = Some(EvalError {
+                    message: format!("the score contains an invalid audio control ({message})"),
+                    line: voice
+                        .place
+                        .map(|_| source[..from].matches('\n').count() + 1),
+                });
+                None
+            }
+            _ => None,
         };
-        if !said.insert(message.clone()) {
-            continue;
+        let notices = voice.notices.iter();
+        let said = notices.filter_map(|notice| notice_finding(notice, knows_sounds, diagnostics));
+        let said: Vec<_> = said
+            .chain(outside.map(|message| (Level::Value, message)))
+            .collect();
+        for (level, message) in said {
+            let notes = || diagnostics.iter().filter(|said| said.level == Level::Note);
+            if diagnostics.iter().any(|said| said.message == message)
+                || (level == Level::Note && notes().count() >= MAX_NOTE_FINDINGS)
+            {
+                continue;
+            }
+            diagnostics.push(Diagnostic {
+                level,
+                message,
+                from,
+                to,
+            });
         }
-        let (from, to) = at.unwrap_or((0, 0));
-        diagnostics.push(Diagnostic {
-            level: Level::Value,
-            message,
-            from: char_floor(source, from),
-            to: char_floor(source, to),
-        });
     }
-    diagnostics
+    invalid
 }
 
-/// The most `talkit` findings a check reports: a patterned value that is
-/// out of range is one mistake, with a different number on each note.
-const MAX_TALKIT_FINDINGS: usize = 8;
+/// The finding for what a voice plays without. A plugin, a preset or a
+/// parameter that is not there is an issue, as in the plugin calls the lint
+/// reads. Each other control plays, so its finding is a note. `None` for a
+/// notice that `diagnostics` already covers, or that is about the state of
+/// the samples on this machine.
+fn notice_finding(
+    notice: &rustel_voice::VoiceNotice,
+    knows_sounds: bool,
+    diagnostics: &[Diagnostic],
+) -> Option<(Level, String)> {
+    let about = |kind: &str| notice.record.get(kind);
+    if about("vst_skipped").is_some() {
+        // `vst skipped: ...` for a call, `vst value skipped: ...` for a value.
+        let (_, reason) = notice.message.split_once(" skipped: ")?;
+        if reason.starts_with("a note carries ") {
+            return Some((Level::Note, reason.to_owned()));
+        }
+        let named = reason.rsplit('\'').nth(1);
+        return (!named.is_some_and(|word| names(diagnostics, word)))
+            .then(|| (Level::Value, reason.to_owned()));
+    }
+    if about("sample_hidden").is_some() {
+        return None;
+    }
+    if let Some(response) = about("ir_fallback") {
+        let state = response.get("state").and_then(serde_json::Value::as_str);
+        if !knows_sounds || state != Some("unknown") {
+            return None;
+        }
+    }
+    Some((Level::Note, notice.message.clone()))
+}
+
+/// Whether a finding already has `word` between quotes.
+fn names(diagnostics: &[Diagnostic], word: &str) -> bool {
+    diagnostics.iter().any(|diagnostic| {
+        let bytes = diagnostic.message.as_bytes();
+        let quoted = |at: usize| matches!(bytes.get(at), Some(b'"' | b'\''));
+        diagnostic
+            .message
+            .match_indices(word)
+            .any(|(at, _)| at > 0 && quoted(at - 1) && quoted(at + word.len()))
+    })
+}
+
+/// The most findings of one kind that a check takes from the notes: a
+/// patterned value that is out of range is one mistake, with a different
+/// number on each note.
+const MAX_NOTE_FINDINGS: usize = 8;
 
 /// The `talkit` notes of the first cycle whose text or settings a render
 /// refuses, in the words the render uses, one time each. A note sent to
@@ -415,7 +444,7 @@ fn talkit_settings(report: &crate::hap_json::QueryReport, source: &str) -> Vec<D
             from: char_floor(source, from),
             to: char_floor(source, to),
         });
-        if diagnostics.len() == MAX_TALKIT_FINDINGS {
+        if diagnostics.len() == MAX_NOTE_FINDINGS {
             break;
         }
     }
@@ -588,6 +617,37 @@ mod tests {
         assert!(right.diagnostics.is_empty(), "{right:?}");
     }
 
+    /// The check says what a render says of a note. A control that plays as
+    /// something else is a note, and a voice that does not play is an error.
+    #[test]
+    fn a_check_says_what_the_voices_of_the_first_cycle_say() {
+        let source = "note(\"c4 e4\").s(\"sine\").gain(\"bogus\")";
+        let word = check_without_samples(source);
+        assert!(word.is_ok(), "{word:?}");
+        let [said] = &word.diagnostics[..] else {
+            panic!("one note for the two events: {word:?}");
+        };
+        assert_eq!(said.level, Level::Note);
+        assert_eq!(
+            said.message,
+            "gain \"bogus\" is not a number, falling back to 1"
+        );
+        assert_eq!(&source[said.from..said.to], "bogus");
+        // A note for another instrument has no local voice.
+        let elsewhere = check_without_samples("note(\"c4\").gain(\"bogus\").midi()");
+        assert!(elsewhere.diagnostics.is_empty(), "{elsewhere:?}");
+        #[cfg(feature = "supercollider")]
+        {
+            let unknown = check_without_samples("// a\nnote(\"c4\").scsynth(\"nosuchdef\")");
+            let error = unknown.eval_error.expect("no such SynthDef");
+            assert!(
+                error.message.contains("unknown SynthDef 'nosuchdef'"),
+                "{error:?}"
+            );
+            assert_eq!(error.line, Some(2));
+        }
+    }
+
     /// The engine finds a chord with no voicing where the text alone does
     /// not say which chord a `voicing()` gets.
     #[test]
@@ -600,7 +660,10 @@ mod tests {
             assert_eq!(check.diagnostics.len(), 1, "{source}: {check:?}");
             let finding = &check.diagnostics[0];
             assert_eq!(finding.level, Level::Value);
-            assert_eq!(finding.message, "cannot voice chord \"Cfoo\" - it is silent");
+            assert_eq!(
+                finding.message,
+                "cannot voice chord \"Cfoo\" - it is silent"
+            );
             assert_eq!(source[..finding.from].matches('\n').count(), 2, "{source}");
         }
         // The lint names this one, and the engine does not repeat it.
@@ -625,7 +688,13 @@ mod tests {
         let mut check = |source| {
             let cancellation = AtomicBool::new(false);
             let library = Some(&library);
-            check_score(source, Language::Strudel, library, &mut session, &cancellation)
+            check_score(
+                source,
+                Language::Strudel,
+                library,
+                &mut session,
+                &cancellation,
+            )
         };
         let right = check(r#"note("c4").s("bell")"#);
         assert!(right.is_ok(), "{right:?}");
