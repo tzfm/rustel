@@ -1067,8 +1067,7 @@ fn render(
         )
         .map_err(|error| error.to_string())?;
     if audio {
-        let sounds = rustel_runtime::sounds::in_score(&score.source);
-        session.prefetch_sounds(&sounds);
+        session.warm_sounds_in_source(&score.source);
         // The export chord ends this wait. No frame exists yet, so the
         // export ends with no file.
         let _ = session.wait_for_sample_loads_until(SAMPLE_WAIT, || finish.load(Ordering::Relaxed));

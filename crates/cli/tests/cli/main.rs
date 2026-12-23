@@ -2781,6 +2781,35 @@ fn a_refused_opening_score_is_not_announced() {
     let _ = std::fs::remove_file(score);
 }
 
+/// A sound that only a commented-out lane names is loaded ahead when it
+/// exists. When it does not, no note misses it, so nothing reports it.
+#[cfg(feature = "device-audio")]
+#[test]
+fn a_sound_only_the_text_names_is_not_reported() {
+    let source = "$: note(\"c4\").s(\"sine\").gain(0.1)\n// $: s(\"laterlane\")";
+    let score = scratch("text-only-sound.strudel");
+    std::fs::write(&score, source).expect("write score");
+    let tape = installed_tape("text-only-sound.rustel-session", &[(0.0, source)]);
+    let bounce = scratch("text-only-sound.wav");
+    let play = vec![
+        "play",
+        score.to_str().expect("UTF-8 score"),
+        "--output",
+        "silent",
+        "--duration",
+        "0.2",
+    ];
+    let replay = replay_export_args(&tape, &bounce, "0", &["--duration", "0.2"]);
+    for args in [play, replay] {
+        let out = ok_output(&args);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("laterlane"), "{args:?}: {said}");
+    }
+    for path in [score, tape, bounce] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[test]
 fn musician_prebake_cpu_deadline_is_a_typed_resource_refusal() {
     let prebake = scratch("musician-prebake-runaway.js");

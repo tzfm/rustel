@@ -144,7 +144,15 @@ impl Session {
     /// producer's turn. A miss is not an error: the first hits are skipped
     /// and the sound enters later.
     pub fn warm_sounds_in_source(&mut self, source: &str) -> usize {
-        let names = crate::sounds::to_warm(source, self.prebake_selects_variants);
+        self.warm_sounds(&crate::sounds::to_warm(
+            source,
+            self.prebake_selects_variants,
+        ))
+    }
+
+    /// [`Self::warm_sounds_in_source`] for names already read from a text, as
+    /// [`crate::sounds::to_warm`] spells them.
+    pub fn warm_sounds(&mut self, names: &[String]) -> usize {
         if names.is_empty() {
             return 0;
         }
@@ -155,7 +163,7 @@ impl Session {
             return 0;
         };
         let access = self.score_sample_access_for(self.next_origin);
-        let files = match library.warm_score_sounds_async(&names, &access) {
+        let files = match library.warm_score_sounds_async(names, &access) {
             Ok(crate::samples::PrefetchStatus::Requested(files)) => files,
             Ok(crate::samples::PrefetchStatus::Deferred)
             | Ok(crate::samples::PrefetchStatus::Unknown) => 0,

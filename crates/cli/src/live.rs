@@ -1819,14 +1819,15 @@ pub(super) fn play_live(
     // first is decoded. One pass warms only the first link.
     // Start from the score text. It names every lane in the file, including
     // lanes that are commented out or muted. A query cannot see those lanes,
-    // and their sounds would otherwise download when switched on mid-set.
-    let mut named: Vec<String> = rustel_runtime::sounds::in_score(&loaded.score);
+    // and their sounds would otherwise download when switched on mid-set. A
+    // name in a text may be no sample at all, so a miss is not reported here.
+    let mut named: Vec<String> = rustel_runtime::sounds::to_warm(&loaded.score, false);
     for name in extra_sounds {
         if !named.contains(&name) {
             named.push(name);
         }
     }
-    let named_files = session.prefetch_sounds(&named);
+    let named_files = session.warm_sounds(&named);
     let mut asked = 0usize;
     let mut timed_out = false;
     for _ in 0..3 {
