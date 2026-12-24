@@ -1757,7 +1757,7 @@ impl ReferenceView<'_> {
                         Some(label) => format!(
                             "{} of {} functions · {label}",
                             self.panel.results.len(),
-                            self.reference.len_in(scope)
+                            self.reference.len_in(scope.browser())
                         ),
                         // An empty box has nothing to count: the number is
                         // the same on both sides of the `of`. The row

@@ -12,6 +12,9 @@ use super::*;
 pub(super) const CHORD_PREVIEW_SOUND: &str = "piano";
 const CHORD_PREVIEW_FALLBACK: &str = "triangle";
 
+/// What the status line says while the piano of a chord or a scale loads.
+const PIANO_LOADING: &str = "loading the piano for previews...";
+
 /// The octave a previewed chord is played in, matching the panel's own.
 const CHORD_PREVIEW_OCTAVE: i32 = 3;
 
@@ -303,7 +306,7 @@ impl App {
             self.arm_preview(chord);
             self.preview_lit_until = Some(Instant::now() + CHORD_PREVIEW_GLOW);
             self.status = if self.preview_sound_loading() {
-                "loading the piano for previews...".to_owned()
+                PIANO_LOADING.to_owned()
             } else {
                 format!("preview {chord}")
             };
@@ -383,7 +386,7 @@ impl App {
                     ),
             );
             self.status = if self.preview_sound_loading() {
-                "loading the piano for previews...".to_owned()
+                PIANO_LOADING.to_owned()
             } else {
                 format!("preview {scale}")
             };
@@ -991,6 +994,8 @@ impl App {
     /// when the sound goes out, so its position and its stop window do not
     /// count the load.
     pub(super) fn follow_preview_loading(&mut self, held: Option<&str>, loading: Option<&str>) {
+        // A chord or a scale waits for the piano, not for a sound of its name.
+        let piano_is_here = self.status == PIANO_LOADING && !self.preview_sound_loading();
         let Some((sound, started)) = self.preview_armed.as_mut() else {
             return;
         };
@@ -1004,7 +1009,7 @@ impl App {
         } else {
             (waiting, playing)
         };
-        if self.status == from {
+        if self.status == from || piano_is_here {
             self.status = to;
             self.dirty_frame = true;
         }
@@ -3840,6 +3845,26 @@ mod tests {
             app.status = "saved".into();
             app.follow_preview_loading(Some("clip:0"), None);
             assert_eq!(app.status, "saved");
+        }
+
+        /// A chord sounds on the piano: once the piano is here, the status
+        /// line names the chord.
+        #[test]
+        fn the_status_names_a_chord_once_the_piano_is_here() {
+            let directory = tempfile::tempdir().expect("tempdir");
+            let mut app = app_over(directory.path());
+            let library = std::sync::Arc::new(
+                rustel_runtime::samples::SampleLibrary::with_loading_sample_for_test(
+                    CHORD_PREVIEW_SOUND,
+                ),
+            );
+            app.worker.set_library(library.clone());
+            app.preview_chord("C^");
+            app.follow_preview_loading(None, Some(CHORD_PREVIEW_SOUND));
+            assert_eq!(app.status, PIANO_LOADING);
+            library.finish_loading_sample_for_test();
+            app.follow_preview_loading(Some(CHORD_PREVIEW_SOUND), None);
+            assert_eq!(app.status, "preview C^");
         }
 
         /// A preview's clock runs from when its sound goes out: a long load

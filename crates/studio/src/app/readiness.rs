@@ -18,9 +18,9 @@ pub(super) struct LintKnowledge {
     /// Why the focused scene's imports failed, those that did: a finding
     /// names the reason, and goes when the import is answered.
     import_failures: Vec<String>,
-    /// How many sample maps have come in, and how many sample policies the
-    /// library has taken: a map that comes in brings names, and a source
-    /// turned off takes its names away.
+    /// How often sample names came in, and how many sample policies the
+    /// library has taken: a map or a Settings source brings names, and a
+    /// source turned off takes its names away.
     maps_in: u64,
     policies_taken: u64,
     midi_inputs: Option<Vec<String>>,
@@ -254,12 +254,8 @@ impl App {
                 && !lint_has_problems(&result)
                 && self.scenes.current().id == result.scene
                 && self.editor().revision() == result.revision
-                && rejection_of(&self.editor().source(), &previous.diagnostics).is_some_and(
-                    |reason| {
-                        self.status
-                            == format!("refused - {reason} · the last good score keeps playing")
-                    },
-                )
+                && rejection_of(&self.editor().source(), &previous.diagnostics)
+                    .is_some_and(|reason| self.status.starts_with(&format!("refused - {reason}")))
         });
         let changed = previous != Some(&result);
         let scene = result.scene;
@@ -315,7 +311,7 @@ impl App {
         {
             self.update_failure = None;
             self.clear_error(ErrorOwner::Evaluation);
-            if status_only_refusal || self.status == super::evaluation::UPDATE_REFUSED {
+            if status_only_refusal || self.status.starts_with(super::evaluation::UPDATE_REFUSED) {
                 self.status = "ready".into();
             }
         }
@@ -659,12 +655,19 @@ impl App {
             .diagnostics
             .iter()
             .find(|diagnostic| diagnostic.level != LintLevel::Note)?;
-        let location = scene
-            .editor
-            .map_range_since(result.revision, diagnostic.from..diagnostic.to)
-            .and_then(|range| {
-                let document = scene.editor.document();
-                let at = ByteOffset(range.start);
+        let document = scene.editor.document();
+        // A problem at the end of the text covers no characters, so it has a place and no range.
+        let at = if result.revision == document.revision() {
+            Some(diagnostic.from)
+        } else {
+            scene
+                .editor
+                .map_range_since(result.revision, diagnostic.from..diagnostic.to)
+                .map(|range| range.start)
+        };
+        let location = at
+            .map(ByteOffset)
+            .and_then(|at| {
                 let line = document.line_of(at).ok()?;
                 let column = document
                     .slice(document.line_start(line)..at)

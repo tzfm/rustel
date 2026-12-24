@@ -1288,6 +1288,15 @@ pub(super) fn modulator_controls_with_samples(
             );
             return None;
         }
+        if fxi.is_some() && !found.target.moves_fx_stage() {
+            skip(
+                kind,
+                &format!(
+                    "modulator target '{control}' is not modulatable on an .FX() stage natively yet"
+                ),
+            );
+            return None;
+        }
         Some(found)
     };
 

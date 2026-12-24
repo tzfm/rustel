@@ -4468,6 +4468,7 @@ impl ScalarBackend {
                                 chain
                             }),
                             coarse_hold: [0.0; 2],
+                            mod_hold: FxParamHold::default(),
                             vowel_coefs: match stage.vowel {
                                 Some(vw) => std::array::from_fn(|k| {
                                     bandpass_coefs(vw.freqs[k], vw.qs[k], sample_rate as f32)

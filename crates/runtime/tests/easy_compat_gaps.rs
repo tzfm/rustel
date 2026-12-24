@@ -95,6 +95,31 @@ fn alias_bank_resolves_custom_bank_names_and_enforces_url_access_policy() {
 }
 
 #[test]
+fn a_duration_lookup_starts_the_library_that_waits() {
+    let set = tempfile::tempdir().expect("set folder");
+    std::fs::create_dir(set.path().join("clip")).expect("folder of the sound");
+    write_test_wav(&set.path().join("clip/one.wav"), 48_000, 24_000);
+    let mut config = SessionConfig::default();
+    config.set_folder = Some(set.path().into());
+    let mut session = Session::with_config(config).expect("session");
+    session.enable_default_samples_for_durations();
+
+    session
+        .evaluate("// getDuration('clip')\nnote('c3')")
+        .expect("a score with no lookup");
+    assert!(session.sample_library().is_none());
+
+    // The text does not show the name of the function.
+    session
+        .evaluate("const ask = globalThis['get' + 'Duration']; pure(await ask('clip'))")
+        .expect("a lookup by a name that the score builds");
+    let haps = session.query(Fraction::ZERO, Fraction::ONE).expect("query");
+    let clip = haps[0].value.as_f64().expect("seconds");
+    assert!((clip - 0.5).abs() < 0.005, "clip lasts {clip} s");
+    assert!(session.sample_library().is_some());
+}
+
+#[test]
 fn get_duration_and_get_dur_return_real_bundled_and_local_sample_durations() {
     let dir = tempfile::tempdir().expect("tempdir");
     // 24,000 frames @ 48,000 Hz = exact 0.500 seconds.

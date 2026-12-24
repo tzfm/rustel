@@ -3850,9 +3850,12 @@ fn replacement_query_refusal_rolls_back_and_publishes_before_recovery_push() {
         )
         .expect("rollback prefill");
     let WatchPoll::Event(event) = recovery.watch else {
-        panic!("rollback Installed event was lost: {:?}", recovery.watch);
+        panic!(
+            "the report of the refused save was lost: {:?}",
+            recovery.watch
+        );
     };
-    assert_eq!(event.status, ReloadStatus::Installed);
+    assert_eq!(event.status, ReloadStatus::Rejected);
     assert_eq!(event.generation_after, rollback_generation);
     assert_eq!(output.device().generation(), rollback_generation);
     let actions = actions.borrow();
@@ -3883,7 +3886,7 @@ fn replacement_query_refusal_rolls_back_and_publishes_before_recovery_push() {
     assert_eq!(
         duplicate_publications.get(),
         0,
-        "one rollback Installed event published more than once"
+        "one rollback published more than once"
     );
 }
 

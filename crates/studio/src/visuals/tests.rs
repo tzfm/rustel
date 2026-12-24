@@ -474,6 +474,8 @@ fn playing(source: &str, events: Vec<UiScheduledEvent>, cycle: f64) -> VisualSta
     state.start();
     let batch = UiEventBatch::new(10.0, cycle, 1.0, 1, revision, events, 0).expect("batch");
     assert!(state.install_batch(batch));
+    // The picture stays at `cycle`, however long the other tests hold this one.
+    state.frozen_at = Some(Instant::now());
     state
 }
 
@@ -2086,6 +2088,7 @@ fn silent_generation_cutover_replaces_the_old_visual_clock() {
 
     let first_snapshot = StudioSnapshot {
         playing: true,
+        preview_alone: false,
         stopping: false,
         session_generation: 7,
         audible_generation: Some(7),
@@ -2142,6 +2145,7 @@ fn silent_generation_cutover_replaces_the_old_visual_clock() {
 
     let silent_snapshot = StudioSnapshot {
         playing: true,
+        preview_alone: false,
         stopping: false,
         session_generation: 8,
         audible_generation: Some(8),

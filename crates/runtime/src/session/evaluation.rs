@@ -169,7 +169,6 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
-        self.ensure_sample_library_for_durations(source);
         if source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }
@@ -208,6 +207,7 @@ impl Session {
                 .js
                 .evaluate_prelude_with_effects(source, &transpile_options, budget),
         };
+        self.keep_started_library();
         let defined_names = if result.is_ok() {
             let shared = rustel_transpiler::script_imports(source);
             Some(self.js.finish_surface_write_capture(&shared))
@@ -356,8 +356,6 @@ impl Session {
             };
             // A script can set `n` in a helper that this text cannot show.
             self.prebake_selects_variants = true;
-            // Nor can it show the sample lookups the script makes.
-            self.ensure_sample_library_for_durations(&text);
             if self.samples.is_none() && text.contains("loadSoundfont") {
                 self.ensure_sample_library_for_soundfont();
             }
@@ -374,6 +372,7 @@ impl Session {
                 cancellation.unwrap_or(&never),
                 scope,
             );
+            self.keep_started_library();
             let effects = match ran.map_err(RuntimeError::from) {
                 Ok(effects) => effects,
                 Err(RuntimeError::Js(message)) => {
@@ -782,7 +781,7 @@ impl Session {
         if let Some(samples) = &self.samples {
             samples.begin_score();
         }
-        self.ensure_sample_library_for_durations(source);
+        self.sync_sample_duration_lookup();
         if !shared && self.samples.is_none() && source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }
@@ -814,6 +813,7 @@ impl Session {
                 })
         };
         self.js.set_shared_score(self.is_shared_js_active());
+        self.keep_started_library();
         if evaluated.is_err() {
             // The playing score keeps the names of its own imports.
             self.js.show_last_good_imports();
@@ -2318,37 +2318,7 @@ impl Session {
         // transformations and MIDI. Only control objects describe a
         // scalar audio voice; asking the voice resolver to interpret
         // numbers or strings would reject valid non-audio patterns.
-        let object = value.as_object()?;
-        let holds_unexpanded_mini = ["n", "s"].into_iter().any(|name| {
-            object
-                .get(name)
-                .and_then(rustel_core::Value::as_str)
-                .is_some_and(|text| {
-                    text.chars().any(|ch| {
-                        ch.is_whitespace()
-                            || matches!(
-                                ch,
-                                '~' | '*'
-                                    | '['
-                                    | ']'
-                                    | '<'
-                                    | '>'
-                                    | '{'
-                                    | '}'
-                                    | '!'
-                                    | '?'
-                                    | ','
-                                    | '|'
-                                    | '@'
-                                    | '('
-                                    | ')'
-                            )
-                    })
-                })
-        });
-        if holds_unexpanded_mini {
-            return None;
-        }
+        value.as_object()?;
         let duration = hap.duration().to_f64();
         // A negative length stays negative, as the voice refuses it.
         let duration_secs = if cps.is_finite() && cps > 0.0 && duration.is_finite() {
@@ -2460,6 +2430,18 @@ impl Session {
     /// that work must not consume the restored score's takeover headroom.
     #[cfg(feature = "device-audio")]
     pub(crate) fn rollback_to_previous_source_with_clock(
+        &mut self,
+        clock: impl FnMut() -> f64,
+    ) -> Result<RollbackAttempt, RuntimeError> {
+        let attempt = self.reinstall_previous_source(clock)?;
+        if attempt == RollbackAttempt::Applied {
+            self.replayed_generation = Some(self.generation());
+        }
+        Ok(attempt)
+    }
+
+    #[cfg(feature = "device-audio")]
+    fn reinstall_previous_source(
         &mut self,
         clock: impl FnMut() -> f64,
     ) -> Result<RollbackAttempt, RuntimeError> {
@@ -3010,6 +2992,30 @@ mod tests {
                 "{check:?}"
             );
             assert!(!check.is_ok());
+        }
+
+        /// An imported script names a bank as the score can.
+        #[test]
+        fn check_takes_a_bank_alias_of_an_imported_script() {
+            let (_folder, mut session, library) = local_session(true);
+            let url = "https://scripts.example/banks.js";
+            session.import_sources.insert(
+                url.to_owned(),
+                Arc::from("await samples('local:'); aliasBank('kit', 'drums')"),
+            );
+            let mut access = ScoreImportAccess::denied();
+            access.permit_origin("https://scripts.example").unwrap();
+            session.set_score_import_access(access);
+            for (bank, known) in [("drums", true), ("dums", false)] {
+                let check = check_score(
+                    &format!("await import('{url}')\n$: s(\"kick\").bank(\"{bank}\")"),
+                    Language::Strudel,
+                    Some(&library),
+                    &mut session,
+                    &AtomicBool::new(false),
+                );
+                assert_eq!(check.is_ok(), known, "{check:?}");
+            }
         }
 
         /// The map of a server takes its time, and the check waits for it,
@@ -3625,6 +3631,11 @@ mod tests {
         );
         assert_eq!(session.generation(), generation);
         assert_eq!(active_values(&session), before);
+
+        let error = replace(&mut session, "n('0 1').s('sawtooth').gain(Infinity)")
+            .expect_err("a list in single quotes is one note, and its controls count");
+        assert!(error.to_string().contains("gain must be a finite number"));
+        assert_eq!(session.generation(), generation);
     }
 
     #[test]

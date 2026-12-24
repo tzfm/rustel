@@ -291,8 +291,8 @@ has no way to add a folder, to name a file path, or to supply plugin code. A
 preset name is compared with the `.vstpreset` files in the preset folder of the
 plugin in the same way. A score sets parameter values from 0 to 1 and sends
 notes. There is no additional per-score command-line grant. When a score from
-an unknown source must not start the plugins on the machine, do not play or
-render the score, or use a build without the feature.
+an unknown source must not start the plugins on the machine, do not check, play
+or render the score, or use a build without the feature.
 
 The scan of the plugin folders loads each bundle in a process of its own, so
 a plugin fault at the scan ends that process and not the host. The scan

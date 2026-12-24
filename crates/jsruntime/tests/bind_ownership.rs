@@ -356,19 +356,40 @@ fn a_join_finds_the_patterns_of_a_concatenation_and_of_a_join() {
             r#"pure(pure("c e")).squeezeJoin().squeezeJoin()"#,
             r#""c e""#,
         ),
+        (r#"pure(pure("c e")).stepJoin().join()"#, r#""c e""#),
+        (r#"pure(pure("c e")).stepJoin().stepJoin()"#, r#""c e""#),
+        (r#"pure(pure("c e")).polyJoin().join()"#, r#""c e""#),
     ] {
-        let notes = |source: &str| {
-            let rt = runtime();
-            eval(&rt, source);
-            rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::int(4))
-                .expect("query")
-                .iter()
-                .map(|hap| (hap.whole(), hap.part(), hap.value.clone()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(notes(joined), notes(plain), "{joined}");
-        assert!(!notes(plain).is_empty(), "{plain}");
+        assert_plays_as(joined, plain);
     }
+}
+
+/// `stepcat` gives each pattern the time of its steps.
+#[test]
+fn an_outer_join_keeps_the_step_count() {
+    let plain = r#"stepcat("c e", "g")"#;
+    for joined in [
+        r#"stepcat("c e".outerBind(x => pure(x)), "g")"#,
+        r#"stepcat("c e".fmap(x => pure(x)).outerJoin(), "g")"#,
+    ] {
+        assert_plays_as(joined, plain);
+    }
+}
+
+/// Four cycles of `source` hold the events of `plain`.
+fn assert_plays_as(source: &str, plain: &str) {
+    let events = |source: &str| {
+        let rt = runtime();
+        eval(&rt, source);
+        rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::int(4))
+            .expect("query")
+            .iter()
+            .map(|hap| (hap.whole(), hap.part(), hap.value.clone()))
+            .collect::<Vec<_>>()
+    };
+    let expected = events(plain);
+    assert!(!expected.is_empty(), "{plain}");
+    assert_eq!(events(source), expected, "{source}");
 }
 
 #[test]

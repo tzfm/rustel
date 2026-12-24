@@ -933,9 +933,10 @@ pub(crate) enum DefaultSamplesOnDemand {
     /// Nothing: the library starts only when a host enables it.
     #[default]
     Off,
-    /// A score that asks a sample's duration, as `getDuration` does.
+    /// A score that asks a sample's duration, as `getDuration` does, or
+    /// loads a soundfont.
     Durations,
-    /// That, a soundfont, and the first onset that needs a sample.
+    /// That, and the first onset that needs a sample.
     Sounds,
 }
 
@@ -1211,11 +1212,11 @@ pub struct Session {
     /// the (takeover, cut) pair in the middle of a turn, before it knows
     /// whether the window holds, and the anchor must outlive that.
     requery_anchor_time: Option<f64>,
-    /// The generation that a re-query of the playing score made. Its first
-    /// window plays the score the device already plays, so a refused voice
-    /// is skipped and logged as in a steady window. No earlier score exists
-    /// to return to.
-    requeried_generation: Option<u64>,
+    /// The generation that plays again what the device played: a re-query of
+    /// the playing score, or the score that a rollback put back. A refused
+    /// voice in its first window is skipped and logged as in a steady window.
+    /// No earlier score exists to return to.
+    replayed_generation: Option<u64>,
     /// The next live reload takes over at this time rather than one
     /// continuity margin ahead: a launch quantised to a cycle line.
     takeover_override: Option<f64>,
@@ -1247,6 +1248,9 @@ pub struct Session {
     samples: Option<std::sync::Arc<crate::samples::SampleLibrary>>,
     /// What starts the default sample library while it waits for its first use.
     default_samples_on_demand: DefaultSamplesOnDemand,
+    /// The default library that a duration lookup of the running script
+    /// started. Made when such a library waits.
+    started_library: OnceCell<assets::StartedLibrary>,
     /// The orchestra store of this session, made at the first use: a score
     /// with no orchestra pays for none.
     csound: OnceCell<crate::csound::State>,
@@ -1503,7 +1507,7 @@ impl Session {
             requery_takeover_time: None,
             requery_takeover_cut: TakeoverCut::None,
             requery_anchor_time: None,
-            requeried_generation: None,
+            replayed_generation: None,
             takeover_override: None,
             next_from_zero: false,
             next_origin: ScoreOrigin::Own,
@@ -1518,6 +1522,7 @@ impl Session {
             last_play_iterations: 0,
             samples: None,
             default_samples_on_demand: DefaultSamplesOnDemand::Off,
+            started_library: OnceCell::new(),
             csound: OnceCell::new(),
             websocket_hub: None,
             import_sources: std::collections::BTreeMap::new(),

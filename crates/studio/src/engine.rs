@@ -639,6 +639,8 @@ pub struct StudioSnapshot {
     /// Accepted orchestra sources and URL cache for an isolated export.
     pub csound: rustel_runtime::CsoundSnapshot,
     pub playing: bool,
+    /// A preview is all that plays: no score has started the transport.
+    pub preview_alone: bool,
     /// A Stop has been requested and the last voices are ringing out; the
     /// device is still open and `playing` remains true until they have.
     pub stopping: bool,
@@ -1203,6 +1205,14 @@ pub struct ClockStatus {
     pub link: Option<rustel_runtime::link::LinkStatus>,
 }
 
+impl ClockStatus {
+    /// The port whose clock sets the tempo now. A clock in that is silent, or
+    /// that hears this studio's own clock out, sets none.
+    pub fn leader(&self) -> Option<&str> {
+        self.external_bpm.and(self.in_port.as_deref())
+    }
+}
+
 /// A launch that is armed, as the interface sees it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LaunchInfo {
@@ -1468,8 +1478,8 @@ pub struct StudioEngine {
     /// `None` once a tab has left and none does.
     played_text: Option<String>,
     /// Whether the transport has yet to install the performer's score: it
-    /// may have opened on the silence or the snippet a preview or a take
-    /// plays over, and the first install that is no preview starts it.
+    /// may have opened on the silence or the snippet of a preview, and the
+    /// first install that is no preview starts it.
     awaiting_score: bool,
     /// [`Self::played_by_score`] and [`Self::played_by_text`] as they stood
     /// before a snippet was previewed under the set, while the snippet is
@@ -2213,6 +2223,7 @@ impl StudioEngine {
         StudioSnapshot {
             csound: self.session.csound_snapshot(),
             playing: self.live.is_some(),
+            preview_alone: self.live.is_some() && self.awaiting_score,
             stopping: self.is_stopping(),
             session_generation: self.session.generation(),
             audible_generation: self.live.as_ref().map(|live| live.device.generation()),

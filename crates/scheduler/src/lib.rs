@@ -2003,7 +2003,7 @@ impl Scheduler {
 
     /// Abandon un-queried music whose time has already passed, resuming at
     /// `now`. Returns the seconds dropped, or `None` if the cursor is within
-    /// `keep` seconds of the clock.
+    /// `keep` seconds of the clock or no pattern is set.
     ///
     /// For realtime use only: an offline render must produce every cycle.
     /// `tick` always queries forward from `queried_to`, so a producer that
@@ -2026,7 +2026,7 @@ impl Scheduler {
         }
         self.queried_to = resume;
         self.last_fill_time = now;
-        Some(behind)
+        self.pattern.is_some().then_some(behind)
     }
 
     /// Re-open a scheduling window the scheduler already consumed, without

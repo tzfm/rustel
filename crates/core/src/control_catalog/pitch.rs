@@ -499,7 +499,7 @@ pub(super) const OCTAVES: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "chord(\"<Am C D F Am E Am E>\").octaves(\"<2 4>\").voicing()",
+            "n(\"0 1 2 3 4 5 6 7\").chord(\"<Am C D F Am E Am E>\").octaves(\"<2 4>\").voicing()",
         ],
         tags: &["tonal"],
         no_autocomplete: false,

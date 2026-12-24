@@ -1,4 +1,40 @@
 use super::*;
+use crate::samples::SampleLibrary;
+
+/// The default library, and why it did not read the set's folder.
+pub(super) struct DefaultLibrary {
+    library: Arc<SampleLibrary>,
+    unread_set: Option<String>,
+}
+
+/// Where a duration lookup leaves the default library that it started.
+pub(super) type StartedLibrary = std::rc::Rc<std::cell::RefCell<Option<DefaultLibrary>>>;
+
+/// The library that a duration lookup reads.
+pub(super) enum LookupLibrary {
+    /// The one of the session, if it has one.
+    Own(Option<Arc<SampleLibrary>>),
+    /// The default library, which waits for its first use, and what starts it.
+    Waiting(
+        Box<dyn Fn() -> Result<DefaultLibrary, String>>,
+        StartedLibrary,
+    ),
+}
+
+impl LookupLibrary {
+    fn get(&self) -> Result<Option<Arc<SampleLibrary>>, String> {
+        match self {
+            Self::Own(library) => Ok(library.clone()),
+            Self::Waiting(start, started) => {
+                let mut started = started.borrow_mut();
+                if started.is_none() {
+                    *started = Some(start()?);
+                }
+                Ok(started.as_ref().map(|default| default.library.clone()))
+            }
+        }
+    }
+}
 
 impl Session {
     /// Start the manifest-verified default sample library.
@@ -10,28 +46,52 @@ impl Session {
     pub fn enable_default_samples(&mut self) -> Result<(), RuntimeError> {
         self.default_samples_on_demand = DefaultSamplesOnDemand::Off;
         if self.samples.is_none() {
-            let library = crate::samples::SampleLibrary::load_default_async_for_session()
-                .map_err(RuntimeError::Message)?;
-            library.set_direct_diagnostic_logging(self.direct_diagnostic_logging);
-            library.set_render_rate(self.config.sample_rate);
-            let set_read = self
-                .config
-                .set_folder
-                .as_deref()
-                .map(|folder| library.adopt_set_folder(folder));
-            self.samples = Some(std::sync::Arc::new(library));
-            if let Some(Err(error)) = set_read {
-                let message = format!("this set's folder was not read for samples: {error}");
-                self.report_diagnostic(
-                    "set-samples",
-                    message.clone(),
-                    serde_json::json!({ "set_samples": { "status": "unread", "message": message } }),
-                );
-            }
-            self.sync_sample_duration_lookup();
-            self.sync_soundfont_loader();
+            let started = self.default_library()().map_err(RuntimeError::Message)?;
+            self.adopt_default_library(started);
         }
         Ok(())
+    }
+
+    /// Starts the default library as this session needs it.
+    fn default_library(&self) -> impl Fn() -> Result<DefaultLibrary, String> + 'static {
+        let direct = self.direct_diagnostic_logging;
+        let rate = self.config.sample_rate;
+        let set_folder = self.config.set_folder.clone();
+        move || {
+            let library = SampleLibrary::load_default_async_for_session()?;
+            library.set_direct_diagnostic_logging(direct);
+            library.set_render_rate(rate);
+            let set_read = set_folder
+                .as_deref()
+                .map(|set| library.adopt_set_folder(set));
+            Ok(DefaultLibrary {
+                library: Arc::new(library),
+                unread_set: set_read.and_then(Result::err),
+            })
+        }
+    }
+
+    fn adopt_default_library(&mut self, started: DefaultLibrary) {
+        self.default_samples_on_demand = DefaultSamplesOnDemand::Off;
+        self.samples = Some(started.library);
+        if let Some(error) = started.unread_set {
+            let message = format!("this set's folder was not read for samples: {error}");
+            self.report_diagnostic(
+                "set-samples",
+                message.clone(),
+                serde_json::json!({ "set_samples": { "status": "unread", "message": message } }),
+            );
+        }
+        self.sync_sample_duration_lookup();
+        self.sync_soundfont_loader();
+    }
+
+    /// Keeps the default library that a duration lookup of the script that
+    /// just ran started.
+    pub(super) fn keep_started_library(&mut self) {
+        if let Some(started) = self.started_library.get().and_then(|slot| slot.take()) {
+            self.adopt_default_library(started);
+        }
     }
 
     /// Arm the default sample library for offline renders without starting its
@@ -377,21 +437,29 @@ impl Session {
     pub(super) fn sync_sample_duration_lookup(&self) {
         Self::install_sample_duration_lookup(
             self.own_js(),
-            self.samples.clone(),
+            self.lookup_library(),
             self.config.score_sample_access.clone(),
         );
         if self.is_shared_js_active() {
             Self::install_sample_duration_lookup(
                 &self.js,
-                self.samples.clone(),
+                self.lookup_library(),
                 self.config.score_sample_access.for_shared(),
             );
         }
     }
 
+    pub(super) fn lookup_library(&self) -> LookupLibrary {
+        if self.samples.is_some() || self.default_samples_on_demand == DefaultSamplesOnDemand::Off {
+            return LookupLibrary::Own(self.samples.clone());
+        }
+        let started = self.started_library.get_or_init(Default::default);
+        LookupLibrary::Waiting(Box::new(self.default_library()), started.clone())
+    }
+
     pub(super) fn install_sample_duration_lookup(
         js: &JsRuntime,
-        library: Option<std::sync::Arc<crate::samples::SampleLibrary>>,
+        library: LookupLibrary,
         access: crate::ScoreSampleAccess,
     ) {
         js.set_sample_duration_lookup(Some(std::rc::Rc::new(
@@ -404,7 +472,7 @@ impl Session {
                     );
                 }
                 let deadline = std::time::Duration::from_secs(5);
-                if let Some(lib) = library.as_ref() {
+                if let Some(lib) = library.get()? {
                     for (map_json, base) in staged_samples {
                         lib.register_score_custom(map_json, base.as_deref(), &access)?;
                     }
@@ -463,25 +531,11 @@ impl Session {
         }
     }
 
-    /// Start the default sample library that waits for its first use before
-    /// a score that asks `getDuration` or `getDur` runs, as its first sound
-    /// would after it, so each command reads the same durations. Without a
-    /// library the lookup knows only the bundled `bd`.
-    pub(super) fn ensure_sample_library_for_durations(&mut self, source: &str) {
-        if self.default_samples_on_demand != DefaultSamplesOnDemand::Off
-            && self.samples.is_none()
-            && source.contains("getDur")
-        {
-            self.start_default_samples_on_demand();
-        }
-    }
-
-    /// Lazily attach an empty sample library when a score calls
-    /// `loadSoundfont(...)` on a session that has not enabled default samples.
+    /// Start the default sample library before a score that calls
+    /// `loadSoundfont(...)` runs. A session that has not enabled default
+    /// samples gets an empty one.
     pub(super) fn ensure_sample_library_for_soundfont(&mut self) {
-        if self.default_samples_on_demand == DefaultSamplesOnDemand::Sounds
-            && self.samples.is_none()
-        {
+        if self.default_samples_on_demand != DefaultSamplesOnDemand::Off && self.samples.is_none() {
             self.start_default_samples_on_demand();
             return;
         }

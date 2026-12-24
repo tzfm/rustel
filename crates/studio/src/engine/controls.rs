@@ -234,6 +234,9 @@ impl StudioEngine {
             match ClockIn::open(port) {
                 Ok(clock) => {
                     self.clock_in = Some(clock);
+                    if let Some(out) = self.clock_out.as_mut() {
+                        out.announce(Instant::now());
+                    }
                     self.update_pattern_tempo();
                 }
                 // A switch to a port that will not open leaves no clock:

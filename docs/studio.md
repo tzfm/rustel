@@ -1595,9 +1595,11 @@ to change it. With the default folder, a finished take also appears in the
 `recordings` bank. The status line names the sound that plays it, such as
 `s("recordings:2")`. The file name without `.wav` plays it too.
 
-Recording includes the silence between Stop and the next update. A sample-rate
-change or a disk error ends the take and adds a Log message. Normal quit closes
-the file. Use Transport ▸ Reveal last export or take to find the output file.
+You can start a take before you play. The take then holds the score from its
+first cycle. Recording includes the silence between Stop and the next update. A
+sample-rate change or a disk error ends the take and adds a Log message. Normal
+quit closes the file. Use Transport ▸ Reveal last export or take to find the
+output file.
 
 Press Ctrl+H to record an input sample. Press it again to finish. The sample
 appears in the recordings bank. It uses the selected input, or the system

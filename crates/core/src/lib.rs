@@ -5788,9 +5788,10 @@ impl Pattern {
     pub fn inner_join(&self) -> Self {
         Pattern::of(Self::join_node(self.clone(), JoinMode::Inner))
     }
-    /// `outerJoin` - the outer hap's whole survives.
+    /// `outerJoin` - the outer hap's whole survives, and the outer step
+    /// count with it.
     pub fn outer_join(&self) -> Self {
-        Pattern::of(Self::join_node(self.clone(), JoinMode::Outer))
+        Pattern::of(Self::join_node(self.clone(), JoinMode::Outer)).with_steps_of(self)
     }
     /// `join`/`bind` - wholes intersect.
     pub fn mix_join(&self) -> Self {

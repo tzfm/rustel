@@ -229,6 +229,28 @@ fn voicing_alias<'js>(
         let set: rquickjs::Object = sets.get(index)?;
         let value: rquickjs::Value = set.get(symbol.clone())?;
         set.set(alias.clone(), value)?;
+        register_changed(&ctx, &set)?;
+    }
+    Ok(())
+}
+
+/// Registers the voicings of `dictionary` again under each name that holds
+/// it, after a change in place.
+fn register_changed<'js>(
+    ctx: &Ctx<'js>,
+    dictionary: &rquickjs::Object<'js>,
+) -> rquickjs::Result<()> {
+    let registry = current_registry(ctx)?;
+    for name in registry.keys::<rquickjs::Value>() {
+        let name = name?;
+        let entry: rquickjs::Value = registry.get(name.clone())?;
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let held: rquickjs::Value = entry.get("dictionary")?;
+        if held.as_object() == Some(dictionary) {
+            register_native(ctx, name, held, entry.get("range")?, false)?;
+        }
     }
     Ok(())
 }

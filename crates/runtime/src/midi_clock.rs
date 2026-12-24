@@ -182,6 +182,18 @@ impl ClockOut {
 }
 
 impl ClockOut {
+    /// Tell the port again that the clock runs, once a clock in opened that
+    /// may hear it come back: that clock in missed the Start, and knows this
+    /// clock only by its transport. A device that already plays ignores a
+    /// Continue.
+    pub fn announce(&mut self, now: Instant) {
+        // A Start that is still to come announces itself.
+        if self.transport == OutTransport::Playing && self.transport_due <= now {
+            self.transport_due = now;
+            let _ = self.sender.send_at(now, MidiMessage::cont());
+        }
+    }
+
     /// End the clock, with a Stop when it was playing, and wait up to
     /// `timeout` for the port to send it. Returns whether it did.
     pub fn close(self, timeout: Duration) -> bool {
@@ -315,8 +327,8 @@ impl Heard {
         self.stamps.back().copied()
     }
 
-    /// Whether the clock that runs is the one `out` sends: its Start arrived
-    /// right after `out` sent one.
+    /// Whether the clock that runs is the one `out` sends: its Start or
+    /// Continue arrived right after `out` sent one.
     fn is_echo_of(&self, out: &ClockOut) -> bool {
         let Some(heard_at) = self.running_since else {
             return false;
@@ -975,6 +987,32 @@ mod tests {
         assert!(heard.is_echo_of(&out));
         heard.observe(MidiEvent::Start, sent + Duration::from_secs(1));
         assert!(!heard.is_echo_of(&out), "a master started later");
+    }
+
+    /// A clock in that opens while the clock out runs never hears its Start.
+    #[test]
+    fn a_clock_in_that_opens_late_knows_the_clock_out_too() {
+        let (mut out, capture) = captured_clock("loop");
+        let start = Instant::now();
+        out.announce(start);
+        // So slow that no tick comes between the two messages.
+        out.advance(true, 0.50001, 1e-300, start);
+        let opened = start + Duration::from_millis(500);
+        let mut heard = Heard::default();
+        out.announce(opened);
+        assert!(!heard.is_echo_of(&out), "a master hears nothing of it");
+        wait_for_messages(&capture, 2);
+        let sent: Vec<_> = capture
+            .messages()
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect();
+        assert_eq!(
+            sent,
+            [MidiMessage::start(), MidiMessage::cont()].map(|message| message.as_slice().to_vec())
+        );
+        heard.observe(MidiEvent::Continue, opened + Duration::from_millis(3));
+        assert!(heard.is_echo_of(&out));
     }
 
     #[test]

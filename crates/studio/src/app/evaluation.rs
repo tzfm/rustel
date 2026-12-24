@@ -7,7 +7,7 @@
 //! engine refusals into the short error line shown in the footer.
 
 use super::*;
-use crate::engine::LayoutText;
+use crate::engine::{ClockStatus, LayoutText};
 use rustel_transpiler::Language;
 
 pub(super) const MAX_EVALUATION_REVISIONS: usize = 16;
@@ -195,7 +195,9 @@ pub(super) struct ReplayBlock {
 /// The footer while an update is with the engine.
 const EVALUATING: &str = "evaluating on the native engine…";
 /// The footer once the engine refuses that update.
-pub(super) const UPDATE_REFUSED: &str = "update refused - the last good score keeps playing";
+pub(super) const UPDATE_REFUSED: &str = "update refused";
+/// The same, while a score plays.
+const UPDATE_REFUSED_PLAYING: &str = "update refused - the last good score keeps playing";
 /// The footer while an installed update waits for its cutover.
 pub(super) const UPDATE_SWAPS_IN: &str = "updated - swaps in on the next cycle";
 /// The footer once that update is the one playing.
@@ -402,10 +404,22 @@ impl App {
         }
         self.status = match prebake {
             Some(_) => format!("refused - {reason} · the setup was not applied"),
-            None => format!("refused - {reason} · the last good score keeps playing"),
+            None if self.is_playing() => {
+                format!("refused - {reason} · the last good score keeps playing")
+            }
+            None => format!("refused - {reason}"),
         };
         self.update_failure = Some((id, revision));
         true
+    }
+
+    /// The footer for an update that the engine refuses.
+    fn update_refused_line(&self) -> &'static str {
+        if self.is_playing() {
+            UPDATE_REFUSED_PLAYING
+        } else {
+            UPDATE_REFUSED
+        }
     }
 
     /// Evaluate the focused tab with the launch options of a gesture. The
@@ -434,10 +448,10 @@ impl App {
     /// Apply the focused score without a keypress, once typing has paused.
     ///
     /// The launch row names the line the edit lands on, the same line an
-    /// update waits for. Only while the set plays: starting the transport
-    /// is a decision the studio does not make on its own. The
-    /// text owes everything an update owes - the check, the write - and a
-    /// refusal leaves the last good score playing, said in the footer the
+    /// update waits for. Only while the set plays, not a preview alone:
+    /// starting the set is a decision the studio does not make on its own.
+    /// The text owes everything an update owes - the check, the write - and
+    /// a refusal leaves the last good score playing, said in the footer the
     /// same way. What it never owes is the flash: that confirms a press,
     /// and nobody pressed anything.
     pub(super) fn auto_evaluate(&mut self) {
@@ -455,10 +469,14 @@ impl App {
     /// set to play, a watched file does not.
     fn apply_paused_edit(&mut self, external: bool) {
         let formatted = self.formatted.take();
+        let set_plays = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.playing && !snapshot.preview_alone);
         // The snapshot trails a Stop press by up to 100 ms, so the local
         // flag holds the apply until it catches up.
         if (!external && !self.ui_settings.auto_evaluate)
-            || (!external && !self.is_playing())
+            || (!external && !set_plays)
             || self.is_stopping()
             || self.stop_requested
             || self.current_prebake().is_some()
@@ -1524,6 +1542,10 @@ impl App {
                                     (scene.id, scene.editor.revision())
                                 })
                             })
+                        } else if diagnostic.message.starts_with(REPLACEMENT_REFUSED) {
+                            // The engine can say more about a refusal on its
+                            // next turns: it is the same update.
+                            self.update_failure
                         } else {
                             None
                         };
@@ -1818,12 +1840,9 @@ impl App {
                     // what sounds over the score.
                     if !sent.as_ref().is_some_and(|sent| sent.preview) {
                         self.status = stage.to_owned();
-                        if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock)
-                        {
-                            let source = clock.in_port.clone();
-                            if let Some(source) = source {
-                                self.status = format!("updated - following {source} for tempo");
-                            }
+                        let clock = self.snapshot.as_ref().map(|snapshot| &snapshot.clock);
+                        if let Some(source) = clock.and_then(ClockStatus::leader) {
+                            self.status = format!("updated - following {source} for tempo");
                         }
                     }
                     self.log.push(
@@ -1896,7 +1915,7 @@ impl App {
                     // The line that said the update was on its way is over.
                     // A status another message has already replaced stays.
                     if self.status == EVALUATING {
-                        self.status = UPDATE_REFUSED.into();
+                        self.status = self.update_refused_line().into();
                     }
                 }
             }
@@ -1952,7 +1971,7 @@ impl App {
         } else if let Some(footer) = refused {
             self.errors.set(ErrorOwner::Evaluation, footer);
             self.update_refused(awaited.text, awaited.request);
-            UPDATE_REFUSED
+            self.update_refused_line()
         } else if audible.is_some_and(|audible| audible > awaited.generation) {
             UPDATE_PLAYING
         } else {
@@ -2286,19 +2305,26 @@ mod tests {
             );
         }
 
-        /// A stopped set is not started by typing. Update is how playback
-        /// starts, and the studio does not make that decision alone.
+        /// A stopped set is not started by typing, also while a preview
+        /// sounds. Update is how playback starts, and the studio does not make
+        /// that decision alone.
         #[test]
         fn a_paused_edit_does_not_start_a_stopped_set() {
             let directory = tempfile::tempdir().expect("temp dir");
             let (mut app, scene) = plain_app(directory.path(), "$: s(\"bd\")\n");
             app.ui_settings.auto_evaluate = true;
-            app.snapshot = None;
-            app.auto_evaluate();
-            assert!(
-                queued_by(&app, scene).is_empty(),
-                "a stopped set stays put until update starts it"
-            );
+            let preview = crate::engine::StudioSnapshot {
+                preview_alone: true,
+                ..sounding(true, false)
+            };
+            for snapshot in [None, Some(preview)] {
+                app.snapshot = snapshot;
+                app.auto_evaluate();
+                assert!(
+                    queued_by(&app, scene).is_empty(),
+                    "a stopped set stays put until update starts it"
+                );
+            }
         }
 
         /// A pause that ends just after Stop must not start the set again.
@@ -3677,6 +3703,16 @@ mod tests {
                 "{:?}",
                 app.errors.get(ErrorOwner::Evaluation)
             );
+            assert_eq!(app.update_failure, Some(owner));
+
+            // The engine says more about the same refusal on a later turn.
+            app.handle_control(StudioControlEvent::Diagnostic(crate::StudioDiagnostic {
+                kind: "runtime".into(),
+                message: "the new score could not be played - change it and update again".into(),
+                recoverable: true,
+                level: StudioDiagnosticLevel::Error,
+                alert: None,
+            }));
             assert_eq!(app.update_failure, Some(owner));
         }
 

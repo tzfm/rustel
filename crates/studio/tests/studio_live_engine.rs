@@ -86,7 +86,7 @@ fn recording_a_native_audition_preserves_nonzero_interior_pcm() {
     // counters are never reset; ONE_ENGINE excludes other live test owners.
     let callback_before = rustel_audio::tripwire::Violations::capture();
 
-    let wait_progress = |minimum_seconds: f64, minimum_device_time: f64, require_signal: bool| {
+    let wait_progress = |minimum_seconds: f64, require_signal: bool| {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut heard = false;
         loop {
@@ -95,24 +95,18 @@ fn recording_a_native_audition_preserves_nonzero_interior_pcm() {
             heard |= peak > 0.01;
             match worker.try_recv_control() {
                 Ok(StudioControlEvent::Snapshot(snapshot)) => {
-                    assert!(snapshot.playing && !snapshot.stopping);
-                    assert!(snapshot.device_time.is_finite());
                     let recording = snapshot.recording.expect("the same take is still open");
                     assert_eq!(recording.path, path);
                     assert_eq!(recording.error, None);
                     assert_eq!(recording.dropped_seconds, 0.0);
                     assert!(recording.seconds.is_finite());
-                    if recording.seconds >= minimum_seconds
-                        && snapshot.device_time >= minimum_device_time
-                        && (!require_signal || heard)
-                    {
-                        return (recording.seconds, snapshot.device_time);
+                    if recording.seconds >= minimum_seconds && (!require_signal || heard) {
+                        return recording.seconds;
                     }
                 }
                 Ok(StudioControlEvent::Recording(outcome)) => {
                     panic!("unexpected recording reply: {outcome:?}");
                 }
-                Ok(StudioControlEvent::Stopped(_)) => panic!("audio stopped during the take"),
                 Ok(StudioControlEvent::EngineFailure(error)) => panic!("{error:?}"),
                 Err(TryRecvError::Disconnected) => panic!("worker disconnected"),
                 _ => {}
@@ -124,16 +118,16 @@ fn recording_a_native_audition_preserves_nonzero_interior_pcm() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    let leading = wait_progress(0.1, 0.1, false);
+    let leading = wait_progress(0.1, false);
     assert_eq!(worker.master().take_levels().peak, 0.0);
     assert!(worker.try_audition("sine", 0.25), "audition queued");
     // The meter latch prevents a queued-but-unheard audition from advancing
     // this phase. The final decoded samples, not these clocks, prove the PCM.
-    let sounding = wait_progress(leading.0 + 0.3, leading.1 + 0.3, true);
+    let sounding = wait_progress(leading + 0.3, true);
     assert!(worker.try_stop_audition(), "audition stop queued");
     // StopAudition schedules the existing choke at the device's lead time;
     // leave room for it and the fade while recording continues on silence.
-    let _trailing = wait_progress(sounding.0 + 0.5, sounding.1 + 0.5, false);
+    let _trailing = wait_progress(sounding + 0.5, false);
 
     let stop_id = worker.try_record(None).expect("take close queued");
     assert!(stop_id > capture_id);
@@ -164,11 +158,13 @@ fn recording_a_native_audition_preserves_nonzero_interior_pcm() {
         std::thread::sleep(Duration::from_millis(2));
     }
     worker.shutdown();
+    // The transport of the audition ran the canary once more on its start.
     let callback_delta = rustel_audio::tripwire::Violations::capture().since(callback_before);
-    assert!(
-        callback_delta.clean(),
-        "callback allocation/free: {callback_delta:?}"
-    );
+    let canary = rustel_audio::tripwire::Violations {
+        allocs: 1,
+        frees: 1,
+    };
+    assert_eq!(callback_delta, canary, "callback allocation/free");
 
     let signal = status
         .final_signal
@@ -2036,10 +2032,10 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
 /// Each open scene keeps its copies. A scene change and a return build
 /// nothing and end nothing, in 5 s of play or after. So do a snippet
 /// previewed under a scene, a lane 2 scenes share, a Stop with the sweep,
-/// a start, a launch, and a take of 8 s while stopped with a start after it.
-/// The close of both scenes while stopped ends their copies. When a text of
-/// another scene takes the place of a start that waits for its copy, the
-/// scene of the start keeps that copy through 8 s of play. The output runs
+/// a start, a launch, and a scale of 8 s previewed while stopped with a start
+/// after it. The close of both scenes while stopped ends their copies. When a
+/// text of another scene takes the place of a start that waits for its copy,
+/// the scene of the start keeps that copy through 8 s of play. The output runs
 /// the plugin on 2 plugin workers.
 #[cfg(feature = "vst")]
 #[test]
@@ -2505,28 +2501,26 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     }
     assert_eq!(peak_of(&mut engine, 2_500), 0.0, "a dry note of the launch");
     assert_eq!((copies(), lines()), (2, ended), "the launch of scene 2");
-    // A take while stopped plays a silence of no scene. The copies of both
-    // scenes wait through 8 s of its play. The mark keeps scene 2, so a
-    // start with no new mark plays C with its copies.
+    // A preview while stopped plays over a silence of no scene. The copies of
+    // both scenes wait through 8 s of it. The mark keeps scene 2, so a start
+    // with no new mark plays C with its copies.
     let _ = engine.stop(engine.stop_timeout());
-    let take = tempfile::tempdir().expect("a take folder");
     engine
-        .start_recording(take.path().join("take.wav"))
-        .expect("a take");
+        .audition_run(&[60.0; 12], "triangle", 1.0, 1.0)
+        .expect("a scale");
     peak_of(&mut engine, 8_000);
-    let _ = engine.stop_recording();
     let _ = engine.stop(engine.stop_timeout());
     vst::host().wait_idle();
-    assert_eq!((copies(), lines()), (2, ended), "the take");
+    assert_eq!((copies(), lines()), (2, ended), "the scale");
     engine
         .evaluate_and_start(&c, Language::Strudel)
         .expect("a start");
     assert_eq!(
         peak_of(&mut engine, 1_200),
         0.0,
-        "a dry note after the take"
+        "a dry note after the scale"
     );
-    assert_eq!((copies(), lines()), (2, ended), "the start after the take");
+    assert_eq!((copies(), lines()), (2, ended), "the start after the scale");
     // The close of both scenes while stopped ends each copy at once.
     let _ = engine.stop(engine.stop_timeout());
     engine.set_live_material(&LiveMaterial {
@@ -2900,6 +2894,34 @@ fn a_decoded_drum_survives_the_first_turns_sweep_and_sounds_on_cycle_zero() {
         );
         played.assert_on_time(score);
     }
+}
+
+/// A take and a preview open the output with nothing playing. The next score
+/// joins no cycle of theirs: its first bar sounds, and a take has it.
+#[test]
+fn a_score_after_a_take_or_a_preview_starts_from_the_top() {
+    const SCORE: &str = "setcps(1); note(\"<c e g b>\").s(\"sine\")";
+    let _engine = one_engine();
+    let folder = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("a take folder");
+    let mut engine = silent_engine();
+    engine
+        .start_recording(folder.path().join("take.wav"))
+        .expect("a take");
+    assert!(!engine.is_playing(), "a take plays nothing");
+    std::thread::sleep(Duration::from_millis(300));
+    play_a_cycle_from_stopped(&mut engine, SCORE).assert_on_time("after a take");
+    assert!(engine.is_recording(), "the take outlives the score");
+    engine.stop_recording().expect("the take");
+
+    engine
+        .audition_notes(&[60.0], "triangle", 1.0)
+        .expect("a preview");
+    tick_for(&mut engine, Duration::from_millis(300), &mut || {});
+    assert!(engine.snapshot().preview_alone, "no set plays");
+    let line = engine.arm_launch(SCORE, Language::Strudel, 8.0, false);
+    assert!(line.expect("a launch").is_none(), "no set keeps a line");
+    play_a_cycle_from_stopped(&mut engine, SCORE).assert_on_time("over a preview");
+    assert!(!engine.snapshot().preview_alone, "the set plays");
 }
 
 /// A kit reached through a helper: no text names a drum, so only what

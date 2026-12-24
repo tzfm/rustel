@@ -182,15 +182,20 @@ fn notice_tally() -> Option<NoticeTally> {
 
 /// [`scalar_event`] with the voice notices of the onset counted in `tally`
 /// and kept off stderr. The onset frame counts from `origin`, the pre-roll
-/// of the render: see [`scalar_event_at`].
+/// of the render: see [`scalar_event_at`]. In a take, `library` answers with
+/// the sounds of the save that owns the onset.
 fn tallied_scalar_event(
     onset: &OnsetEventJson,
     sample_rate: u32,
     cps: f64,
     samples: &dyn rustel_voice::SampleLookup,
+    library: Option<&crate::samples::SampleLibrary>,
     origin: u64,
     tally: Option<&mut NoticeTally>,
 ) -> Result<rustel_audio::OnsetEvent, String> {
+    if let Some(library) = library {
+        library.seek(onset.target_time);
+    }
     let convert = || {
         let cycle = onset_cycle(onset, cps);
         let time = onset.target_time;
@@ -818,6 +823,39 @@ impl RenderStop {
     }
 }
 
+/// What each save of a take leaves for its notes, with the time the save
+/// plays from.
+#[derive(Clone)]
+pub(crate) struct SaveTimeline<T> {
+    saves: std::sync::Arc<[(f64, T)]>,
+    current: usize,
+}
+
+impl<T: Clone> SaveTimeline<T> {
+    /// The timeline of `saves` with the first one current, or `None` with no
+    /// save.
+    pub(crate) fn new(saves: Vec<(f64, T)>) -> Option<Self> {
+        (!saves.is_empty()).then(|| Self {
+            saves: saves.into(),
+            current: 0,
+        })
+    }
+
+    /// Makes the save that plays at `target_time` current. Gives what that
+    /// save left when the current save changes.
+    pub(crate) fn seek(&mut self, target_time: f64) -> Option<T> {
+        let index = self
+            .saves
+            .partition_point(|(at, _)| *at <= target_time)
+            .saturating_sub(1);
+        if index == self.current {
+            return None;
+        }
+        self.current = index;
+        Some(self.saves[index].1.clone())
+    }
+}
+
 /// What a build without the `mp3-export` feature says to an MP3 export.
 const MP3_EXPORT_UNAVAILABLE: &str = "MP3 export requires the `mp3-export` feature";
 
@@ -1012,7 +1050,15 @@ pub(crate) fn render_scalar_pcm_with_refusals(
         for _ in 0..3 {
             for onset in onsets.iter().filter(|onset| plays_locally(onset)) {
                 stop.check()?;
-                let _ = tallied_scalar_event(onset, sample_rate, cps, lookup, 0, dropped.as_mut());
+                let _ = tallied_scalar_event(
+                    onset,
+                    sample_rate,
+                    cps,
+                    lookup,
+                    Some(library),
+                    0,
+                    dropped.as_mut(),
+                );
             }
             library.wait_until_idle_cancellable(std::time::Duration::from_secs(120), || {
                 stop.stopped()
@@ -1157,6 +1203,7 @@ fn render_scalar_pcm(
                 sample_rate,
                 cps,
                 lookup,
+                library,
                 preroll,
                 notices.as_mut(),
             ) {
@@ -1601,7 +1648,7 @@ pub(crate) fn onsets_need_sample_library(
                 rustel_voice::HostLookupNeed::Required => return true,
                 rustel_voice::HostLookupNeed::Probe => {}
             }
-            let _ = tallied_scalar_event(onset, sample_rate, cps, &probe, 0, None);
+            let _ = tallied_scalar_event(onset, sample_rate, cps, &probe, None, 0, None);
             if probe.touched.get() {
                 return true;
             }
@@ -1703,7 +1750,15 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
             let probe = ProbeLookup::new(lookup);
             for onset in onsets.iter().filter(|onset| plays_locally(onset)) {
                 stop.check()?;
-                let _ = tallied_scalar_event(onset, sample_rate, cps, &probe, 0, dropped.as_mut());
+                let _ = tallied_scalar_event(
+                    onset,
+                    sample_rate,
+                    cps,
+                    &probe,
+                    Some(library),
+                    0,
+                    dropped.as_mut(),
+                );
                 if report && spoke_at.elapsed() >= std::time::Duration::from_secs(2) {
                     spoke_at = std::time::Instant::now();
                     report_progress(
@@ -1793,6 +1848,7 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
                 sample_rate,
                 cps,
                 lookup,
+                library,
                 preroll,
                 notices.as_mut(),
             ) {

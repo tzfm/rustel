@@ -220,6 +220,15 @@ pub(crate) fn arithmetic(operator: BinaryOperator) -> Option<BinaryOp> {
     })
 }
 
+/// Whether arithmetic can take `operand`. A program adds numbers. Only the
+/// script engine makes a longer text of a text.
+pub(crate) fn can_be_number(operand: &Expression<'_>) -> bool {
+    !matches!(
+        operand.get_inner_expression(),
+        Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+    )
+}
+
 /// `node` read at `depth` levels inside its statement.
 fn expression(node: &Expression<'_>, depth: usize, held: &mut Held<'static>) -> Option<ScoreExpr> {
     if depth >= crate::MAX_SOURCE_NESTING {
@@ -234,13 +243,17 @@ fn expression(node: &Expression<'_>, depth: usize, held: &mut Held<'static>) -> 
         Expression::Identifier(name) => Some(ScoreExpr::Name(
             held.hold_string(name.name.as_str().to_owned())?,
         )),
-        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::UnaryNegation => {
+        Expression::UnaryExpression(unary)
+            if unary.operator == UnaryOperator::UnaryNegation && can_be_number(&unary.argument) =>
+        {
             match expression(&unary.argument, depth, held)? {
                 ScoreExpr::Number(value) => Some(ScoreExpr::Number(-value)),
                 other => Some(ScoreExpr::Negate(held.hold(other)?)),
             }
         }
-        Expression::BinaryExpression(binary) => {
+        Expression::BinaryExpression(binary)
+            if can_be_number(&binary.left) && can_be_number(&binary.right) =>
+        {
             let op = arithmetic(binary.operator)?;
             let left = expression(&binary.left, depth, held)?;
             let right = expression(&binary.right, depth, held)?;
@@ -617,6 +630,9 @@ mod tests {
             "a?.b",
             "1 < 2",
             "1 || 2",
+            "'a' + b",
+            "b + ('a')",
+            "-'1'",
             "`a${b}`",
             "x = 1",
             "if (a) b()",

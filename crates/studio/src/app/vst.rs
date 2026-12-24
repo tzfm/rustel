@@ -1235,15 +1235,28 @@ impl App {
         } else {
             text
         };
-        let caret = self.editor().primary_selection().head.0;
         let Some(link) = text.strip_prefix('.') else {
             return Some(text);
         };
-        // A `.` that opens a link takes the call without its own dot. A
-        // decimal point, as in `gain(.|09)` or `0.|5`, does not.
         let source = self.editor().source();
+        let selection = self.editor().primary_selection();
+        let end = selection.ordered().end;
+        // The call takes the place of a selection, but not of the name of
+        // another call, as Find selects it: there the caret is on that call.
+        let caret = if !selection.is_empty() && source[end.0..].trim_start().starts_with('(') {
+            let _ = self
+                .editor_mut()
+                .set_selection(crate::editor::Selection::caret(end));
+            end.0
+        } else {
+            selection.head.0
+        };
+        // A `.` that opens a link takes the call without its own dot, and
+        // the link that follows needs one. A decimal point, as in
+        // `gain(.|09)` or `0.|5`, opens no link.
         if source[..caret].ends_with('.') && !is_decimal_point(&source, caret - 1) {
-            return Some(link.to_owned());
+            let followed = !scan::name_starting_at(&source, end.0).is_empty();
+            return Some(format!("{link}{}", if followed { "." } else { "" }));
         }
         // A plugin call opened with no name yet takes the name, not a
         // second call inside it.
@@ -2163,11 +2176,31 @@ mod tests {
         assert_eq!(text.as_deref(), Some(call));
         assert_eq!(at, split.find(")\n").expect("the end"), "across the line");
 
-        let (text, at, _) = pick("$: n(\"c\").|");
+        let (text, at, _) = pick("$: n(\"c\").|\n");
         assert_eq!(text.as_deref(), Some("vsti(\"Serum 2\")"));
         assert_eq!(at, "$: n(\"c\").".len());
 
-        let (text, _, _) = pick("$: p1.|");
+        // In front of a link the call brings the dot of that link. On the
+        // name of a call, also a selected one, it goes after that call.
+        let (text, at, _) = pick("$: n(\"c\").|gain(0.2)\n");
+        assert_eq!(text.as_deref(), Some("vsti(\"Serum 2\")."));
+        assert_eq!(at, "$: n(\"c\").".len());
+        let named = "$: n(\"c\").ga|in(0.2)\n";
+        let (text, at, _) = pick(named);
+        assert_eq!(text.as_deref(), Some(call));
+        assert_eq!(at, named.find(")\n").expect("the end"), "after the )");
+        let source = "$: n(\"c\").gain(0.2)\n";
+        let mut app = vst_app(source, 0);
+        let name = source.find("gain").expect("gain");
+        let found = crate::editor::Selection::range(ByteOffset(name + 4), ByteOffset(name));
+        app.editor_mut().set_selection(found).expect("a selection");
+        assert_eq!(app.plugin_text_at_caret(call.into()).as_deref(), Some(call));
+        assert_eq!(
+            app.editor().primary_selection(),
+            crate::editor::Selection::caret(ByteOffset(source.len() - 1))
+        );
+
+        let (text, _, _) = pick("$: p1.|\n");
         assert_eq!(
             text.as_deref(),
             Some("vsti(\"Serum 2\")"),

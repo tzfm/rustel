@@ -2286,6 +2286,11 @@ mod tests {
             mods(&with_fxi("99")).0[0].is_none(),
             "an fxi past the stage capacity must be skipped"
         );
+        // A stage takes no modulator on its pan, and the score hears of it.
+        let pan = r#"{"FX": [{"pan": 0.5}], "lfo": {"a": {"control": "pan", "fxi": 0}}}"#;
+        let (pan, notices) = super::with_diagnostic_policy(false, || mods(pan));
+        assert!(pan.0[0].is_none());
+        assert_eq!(notices.len(), 1);
     }
 
     /// A modulator on a note of an instrument moves the output of the

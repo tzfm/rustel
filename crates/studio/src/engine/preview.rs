@@ -205,7 +205,7 @@ impl StudioEngine {
         self.piano_mode = false;
     }
 
-    fn open_piano_output(&mut self) -> Result<(), RuntimeError> {
+    pub(super) fn open_piano_output(&mut self) -> Result<(), RuntimeError> {
         #[cfg(target_os = "linux")]
         self.refresh_idle_default_output();
         if self.audio_device().is_none() {
@@ -715,9 +715,6 @@ impl StudioEngine {
     /// real score never carries `audition_owned`, so previewing over a set
     /// cannot stop the performance underneath it.
     pub(super) fn retire_finished_audition_transport(&mut self) {
-        if self.recording.is_some() || self.closing_recording.is_some() {
-            return;
-        }
         // A score waiting to land takes this output over when it does.
         if self.load.held_edit.is_some() || self.pending_launch.is_some() {
             return;
@@ -1340,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn recording_takes_ownership_of_a_preview_transport() {
+    fn a_take_outlives_the_transport_of_a_preview() {
         let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let mut engine = silent_engine_with_pattern(rustel_core::silence());
         engine.live.as_mut().unwrap().audition_owned = true;
@@ -1349,12 +1346,10 @@ mod tests {
         engine
             .start_recording(directory.path().join("preview-take.wav"))
             .expect("start take on preview transport");
-        assert!(!engine.live.as_ref().unwrap().audition_owned);
         engine.retire_finished_audition_transport();
-        assert!(
-            !engine.session.transport().is_stopped(),
-            "the expired preview must not stop the active take"
-        );
+        assert!(engine.session.transport().is_stopped());
+        engine.stop(Duration::from_millis(500));
+        assert!(engine.is_recording(), "the take goes on in silence");
         engine.stop_recording().expect("finished take");
     }
 }

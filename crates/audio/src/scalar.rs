@@ -684,6 +684,7 @@ struct FxStageState {
     /// Present only for a stereo path, matching the main chain's split.
     filters_right: Option<FilterChain>,
     coarse_hold: [f32; 2],
+    mod_hold: FxParamHold,
     /// Each stage owns its state outright - none of it may be shared with
     /// the main chain or with another stage. Sharing it would make two
     /// stages that name the same effect behave as one.
@@ -881,6 +882,10 @@ struct FxStageAdds {
     band_q: f32,
     gain: f32,
     gain_base: f32,
+    distort: f32,
+    distort_vol: f32,
+    /// The sums that the stage latches at the start of a quantum.
+    hold: FxParamHold,
 }
 
 /// Per-frame modulator sums, one bucket per supported AudioParam target.

@@ -118,10 +118,11 @@ impl ScoreImportAccess {
     ) -> Result<Vec<u8>, String> {
         use std::io::Read;
 
-        let root = self
-            .local_root
-            .as_ref()
-            .ok_or_else(|| format!("{label} access is not enabled"))?;
+        let root = self.local_root.as_ref().ok_or_else(|| {
+            format!(
+                "{label} access is not enabled - allow its folder with --allow-local-orchestras DIR"
+            )
+        })?;
         let path = if specifier.starts_with("file:") {
             Url::parse(specifier)
                 .ok()

@@ -707,6 +707,9 @@ pub(super) fn apply_fx_stage(
         shape: stage.shape,
     };
     let vowel_coefs = state.vowel_coefs;
+    if block_n == 0.0 {
+        state.mod_hold = adds.hold;
+    }
     left = voice_fx_pre_distort(
         left,
         0,
@@ -715,7 +718,7 @@ pub(super) fn apply_fx_stage(
         &mut state.vowel_filters,
         &mut state.coarse_hold,
         block_n,
-        &FxParamHold::default(),
+        &state.mod_hold,
     );
     if stereo {
         right = voice_fx_pre_distort(
@@ -726,14 +729,23 @@ pub(super) fn apply_fx_stage(
             &mut state.vowel_filters,
             &mut state.coarse_hold,
             block_n,
-            &FxParamHold::default(),
+            &state.mod_hold,
         );
     }
 
-    if let Some(curve) = state.distort_curve {
-        left = curve.apply(left);
+    if let Some(distort) = stage.distort {
+        let curve = match state.distort_curve {
+            Some(curve) if adds.distort == 0.0 => curve,
+            _ => distort.curve(distort.shape_with(adds.distort)),
+        };
+        let scale = if adds.distort_vol == 0.0 {
+            1.0
+        } else {
+            distort.postgain_scale(adds.distort_vol)
+        };
+        left = curve.apply(left) * scale;
         if stereo {
-            right = curve.apply(right);
+            right = curve.apply(right) * scale;
         }
     }
     // Everything above is per-channel and a mono source has no right chain, so

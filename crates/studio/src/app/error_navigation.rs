@@ -752,6 +752,11 @@ mod tests {
                 )],
             );
             assert_eq!(app.lint_message().as_deref(), Some("2:3 · test problem"));
+
+            let mut at_the_end = problem(LintLevel::Syntax, source.len());
+            at_the_end.to = at_the_end.from;
+            cache(&mut app, vec![at_the_end]);
+            assert_eq!(app.lint_message().as_deref(), Some("2:7 · test problem"));
         }
 
         #[test]

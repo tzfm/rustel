@@ -93,13 +93,14 @@ const cc = await midin('MiniLab')
 $: note("c2 c3").s("sawtooth").lpf(cc(74).range(200, 8000))
 ```
 
-Use `cc(74, 2)` to read channel 2; channels are 1-16. An input that is not
-plugged in stops `rustel play` and refuses the update in Studio. The message
-lists the inputs that are plugged in. `rustel export` and `rustel query` open
-no input, so each control stays at its low value there. Scores can read CC
-values and note hits. Pitch bend, aftertouch, program changes, and clock appear
-in the monitor but cannot be read by a score. `midikeys` uses its length
-argument, not note release.
+Use `cc(74, 2)` to read channel 2; channels are 1-16. When the input is not
+plugged in, `rustel play` says so and plays on. Each control stays at its low
+value until you plug the input in. Studio does the same when no input is
+plugged in at all. When there are other inputs, Studio refuses the update and
+lists them. `rustel export` and `rustel query` open no input, so each control
+stays at its low value there. Scores can read CC values and note hits. Pitch
+bend, aftertouch, program changes, and clock appear in the monitor but cannot
+be read by a score. `midikeys` uses its length argument, not note release.
 
 Studio can use learned pads to launch scenes. A MIDI knob or fader can move
 a [slider](studio.md#sliders). The sliders page of Settings has 12 slots.

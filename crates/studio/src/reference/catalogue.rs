@@ -774,6 +774,11 @@ impl Reference {
         let filter = TagFilter::parse(query);
         let query = filter.rest;
         let extended = ExtendedQuery::parse(query);
+        // A tag browses the whole language around the caret.
+        let scope = match filter.name {
+            Some(_) => scope.browser(),
+            None => scope,
+        };
         let mut ranked = self
             .entries
             .iter()
@@ -791,8 +796,7 @@ impl Reference {
             // Hydra names stay in Hydra code, even for an explicit tag:
             // `osc` and `shape` mean something else in a pattern.
             .filter(|(index, entry)| {
-                in_namespace(entry, scope)
-                    && (filter.name.is_some() || self.admits(*index, entry, scope))
+                in_namespace(entry, scope) && self.admits(*index, entry, scope)
             })
             // An underscore asks for an inline/underscored callable, not a
             // one-character typo for `H`, `i`, `n`, etc. Keep fuzzy matching

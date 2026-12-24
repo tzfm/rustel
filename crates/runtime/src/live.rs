@@ -1091,13 +1091,7 @@ impl LiveFileProducer {
         if let Some(generation) = self.pending_generation {
             self.abandoned_generation = Some(generation);
         }
-        if self.pending_reload_visible
-            && let Some(mut event) = self.pending_reload_event.take()
-        {
-            event.status = crate::ReloadStatus::Rejected;
-            event.generation_after = session.generation();
-            event.error_kind = Some("panic".into());
-            event.message = Some(message.into());
+        if let Some(event) = self.refused_reload(session.generation(), "panic", message) {
             self.pending_score_report = Some(event);
         }
         self.arm_replacement(failed_generation, session.generation());
@@ -1106,6 +1100,44 @@ impl LiveFileProducer {
         self.starving_since = None;
         self.rolled_back_to = None;
         self.parked_hold = None;
+    }
+
+    /// The report of the save whose first window was refused, while
+    /// `generation` is the score of the session. A cutover that is no save
+    /// has no report.
+    fn refused_reload(
+        &self,
+        generation: u64,
+        kind: &str,
+        message: &str,
+    ) -> Option<crate::ReloadEvent> {
+        let event = self.pending_reload_event.as_ref();
+        let mut event = event.filter(|_| self.pending_reload_visible)?.clone();
+        event.generation_after = generation;
+        // A score that a rollback put back can be refused too. The report
+        // keeps the reason of the save.
+        if event.status == crate::ReloadStatus::Installed {
+            event.status = crate::ReloadStatus::Rejected;
+            event.error_kind = Some(kind.into());
+            event.message = Some(message.into());
+        }
+        Some(event)
+    }
+
+    /// Arm the cutover to the score that a rollback put back. The window that
+    /// publishes it reports the `refused` save, not an install.
+    fn arm_rollback(
+        &mut self,
+        generation_before: u64,
+        generation_after: u64,
+        refused: Option<crate::ReloadEvent>,
+    ) {
+        self.arm_replacement(generation_before, generation_after);
+        self.pending_reload_visible = refused.is_some();
+        if let Some(mut refused) = refused {
+            refused.generation_after = generation_after;
+            self.pending_reload_event = Some(refused);
+        }
     }
 
     fn clear_pending(&mut self) {
@@ -1302,10 +1334,12 @@ impl LiveFileProducer {
                 }
             }
         }
+        let refused =
+            self.refused_reload(generation_before, "refused-replacement", &error.to_string());
         let (message, kind) = match session.rollback_to_previous_source_with_clock(&mut *clock) {
             Ok(RollbackAttempt::Applied) => {
                 self.turn_rollbacks = self.turn_rollbacks.saturating_add(1);
-                self.arm_replacement(generation_before, session.generation());
+                self.arm_rollback(generation_before, session.generation(), refused);
                 self.rolled_back_to = Some(RolledBack {
                     generation: session.generation(),
                     installed_at: clock(),
@@ -1314,7 +1348,7 @@ impl LiveFileProducer {
                 // belongs to the score that came back, not to a window that
                 // will never fire again.
                 session.clear_requery_anchor();
-                // `arm_replacement` cleared the deferral with the cutover it
+                // `arm_rollback` cleared the deferral with the cutover it
                 // replaced: the engine must not keep a line cut withdrawn
                 // for a replacement that is gone.
                 debug_assert!(!self.cut_takeover_deferred_for_loading);
@@ -1345,6 +1379,7 @@ impl LiveFileProducer {
                 self.rollback_pending = None;
                 self.prefill_candidate_committed = true;
                 self.cut_takeover_deferred_for_loading = false;
+                self.pending_score_report = refused;
                 (
                     format!(
                         "the new score could not be played ({error}); no earlier audible score was available to roll back to"
@@ -1356,6 +1391,7 @@ impl LiveFileProducer {
                 self.rollback_pending = None;
                 self.prefill_candidate_committed = true;
                 self.cut_takeover_deferred_for_loading = false;
+                self.pending_score_report = refused;
                 (
                     format!(
                         "the new score could not be played ({error}); rolling back to the last audible score also failed ({rollback_error})"
@@ -2271,7 +2307,12 @@ impl LiveFileProducer {
                                 // the watchdog fires correctly and still strands
                                 // the producer, which is exactly what a heavy
                                 // score did.
-                                self.arm_replacement(generation_before, session.generation());
+                                let refused = self.refused_reload(
+                                    generation_before,
+                                    "resource-limit",
+                                    &error.to_string(),
+                                );
+                                self.arm_rollback(generation_before, session.generation(), refused);
                                 format!(
                                     "installed score could not be scheduled ({error}); rolled back to the last audible score"
                                 )
@@ -3997,36 +4038,69 @@ mod tests {
         );
     }
 
-    /// A rollback target that refuses every onset too must not become a
-    /// rollback loop - one generation per turn, forever. The second
-    /// refusal latches with a message that says what to do.
+    /// The save that was refused is reported as rejected when the score
+    /// before it plays on. The score is no new install.
+    #[test]
+    fn a_refused_save_is_reported_as_rejected() {
+        let mut rig = UnwatchedRig::with_zero_margin("setCps(10); note('c4').fast(64)", true);
+        rig.prefill();
+        rig.shield(0.0);
+        rig.arm_reload("setCps(10); s('sdb').seg(64)", [0.0, 0.0]);
+        let mut published = Vec::new();
+        rig.turn(0.0, 0.0, &mut published)
+            .expect_err("every onset is refused");
+        let step = rig.turn(0.0, 0.0, &mut published).expect("the old score");
+        assert_eq!(published.len(), 1);
+        let WatchPoll::Event(event) = step.watch else {
+            panic!("no report of the save");
+        };
+        assert_eq!(event.status, crate::ReloadStatus::Rejected);
+        assert_eq!(event.generation_after, rig.session.generation());
+        assert!(event.message.is_some_and(|reason| reason.contains("sdb")));
+    }
+
+    /// The score that played can hold the mistake of the refused save. It
+    /// plays on without the notes that cannot play.
+    #[test]
+    fn a_score_put_back_skips_the_notes_that_cannot_play() {
+        let score = |note: &str| format!("setCps(10); note('{note}').fast(64).lpf(\"<800 8oo>\")");
+        let mut rig = UnwatchedRig::with_zero_margin(&score("c4"), true);
+        rig.prefill();
+        rig.shield(0.0);
+        rig.arm_reload(&score("d4"), [0.1, 0.1]);
+        rig.turn(0.1, 0.1, &mut Vec::new())
+            .expect_err("a note of the save cannot play");
+        let put_back = rig.session.generation();
+        let (published, _) = rig.step_collect(0.1);
+        assert_eq!(published.map(|(generation, _)| generation), Some(put_back));
+        let (_, events) = rig.step_collect(0.2);
+        assert!(!events.is_empty(), "the next cycle plays");
+    }
+
+    /// A rollback target that cannot play either must not become a rollback
+    /// loop - one generation per turn, forever. The second refusal latches
+    /// with a message that says what to do.
     #[test]
     fn a_rollback_that_refuses_too_latches_instead_of_looping() {
-        // A missing sound evaluates successfully but every onset is refused.
-        // Inject this unplayable replay-policy target to test loop prevention
-        // without claiming consumer-copy evidence.
-        let bad = "setCps(10); s('definitely_missing')";
-        let mut rig = UnwatchedRig::with_zero_margin(bad, true);
-        rig.producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut rig.session,
-                || 0.0,
-                48_000,
-                |_, _, _| {},
-                |_| true,
-            )
-            .expect("initial prefill");
+        let score = "setCps(10); note('c4').fast(64)";
+        let mut rig = UnwatchedRig::with_zero_margin(score, true);
+        rig.prefill();
         rig.shield(0.0);
-        let candidate = rig.arm_reload(bad, [0.0, 0.0]);
+        let candidate = rig.arm_reload(score, [0.0, 0.0]);
         let mut errors = Vec::new();
         for _ in 0..6 {
-            if let Err(error) = rig.producer.step_unwatched_with_clock_and_cutover(
-                &mut rig.session,
-                || 0.0,
-                48_000,
-                |_, _, _| {},
-                |_| true,
-            ) {
+            if let Err(error) = rig
+                .producer
+                .step_unwatched_with_clock_and_cutover_and_preparation(
+                    &mut rig.session,
+                    || 0.0,
+                    48_000,
+                    |_| Err(RuntimeError::ResourceLimit("no room".into())),
+                    |_| {},
+                    |_, _, _| panic!("an unprepared window reached device cutover"),
+                    |_| true,
+                )
+            {
                 errors.push(error.to_string());
             }
         }

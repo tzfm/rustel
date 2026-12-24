@@ -1319,6 +1319,28 @@ chord("G").dict(dic).mode('root').anchor("e2").voicing()"#,
     assert_eq!(notes, ["G2", "D3", "G3", "B3"], "the score's own voicing");
 }
 
+/// A name that `voicingAlias` gives a chord of a registered set plays that
+/// chord.
+#[test]
+fn a_voicing_alias_plays_the_chord_it_names() {
+    let mut session = Session::new().expect("session");
+    session
+        .evaluate(
+            r#"addVoicings('quartz', { m7: ['0 3 7 10'] })
+voicingAlias('m7', 'min', voicingRegistry.quartz.dictionary)
+chord("<Cm7 Cmin>").dict('quartz').voicing()"#,
+        )
+        .expect("evaluate");
+    let notes = |cycle| {
+        let haps = session.query(Fraction::from(cycle), Fraction::from(cycle + 1));
+        let haps = haps.expect("query").into_iter();
+        haps.map(|hap| hap.value.show()).collect::<Vec<_>>()
+    };
+    let named = notes(1);
+    assert_eq!(named.len(), 4, "{named:?}");
+    assert_eq!(named, notes(0));
+}
+
 /// A control called with no argument names the values it is given, and an
 /// event has none.
 ///
