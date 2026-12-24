@@ -1593,7 +1593,7 @@ the device sample rate. Studio saves it in the recordings folder. The default fo
 `<rustel-config>/recordings/`. Use the **recordings folder** row in Settings
 to change it. With the default folder, a finished take also appears in the
 `recordings` bank. The status line names the sound that plays it, such as
-`s("recordings:2")`. The file name is not a sound name.
+`s("recordings:2")`. The file name without `.wav` plays it too.
 
 Recording includes the silence between Stop and the next update. A sample-rate
 change or a disk error ends the take and adds a Log message. Normal quit closes

@@ -333,27 +333,22 @@ pub(super) fn fetch_manifest_located_with_budget(
 pub(super) fn read_sample_cache(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     let file = open_regular_cache_entry(path)?
         .ok_or_else(|| format!("read sample cache {}: not found", path.display()))?;
-    let mut reader = file.take(limit as u64 + 1);
+    let too_large = || format!("{} exceeds the sample size limit", path.display());
+    let length = file.metadata().map_or(0, |metadata| metadata.len());
+    if length > limit as u64 {
+        return Err(too_large());
+    }
+    // One allocation of the whole length. Growth in small steps copies the
+    // buffer each time, and a decoded sample can hold hundreds of megabytes.
     let mut bytes = Vec::new();
-    let mut chunk = [0u8; 16 * 1024];
-    loop {
-        let read = reader
-            .read(&mut chunk)
-            .map_err(|error| format!("read sample cache {}: {error}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        let next = bytes
-            .len()
-            .checked_add(read)
-            .ok_or_else(|| format!("{} exceeds the sample size limit", path.display()))?;
-        if next > limit {
-            return Err(format!("{} exceeds the sample size limit", path.display()));
-        }
-        bytes
-            .try_reserve_exact(read)
-            .map_err(|_| "sample cache exceeds host memory".to_owned())?;
-        bytes.extend_from_slice(&chunk[..read]);
+    bytes
+        .try_reserve_exact(length as usize)
+        .map_err(|_| "sample cache exceeds host memory".to_owned())?;
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read sample cache {}: {error}", path.display()))?;
+    if bytes.len() > limit {
+        return Err(too_large());
     }
     Ok(bytes)
 }
@@ -1023,6 +1018,24 @@ pub(super) fn expand_case_insensitive(banks: &mut HashMap<String, Bank>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A decoded sample of three minutes is a cache entry of this size. The
+    /// next score that plays it must not wait longer than the disk needs.
+    #[test]
+    fn a_long_cache_entry_loads_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.pcm");
+        let size = 64 << 20;
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(size as u64)
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(read_sample_cache(&path, size).unwrap().len(), size);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        assert!(read_sample_cache(&path, size - 1).is_err());
+    }
 
     /// A tried address says what it loaded in words a player reads.
     /// A refusal names the folder of the refused file once, for every clone
