@@ -51,30 +51,6 @@ impl App {
         }
     }
 
-    /// Would this key edit the score if it fell through? Under the
-    /// editor's sheet the score is invisible, so such a key is swallowed
-    /// rather than let it edit a document nobody can see.
-    pub(super) fn key_would_edit_hidden_score(
-        &self,
-        code: KeyCode,
-        primary: bool,
-        shift: bool,
-        alt: bool,
-    ) -> bool {
-        let mut modifiers = KeyModifiers::NONE;
-        if primary {
-            modifiers |= KeyModifiers::CONTROL;
-        }
-        if shift {
-            modifiers |= KeyModifiers::SHIFT;
-        }
-        if alt {
-            modifiers |= KeyModifiers::ALT;
-        }
-        let event = crossterm::event::KeyEvent::new(code, modifiers);
-        key_to_command(event, self.capabilities).is_some_and(|command| edits_document(&command))
-    }
-
     /// ⌘T / Ctrl+T: the theme picker, or close it keeping what is shown.
     pub(super) fn toggle_theme_picker(&mut self) {
         if self.theme_picker.is_some() && self.focus != Focus::Panel(PanelKind::Theme) {
@@ -593,8 +569,7 @@ impl App {
                             true
                         }
                         // An entry box holds the keyboard for its own kind
-                        // of key, and swallows anything that would edit the
-                        // score no one can see under the sheet.
+                        // of key.
                         KeyCode::Delete
                         | KeyCode::Left
                         | KeyCode::Right
@@ -602,7 +577,7 @@ impl App {
                         | KeyCode::Down
                         | KeyCode::Home
                         | KeyCode::End => true,
-                        _ => self.key_would_edit_hidden_score(code, primary, shift, alt),
+                        _ => false,
                     }
                 } else {
                     match code {
@@ -681,11 +656,7 @@ impl App {
                             editor.saving = Some(self.seed_save_sheet(&editor));
                             true
                         }
-                        // The sheet covers a lot of the score, so a key
-                        // that would edit it is swallowed; the rest -
-                        // chords, the transport's function keys - falls
-                        // through.
-                        _ => self.key_would_edit_hidden_score(code, primary, shift, alt),
+                        _ => false,
                     }
                 }
             }
