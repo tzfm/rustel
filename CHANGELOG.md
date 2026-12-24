@@ -2,23 +2,28 @@
 
 ## Unreleased
 
-- Tidal adds `d1`..`d16` and `p "name"` lanes, `do`, `where`, statement `let`, `if`, tuples, `:`, `++`, negative arguments, backtick infix, and per-event `theme`.
-- Experimental SuperCollider (`.scd`) support on a native Rust DSP engine with SynthDefs, Patterns, server buses and buffers, and JITLib proxies. Strudel scores can define inline SynthDefs with `` scd`...` `` and play them with `.s("name")`, and in a `.scd` scene the Studio events view becomes a post window.
-- Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
-- Scores in Mondo (`.mondo`), Tidal (`.tidal`) and mini-notation (`.mini`) files. In Studio, the Scene menu switches a scene between Strudel, Mondo and Tidal, a new scene takes the current one's language, Settings picks the language of a new set, and a `@lang` field names it in the score.
-- `rustel studio --lang` replaces `--mini`. Studio no longer opens a `.mini` file: play it with `rustel play`, or write it in Mondo as `s [bd sd]`.
-- Plugins in a Tidal score, with their parameters: `vst "ott" "depth" 0.6`. In Mondo and Tidal, Studio completes plugin names, keys and presets, and the vst tab writes its picks as words.
-- A Strudel score that fails is no longer retried as mini-notation.
-- Vim mode: a yank or delete stays in Vim's register, which every scene shares, and leaves the system clipboard alone. Turn on Vim system clipboard in Settings > Keybinds to share them again.
-- Shared sessions: host or join Flok from Scene ▸ Collab or `--join` as a set with one score per pane. Every pane plays together as one stack. Leaving stops sound and keeps the set as yours. The Collab panel shows the session, Settings ▸ collab picks each server's subset, and shared code can only make sound.
-- `s("blue")` blue noise, also as an `fmwave` modulator. A loaded sample named `blue` plays instead.
-- `timeStretch(2)` doubles a sample's duration and keeps its pitch. `timeStretch(0.5)` halves the duration, even for short drum hits.
-- Five evaluation animations under Settings > Appearance > Editor: `shockwave`, `prism`, `decipher`, `thermal` and `elastic`. They need no graphics protocol.
-- Ctrl+W in the set panel closes the selected score's tab, even one that is not on screen.
-- `await import('./helpers.mjs')` needs `--allow-local-scripts DIR`. `--allow-local-orchestras` grants orchestra and buffer files only.
-- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo and Tidal, a syntax error marks its place. In a Tidal scene, Ctrl+/ and Vim `gc` comment a line with `--`, Ctrl+D on `up` opens `note`, and a type annotation such as `:: Pattern Double` reads. A new scene takes the keyboard from an open panel. In Tidal, `0.25 ~> p` and `0.25 <~ p` shift `p`, a left section such as `(0.25 <~)` works, `up` is `note`, the `|<`, `|%`, `|**` and `||+` operator families work, and `1%8` is an eighth, as in TidalCycles. In Mondo, a `#` pipe calls a method-only function such as `sc` and keeps its pattern through `fold`, `partials` and `talkit`, and a function a prebake registers works as any other name, also in a pattern of functions such as `<twice fast> 2`. A score update no longer sends Link peers the tempo rustel bends to line up with them. An export with `--until-silence`, or with a `--duration` in seconds, no longer plays the first note of the next cycle. `rustel doc` shows Hydra entries in full, and `rustel vst --json` keeps to its filter.
-- Session tapes, exports, crash reports and new sets are named in local time instead of UTC, and the set panel shows local save times. A tape's header still records the exact UTC time. A tape, take, export or crash report named for the clock is saved as `-2`, `-3` and so on when its name is taken, as in the hour a daylight-saving change repeats, instead of replacing the first. A path the musician gives is still written as given.
-- Fixed in Studio: an undo back to the playing text replaces an edit that waits for its cycle line, deleting a score cancels its waiting launch, a slider with no step writes rounded values, copying samples into the set takes the bank a `.bank()` sound plays from, and the theme editor's colour picker keeps `reset`, `ansiN` and `none`.
+## v0.1.14
+
+- Host or join a Flok session from Scene > Collab. Ctrl+S plays your pane for everyone. Up to eight panes play together. Each computer runs its own clock.
+- Open a SuperCollider file (`.scd`) in Studio. The experimental native engine supports SynthDefs, Patterns, buses, buffers and JITLib. Use the `scd` template to define SynthDefs inside a Strudel score.
+- Open `.tidal` and `.mondo` scores directly. Tidal adds `d1` through `d16`, named lanes and `do` blocks. Both languages can set VST3 parameters.
+- Press Alt+Enter to select the nearest slider. Adjust it with Left and Right or with `h` and `l` in Vim Normal mode. Press Esc to release it.
+
+### Sound changes
+
+- `timeStretch(2)` doubles a sample’s duration and keeps its pitch. Use `timeStretch(0.5)` to halve it.
+- `s("blue")` plays blue noise unless you loaded a sample named `blue`.
+- `lfo`, `env` and `bmod` now affect VST3 instruments. Use `bus` to route the output before effects.
+- Nested calls such as `s("saw").partials(partials([1, 1])).phases(phases([0.5, 0.5]))` now work. Opposite phases can cancel completely.
+- Exports keep the reverb through the last frame. An export with `--until-silence` or a duration in seconds no longer includes the first note of the next cycle.
+
+### Updating scores and settings
+
+- Use `rustel studio --lang mondo` to start in Mondo. Studio no longer accepts `--mini`. A failed Strudel score no longer falls back to mini-notation. Save bare mini-notation as `.mini` and use `rustel play song.mini`.
+- Use `--allow-local-scripts DIR` for local script imports.
+- If you use `inspire()`, register it in the score or a prebake.
+- In `rustel play`, you cannot use `--link` and `--midi-clock-in` together.
+- Vim yanks and deletes use one register across scenes. To share it with the system clipboard, enable Vim system clipboard in Settings > Keybinds.
 
 ## v0.1.13
 

@@ -1,12 +1,12 @@
 # Third-party licenses
 
-The dependency tables are generated from the resolved dependency graph;
-regenerate them whenever that graph changes. Source and asset attributions
-are maintained by hand.
+The tables list the 691 third-party packages that Cargo resolves for the
+workspace with all features enabled. They include build and test dependencies
+and packages for other platforms. Regenerate the tables when the graph
+changes. Maintain source and asset attributions by hand.
 
-This project is AGPL-3.0-or-later (see `LICENSE`). It links the
-577 packages below. This file is the attribution notice that must
-travel with any binary built from this tree.
+This project is AGPL-3.0-or-later (see `LICENSE`). Include this notice
+with any binary built from this tree.
 
 ## Licenses that place obligations beyond attribution
 
@@ -191,29 +191,30 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 
 | Count | License |
 | ---: | :--- |
-| 264 | MIT OR Apache-2.0 |
-| 131 | MIT |
-| 24 | MIT/Apache-2.0 |
-| 18 | Apache-2.0 |
-| 18 | Apache-2.0 OR MIT |
+| 290 | MIT OR Apache-2.0 |
+| 177 | MIT |
+| 29 | Apache-2.0 OR MIT |
+| 29 | MIT/Apache-2.0 |
+| 24 | Apache-2.0 |
 | 18 | Unicode-3.0 |
-| 17 | Zlib OR Apache-2.0 OR MIT |
-| 10 | Apache-2.0/MIT |
-| 10 | MPL-2.0 |
+| 18 | Zlib OR Apache-2.0 OR MIT |
+| 13 | MPL-2.0 |
+| 12 | Apache-2.0/MIT |
+| 7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| 7 | MIT OR Apache-2.0 OR Zlib |
 | 6 | ISC |
 | 6 | Unlicense OR MIT |
-| 5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| 4 | MIT OR Apache-2.0 OR Zlib |
+| 5 | BSD-3-Clause |
+| 4 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | 3 | AGPL-3.0-or-later |
-| 3 | BSD-3-Clause |
+| 3 | CC0-1.0 |
 | 3 | Zlib |
 | 2 | (MIT OR Apache-2.0) AND Unicode-3.0 |
-| 2 | BSD-2-Clause OR Apache-2.0 OR MIT |
+| 2 | BSD-2-Clause |
 | 2 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | 2 | BSD-3-Clause OR Apache-2.0 |
 | 2 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | 2 | BSL-1.0 |
-| 2 | CC0-1.0 |
 | 2 | CDLA-Permissive-2.0 |
 | 2 | LGPL-3.0 |
 | 2 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
@@ -223,6 +224,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | 1 | 0BSD OR MIT OR Apache-2.0 |
 | 1 | Apache-2.0 / MIT |
 | 1 | Apache-2.0 AND ISC |
+| 1 | Apache-2.0 AND MIT |
 | 1 | Apache-2.0 OR BSL-1.0 |
 | 1 | Apache-2.0 OR GPL-2.0-only |
 | 1 | Apache-2.0 OR ISC OR MIT |
@@ -232,6 +234,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | 1 | MIT OR GPL-3.0-only |
 | 1 | MIT OR MPL-2.0 |
 | 1 | MIT OR Zlib OR Apache-2.0 |
+| 1 | Unlicense |
 | 1 | WTFPL |
 
 ## Every dependency
@@ -258,11 +261,13 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `anyhow` | 1.0.104 | MIT OR Apache-2.0 |
 | `approx` | 0.5.1 | Apache-2.0 |
 | `arboard` | 3.6.1 | MIT OR Apache-2.0 |
+| `arc-swap` | 1.9.5 | MIT OR Apache-2.0 |
 | `arrayref` | 0.3.9 | BSD-2-Clause |
 | `arrayvec` | 0.7.8 | MIT OR Apache-2.0 |
 | `as-raw-xcb-connection` | 1.0.1 | MIT OR Apache-2.0 |
 | `ash` | 0.38.0+1.3.281 | MIT OR Apache-2.0 |
 | `assert_matches` | 1.5.0 | MIT/Apache-2.0 |
+| `async-lock` | 3.5.0 | Apache-2.0 OR MIT |
 | `async-trait` | 0.1.92 | MIT OR Apache-2.0 |
 | `atomic-waker` | 1.1.2 | Apache-2.0 OR MIT |
 | `atomic` | 0.6.1 | Apache-2.0/MIT |
@@ -301,6 +306,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `cesu8` | 1.1.0 | Apache-2.0/MIT |
 | `cfg_aliases` | 0.2.2 | MIT |
 | `cfg-if` | 1.0.4 | MIT OR Apache-2.0 |
+| `chacha20` | 0.10.2 | MIT OR Apache-2.0 |
 | `clap_builder` | 4.6.6 | MIT OR Apache-2.0 |
 | `clap_complete` | 4.6.9 | MIT OR Apache-2.0 |
 | `clap_derive` | 4.6.4 | MIT OR Apache-2.0 |
@@ -316,7 +322,6 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `compact_str` | 0.9.1 | MIT |
 | `concurrent-queue` | 2.5.0 | Apache-2.0 OR MIT |
 | `const-oid` | 0.10.2 | Apache-2.0 OR MIT |
-| `convert_case` | 0.10.0 | MIT |
 | `convert_case` | 0.12.0 | MIT |
 | `core-foundation-sys` | 0.8.7 | MIT OR Apache-2.0 |
 | `core-foundation` | 0.10.1 | MIT OR Apache-2.0 |
@@ -347,11 +352,12 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `darling_core` | 0.24.1 | MIT |
 | `darling_macro` | 0.24.1 | MIT |
 | `darling` | 0.24.1 | MIT |
+| `dashmap` | 6.2.1 | MIT |
 | `dasp_sample` | 0.11.0 | MIT OR Apache-2.0 |
+| `data-encoding` | 2.11.1 | MIT |
+| `dbus` | 0.9.12 | Apache-2.0/MIT |
 | `deltae` | 0.3.2 | MIT |
 | `deranged` | 0.5.8 | MIT OR Apache-2.0 |
-| `derive_more-impl` | 2.1.1 | MIT |
-| `derive_more` | 2.1.1 | MIT |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 |
 | `dispatch` | 0.2.0 | MIT |
@@ -363,10 +369,6 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `downcast-rs` | 1.2.1 | MIT/Apache-2.0 |
 | `dpi` | 0.1.2 | Apache-2.0 AND MIT |
 | `dragonbox_ecma` | 0.1.12 | Apache-2.0 WITH LLVM-exception OR BSL-1.0 |
-| `drm-ffi` | 0.9.1 | MIT |
-| `drm-fourcc` | 2.2.0 | MIT |
-| `drm-sys` | 0.8.1 | MIT |
-| `drm` | 0.14.1 | MIT |
 | `dtor` | 0.8.1 | Apache-2.0 OR MIT |
 | `either` | 1.17.0 | MIT OR Apache-2.0 |
 | `encoding_rs` | 0.8.35 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
@@ -375,6 +377,8 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `errno` | 0.3.14 | MIT OR Apache-2.0 |
 | `error-code` | 3.4.0 | BSL-1.0 |
 | `euclid` | 0.22.14 | MIT OR Apache-2.0 |
+| `event-listener-strategy` | 0.5.4 | Apache-2.0 OR MIT |
+| `event-listener` | 5.4.2 | Apache-2.0 OR MIT |
 | `fancy-regex` | 0.11.0 | MIT |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT |
 | `fdeflate` | 0.3.7 | MIT OR Apache-2.0 |
@@ -419,6 +423,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `gpu-descriptor-types` | 0.2.0 | MIT OR Apache-2.0 |
 | `gpu-descriptor` | 0.3.2 | MIT OR Apache-2.0 |
 | `half` | 2.7.1 | MIT OR Apache-2.0 |
+| `hashbrown` | 0.14.5 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.15.5 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.16.1 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.17.1 | MIT OR Apache-2.0 |
@@ -426,6 +431,8 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `hermit-abi` | 0.5.3 | MIT OR Apache-2.0 |
 | `hex` | 0.4.3 | MIT OR Apache-2.0 |
 | `hexf-parse` | 0.2.1 | CC0-1.0 |
+| `http` | 1.6.0 | MIT OR Apache-2.0 |
+| `httparse` | 1.10.1 | MIT OR Apache-2.0 |
 | `hybrid-array` | 0.4.14 | MIT OR Apache-2.0 |
 | `icu_collections` | 2.3.0 | Unicode-3.0 |
 | `icu_locale_core` | 2.3.0 | Unicode-3.0 |
@@ -469,6 +476,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `lab` | 0.11.0 | MIT |
 | `lazy_static` | 1.5.0 | MIT OR Apache-2.0 |
 | `libc` | 0.2.189 | MIT OR Apache-2.0 |
+| `libdbus-sys` | 0.2.7 | Apache-2.0/MIT |
 | `libloading` | 0.7.4 | ISC |
 | `libloading` | 0.8.9 | ISC |
 | `libm` | 0.2.16 | MIT |
@@ -477,7 +485,6 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `line-clipping` | 0.3.8 | MIT OR Apache-2.0 |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `linux-raw-sys` | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| `linux-raw-sys` | 0.9.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `litemap` | 0.8.3 | Unicode-3.0 |
 | `litrs` | 1.0.0 | MIT OR Apache-2.0 |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 |
@@ -597,6 +604,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `palette` | 0.7.7 | MIT OR Apache-2.0 |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 |
 | `parking_lot` | 0.12.5 | MIT OR Apache-2.0 |
+| `parking` | 2.2.1 | Apache-2.0 OR MIT |
 | `paste` | 1.0.15 | MIT OR Apache-2.0 |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
 | `pest_derive` | 2.9.0 | MIT OR Apache-2.0 |
@@ -641,7 +649,9 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
 | `r-efi` | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | `r-efi` | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 |
+| `rand` | 0.10.4 | MIT OR Apache-2.0 |
 | `rand` | 0.8.8 | MIT OR Apache-2.0 |
 | `range-alloc` | 0.1.5 | MIT OR Apache-2.0 |
 | `ratatui-core` | 0.1.2 | MIT |
@@ -673,7 +683,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 |
 | `rustc-hash` | 1.1.0 | Apache-2.0/MIT |
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT |
-| `rustel-hydra` | 0.1.0 | AGPL-3.0-or-later |
+| `rustel-hydra` | 0.2.3 | AGPL-3.0-or-later |
 | `rustel-studio-themes` | 0.2.0 | AGPL-3.0-or-later |
 | `rustel-talkit` | 0.1.2 | AGPL-3.0-or-later |
 | `rustfft` | 6.4.1 | MIT OR Apache-2.0 |
@@ -703,14 +713,17 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `serial-windows` | 0.4.0 | MIT |
 | `serial` | 0.4.0 | MIT |
 | `serialport` | 4.9.0 | MPL-2.0 |
+| `sha1` | 0.11.0 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `sha2` | 0.11.0 | MIT OR Apache-2.0 |
 | `shared_library` | 0.1.9 | Apache-2.0/MIT |
 | `shell-words` | 1.1.1 | MIT/Apache-2.0 |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 |
-| `signal-hook-mio` | 0.2.5 | MIT OR Apache-2.0 |
+| `signal-hook-mio` | 0.3.0 | MIT OR Apache-2.0 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
 | `signal-hook` | 0.3.18 | Apache-2.0/MIT |
+| `signal-hook` | 0.4.6 | MIT OR Apache-2.0 |
+| `signalsmith-stretch` | 0.1.0 | MIT |
 | `simd_cesu8` | 1.2.0 | Apache-2.0 OR MIT |
 | `simd-adler32` | 0.3.10 | MIT |
 | `simdutf8` | 0.1.5 | MIT OR Apache-2.0 |
@@ -718,7 +731,8 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `siphasher` | 1.0.3 | MIT/Apache-2.0 |
 | `slab` | 0.4.12 | MIT |
 | `slotmap` | 1.1.1 | Zlib |
-| `smallvec` | 1.15.2 | MIT OR Apache-2.0 |
+| `smallstr` | 0.3.1 | MIT OR Apache-2.0 |
+| `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
 | `smawk` | 0.3.3 | MIT |
 | `smithay-client-toolkit` | 0.19.2 | MIT |
 | `smol_str` | 0.2.2 | MIT OR Apache-2.0 |
@@ -781,6 +795,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `tracing` | 0.1.44 | MIT |
 | `transpose` | 0.2.3 | MIT OR Apache-2.0 |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 |
+| `tungstenite` | 0.30.0 | MIT OR Apache-2.0 |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 |
 | `ucd-trie` | 0.1.7 | MIT OR Apache-2.0 |
 | `unescaper` | 0.1.10 | MIT OR GPL-3.0-only |
@@ -903,6 +918,7 @@ Not Cargo dependencies, so no generator will list them. Maintained by hand.
 | `xml-rs` | 0.8.29 | MIT |
 | `yoke-derive` | 0.8.2 | Unicode-3.0 |
 | `yoke` | 0.8.3 | Unicode-3.0 |
+| `yrs` | 0.28.2 | MIT |
 | `zerocopy-derive` | 0.7.35 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zerocopy-derive` | 0.8.56 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zerocopy` | 0.7.35 | BSD-2-Clause OR Apache-2.0 OR MIT |
