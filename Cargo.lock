@@ -4387,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "rustel"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "clap",
  "clap_complete",
@@ -4414,7 +4414,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-audio"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "audio_thread_priority",
  "cpal",
@@ -4429,7 +4429,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-bench"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "libc",
  "rustel-core",
@@ -4440,7 +4440,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-core"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "dragonbox_ecma",
  "miniz_oxide",
@@ -4450,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-csound"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "libloading 0.8.9",
  "rustel-audio",
@@ -4459,7 +4459,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-engine"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rustel-audio",
  "rustel-core",
@@ -4475,7 +4475,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-ext"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rustel-core",
  "rustel-fraction",
@@ -4486,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-fraction"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -4505,7 +4505,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-jsruntime"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -4521,7 +4521,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-kabel"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -4529,7 +4529,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-midi"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "libc",
  "midir",
@@ -4537,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-mini"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rustel-core",
  "rustel-fraction",
@@ -4546,15 +4546,15 @@ dependencies = [
 
 [[package]]
 name = "rustel-mqtt"
-version = "0.1.13"
+version = "0.1.14"
 
 [[package]]
 name = "rustel-osc"
-version = "0.1.13"
+version = "0.1.14"
 
 [[package]]
 name = "rustel-runtime"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "coremidi",
  "gilrs",
@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-scheduler"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rustel-core",
  "rustel-fraction",
@@ -4619,18 +4619,18 @@ dependencies = [
 
 [[package]]
 name = "rustel-score"
-version = "0.1.13"
+version = "0.1.14"
 
 [[package]]
 name = "rustel-serial"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "serialport",
 ]
 
 [[package]]
 name = "rustel-smf"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "midly",
  "rustel-core",
@@ -4638,7 +4638,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-studio"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "arboard",
  "crossterm",
@@ -4682,7 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-studio-e2e"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "crossterm",
  "font8x8",
@@ -4714,7 +4714,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-supercollider"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "libm",
  "rustel-core",
@@ -4728,7 +4728,7 @@ source = "git+https://github.com/tzfm/rustel-talkit.git?tag=v0.1.2#7097c90ff8807
 
 [[package]]
 name = "rustel-transpiler"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -4745,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-voice"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rustel-audio",
  "rustel-core",
@@ -4755,7 +4755,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-vst3"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "cpal",
  "libc",
@@ -4770,7 +4770,7 @@ dependencies = [
 
 [[package]]
 name = "rustel-vst3-fixture"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rustel-audio",
  "vst3",
