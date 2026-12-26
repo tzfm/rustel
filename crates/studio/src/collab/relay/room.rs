@@ -1232,7 +1232,7 @@ fn is_format(character: char) -> bool {
 }
 
 /// The web client numbers panes `"1".."N"`, and any other id sorts after them by name.
-fn pane_order(a: &str, b: &str) -> std::cmp::Ordering {
+pub(super) fn pane_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u32>(), b.parse::<u32>()) {
         (Ok(a_num), Ok(b_num)) => a_num.cmp(&b_num).then_with(|| a.cmp(b)),
         (Ok(_), Err(_)) => std::cmp::Ordering::Less,

@@ -433,6 +433,7 @@ impl App {
             started,
         );
         parts.paint_stage(frame);
+        self.paint_pane_gesture(frame.buffer_mut());
         self.paint_theme_editor_sheet(
             frame,
             overlays.theme_editor_visible,
@@ -457,6 +458,7 @@ impl App {
         #[cfg(feature = "hydra")]
         Self::paint_hydra_cells(frame, terminal_area, &parts, backdrop, shelf);
         self.paint_theme_characters(&mut theme_visual, frame, terminal_area, &parts, started);
+        self.paint_dock_close(frame.buffer_mut(), started);
         for (at, glyph) in slider_glyphs {
             if let Some(cell) = frame.buffer_mut().cell_mut(at) {
                 let background = cell.bg;
@@ -925,6 +927,7 @@ impl App {
             prebake: scene.prebake(),
             replay: scene.is_replay(),
             collab_label: self.current_collab_header_label(),
+            collab_target: self.collab_target(scene.id),
             set_room: self.set_panel_room(),
             rustel_dialect: self.current_scene_uses_rustel_dialect(),
             web_compat: self.is_current_web_strudel_compat(),
@@ -1153,6 +1156,7 @@ impl App {
                         Decorations {
                             active: &part.marks,
                             mini: &part.mini_spans,
+                            plain_text: false,
                             sliders: &chip_sets[index],
                             errors: &inputs.lint_ranges[index],
                             brackets: &inputs.bracket_ranges[index],
@@ -1175,6 +1179,7 @@ impl App {
                     Decorations {
                         active: &self.marks,
                         mini: &self.mini_spans,
+                        plain_text: false,
                         sliders: &chip_sets[index],
                         errors: &inputs.lint_ranges[index],
                         brackets: &inputs.bracket_ranges[index],
@@ -1193,6 +1198,13 @@ impl App {
                         ..Decorations::default()
                     }
                 };
+                let target = self.collab_target(scene.id);
+                let mut decorations = decorations;
+                decorations.plain_text = target.is_some_and(|(_, playable)| !playable);
+                let name = target.map_or_else(
+                    || scene.name(),
+                    |(kind, _)| format!("{} · {}", scene.name(), view::collab_kind_label(kind)),
+                );
                 let playing = if multi_part {
                     self.is_playing() && part_visual.is_some()
                 } else {
@@ -1206,7 +1218,7 @@ impl App {
                     map,
                     minimap: &scene.minimap,
                     decorations,
-                    name: scene.name(),
+                    name,
                     dirty: scene.dirty,
                     playing,
                     focused: index == self.panes.focused(),
@@ -1236,6 +1248,8 @@ impl App {
         overlays: &Overlays,
     ) -> StudioView<'a> {
         StudioView {
+            divider_grips: self.pane_divider_strengths(Instant::now()),
+            row_grips: self.pane_row_strengths(Instant::now()),
             show_scrollbars: self.ui_settings.show_scrollbars,
             prebake_rows: self.prebake_rows(),
             sets_folder: self.sets_folder_label(),
@@ -1335,6 +1349,7 @@ impl App {
             panel: self.panel,
             scenes: &inputs.chips,
             strip_mode: &self.strip_mode,
+            tab_slide: self.tab_slide_frame(Instant::now()),
             reference: self
                 .reference_panel
                 .as_ref()
@@ -1604,6 +1619,31 @@ impl App {
             ));
         }
         rects.extend(self.docked_chrome());
+        self.add_sheet_rects(&mut rects);
+        if overlays.help.is_some()
+            && let Some(sheet) = HelpView::geometry(self.frame)
+        {
+            rects.push(sheet);
+        }
+        if overlays.precision.is_some() {
+            rects.push(slider_precision::geometry(self.frame));
+        }
+        if let Some((anchor, rows, _)) = &overlays.smart {
+            rects.push(smart_action::geometry(
+                self.frame,
+                *anchor,
+                rows.len() as u16,
+            ));
+        }
+        if overlays.replay_edit.is_some() {
+            rects.push(replay_edit::geometry(self.frame));
+        }
+        rects.retain(|rect| !rect.is_empty());
+        rects
+    }
+
+    /// Sheets over the editor shield it from drops as well as visuals.
+    pub(super) fn add_sheet_rects(&self, rects: &mut Vec<Rect>) {
         if self.log_panel.is_some()
             && let Some((sheet, _)) =
                 super::super::log::LogPanelView::geometry(self.log_sheet_frame(), self.log_extent())
@@ -1637,26 +1677,6 @@ impl App {
         {
             rects.push(sheet);
         }
-        if overlays.help.is_some()
-            && let Some(sheet) = HelpView::geometry(self.frame)
-        {
-            rects.push(sheet);
-        }
-        if overlays.precision.is_some() {
-            rects.push(slider_precision::geometry(self.frame));
-        }
-        if let Some((anchor, rows, _)) = &overlays.smart {
-            rects.push(smart_action::geometry(
-                self.frame,
-                *anchor,
-                rows.len() as u16,
-            ));
-        }
-        if overlays.replay_edit.is_some() {
-            rects.push(replay_edit::geometry(self.frame));
-        }
-        rects.retain(|rect| !rect.is_empty());
-        rects
     }
 
     /// The selected cells still in sight: those a sheet or an open dropdown

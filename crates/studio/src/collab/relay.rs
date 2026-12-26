@@ -31,6 +31,10 @@ impl CollabProtocol for Relay {
         MAX_PANES
     }
 
+    fn pane_order(&self, left: &str, right: &str) -> std::cmp::Ordering {
+        room::pane_order(left, right)
+    }
+
     fn new_room(&self) -> String {
         format!("rustel-{}", super::room_suffix())
     }

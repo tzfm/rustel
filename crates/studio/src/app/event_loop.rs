@@ -361,7 +361,19 @@ impl App {
         let (rotation_flashing, rotation_flash_expired) =
             advance_focus_rotation_flash(&mut self.focus_rotation_flash, now);
         self.dirty_frame |= rotation_flash_expired;
-        (flashing || rotation_flashing, now)
+        let sliding = self.advance_tab_slide(now);
+        let pane_swapping = self.advance_pane_swap_slide(now);
+        let divider_fading = self.advance_pane_divider_hover(now);
+        let close_fading = self.advance_dock_close_hover(now);
+        (
+            flashing
+                || rotation_flashing
+                || sliding
+                || pane_swapping
+                || divider_fading
+                || close_fading,
+            now,
+        )
     }
 
     /// The window closed, the tab hung up, the connection dropped.

@@ -94,6 +94,11 @@ pub enum BindAction {
     HopPane,
     /// Open another pane on the next scene no pane shows.
     OpenPane,
+    DockTab,
+    SwapPane,
+    MoveTabLeft,
+    MoveTabRight,
+    ResizePane,
     /// Close the focused pane. Its scene stays in the set.
     ClosePane,
     /// The caret to the pane on that side.
@@ -163,7 +168,7 @@ pub enum BindAction {
 
 impl BindAction {
     /// Every action, in the order the Keybinds page lists them.
-    pub const ALL: [BindAction; 75] = [
+    pub const ALL: [BindAction; 80] = [
         // Transport
         Self::Evaluate,
         Self::Stop,
@@ -195,6 +200,11 @@ impl BindAction {
         Self::Split,
         Self::HopPane,
         Self::OpenPane,
+        Self::DockTab,
+        Self::SwapPane,
+        Self::MoveTabLeft,
+        Self::MoveTabRight,
+        Self::ResizePane,
         Self::ClosePane,
         Self::PaneLeft,
         Self::PaneDown,
@@ -280,6 +290,11 @@ impl BindAction {
             Self::Split => "split",
             Self::HopPane => "hop-pane",
             Self::OpenPane => "open-pane",
+            Self::DockTab => "dock-tab",
+            Self::SwapPane => "swap-pane",
+            Self::MoveTabLeft => "move-tab-left",
+            Self::MoveTabRight => "move-tab-right",
+            Self::ResizePane => "resize-pane",
             Self::ClosePane => "close-pane",
             Self::PaneLeft => "pane-left",
             Self::PaneDown => "pane-down",
@@ -367,7 +382,12 @@ impl BindAction {
             Self::SmartAction => "quick action",
             Self::Split => "split the editor",
             Self::HopPane => "hop between panes",
-            Self::OpenPane => "open another pane",
+            Self::OpenPane => "add a pane",
+            Self::DockTab => "dock the tab",
+            Self::SwapPane => "swap the pane",
+            Self::MoveTabLeft => "move the tab left",
+            Self::MoveTabRight => "move the tab right",
+            Self::ResizePane => "resize the pane",
             Self::ClosePane => "close the focused pane",
             Self::PaneLeft => "caret to the pane on the left",
             Self::PaneDown => "caret to the pane below",
@@ -485,6 +505,11 @@ impl BindAction {
             // unused: the pane grid's own keys ship unbound; Vim's Ctrl+W
             // mappings, the View menu, or a learnt key reach them
             Self::OpenPane
+            | Self::DockTab
+            | Self::SwapPane
+            | Self::MoveTabLeft
+            | Self::MoveTabRight
+            | Self::ResizePane
             | Self::ClosePane
             | Self::PaneLeft
             | Self::PaneDown
@@ -1303,6 +1328,11 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::CopyWithPrebakes,
     BindAction::Format,
     BindAction::OpenPane,
+    BindAction::DockTab,
+    BindAction::SwapPane,
+    BindAction::MoveTabLeft,
+    BindAction::MoveTabRight,
+    BindAction::ResizePane,
     BindAction::ClosePane,
     BindAction::PaneLeft,
     BindAction::PaneDown,

@@ -105,12 +105,38 @@ Vim changes Ctrl+R in the score editor and uses Ctrl+[ to leave Insert,
 Visual, or a pending command. In Normal mode, Ctrl+[ still switches to the
 previous scene. See [Settings](#settings) for Vim controls.
 
-The editor opens a multi-pane grid. Press ^E to open a second pane or close the
-focused pane. Pick View > Another pane to add more panes as room allows. Two
-panes stand side by side, and more panes arrange into two rows. Drag the left
-edge of a pane to resize columns, or drag a bottom-row pane title to resize the
-rows. Pick View > Full-size pane to zoom the focused pane across the grid, or
-pick View > Equal panes to reset every border.
+Press ^E to open a second pane or close the focused pane. View > Add pane
+shows the next scene that is off screen. If all scenes are visible, Studio
+creates one. View > Full-size pane zooms the focused pane.
+
+Drag a tab along the strip to change its position. You can also use
+Scene > Move tab left or Move tab right. Prebakes stay at the end.
+
+Drag a tab over the editor. A pane-coloured preview shows where the score
+will go before you drop it.
+Drop it at an edge to put it beside, above or below a score. The grid has
+up to two rows. Drop it in the center to show it in that pane. If both
+scores are visible, they swap places. Press Esc to cancel.
+
+Press Ctrl+Alt+Enter to dock from the keyboard. Press Tab or Shift+Tab to
+pick a pane. Use the arrows or `hjkl` to pick an edge, or Space for the
+center. Press Enter to dock or Esc to cancel. In Vim mode, `<C-w>d` opens
+the same preview. To split the current pane, open a second tab first.
+
+Drag the vertical divider to resize columns. Drag a lower pane's title to
+resize rows. In View > Resize pane, Left and Right change the width.
+Up makes the row taller and Down makes it shorter. You can also use `hjkl`.
+Enter or Esc finishes the resize.
+Ctrl+Alt+arrows resize the focused pane directly. Add Shift to swap it with
+the pane in that direction. View > Swap with pane lets you pick any pane
+with Tab, Shift+Tab, arrows or `hjkl`, then confirm with Enter. Swapping
+shows the destination before you confirm it. Vim `<C-w>r` and `<C-w>R`
+open the resize and swap modes. The divider lines stay visible. Resize
+arrows appear on hover and fade for two seconds after the pointer leaves.
+Keyboard resize keeps them visible.
+
+Move the pointer over a docked panel's title to show its close mark. The
+mark fades after two seconds away from the title. Click it to hide that panel.
 
 In a split view, press Ctrl+Shift+[ or Ctrl+Shift+] to change scenes in the
 focused pane. F6 and F7 also work. Each pane keeps its own caret and scroll
@@ -1299,7 +1325,8 @@ visual set one and two. The shipped `Ctrl+W` Normal mappings control the pane
 grid: `h`, `j`, `k`, and `l` move focus by direction, `w` switches panes, `s`
 and `v` open another pane, `q` and `c` close the focused pane, `=` resets pane
 sizes, `z` zooms the focused pane, `+` and `-` change row height, and `<` and
-`>` change column width.
+`>` change column width. After Ctrl+W, use `H` or `L` to move the tab,
+`d` to dock it, `r` to resize the pane and `R` to swap with another pane.
 
 Edit the file in your own editor. The Vim mappings path row appears below
 Editor keybindings when Vim is enabled. Press Enter to set a full file path,
@@ -1358,6 +1385,7 @@ The stable names for `<Action:...>` are:
   `visuals-two`, `visualizers`, `log`, `log-sticky`, `focus-panels`, `jobs`,
   `memory`, `export`, `knobs`, `smart-action`, `split`, `hop-pane`,
   `open-pane`, `close-pane`, `pane-left`, `pane-down`, `pane-up`, `pane-right`,
+  `move-tab-left`, `move-tab-right`, `dock-tab`, `resize-pane`,
   `pane-wider`, `pane-narrower`, `pane-taller`, `pane-shorter`, `equal-panes`,
   `zoom-pane`
 - Editor: `undo`, `redo`, `copy`, `copy-with-prebakes`, `cut`, `paste`,
@@ -1443,9 +1471,15 @@ In the session:
   text they played is in that pane or is a panic's `silence`. Every playable
   pane in a shared session plays together as one stack. Auto evaluate stays off
   in shared sessions so half-typed edits never broadcast.
-- A pane that holds something Studio does not play, such as Hydra, is still
-  a score of the set. Studio shows its text and does not play it.
-- Ctrl+N goes to an empty pane when there is one. Otherwise it adds a pane
+- A pane with a Flok target Studio does not play, such as Hydra, stays
+  editable and synced. Its tab and header name the Flok target. Studio does
+  not play or lint that pane. The Collab panel's room compatibility setting
+  applies to Strudel scores.
+- When you join, Studio opens the room's panes in order. New panes appear
+  in the grid without taking your caret. On a small screen, use F10 to
+  reach the other panes. Moving a tab changes only your layout.
+- View > Add pane can add a pane even when the current pane is empty.
+  Ctrl+N goes to an empty pane when there is one. Otherwise it adds a pane
   for everyone, in the language of the pane you are in. A session holds at
   most 8 panes.
 - Scene ▸ Delete scene removes the pane for everyone. It asks first when the
@@ -1505,7 +1539,8 @@ says why, and the score before it keeps playing.
 
 The Collab panel opens beside the scores when you host or join, and stays
 while the session is attached. The title row shows the server and the
-connection status beside the close button. Below it sit the subset, the
+connection status. Its close mark appears when you hover the title. Below
+it sit the room compatibility label, the
 clickable join link (click to open in your browser), quick actions (Copy
 link, Copy session name, Leave session), everyone in the session with the
 pane each one is in, and a live scrolling activity feed of joins, leaves,

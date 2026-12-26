@@ -505,12 +505,13 @@ impl MixerPanelView<'_> {
         });
         if let Some(selected) = selected {
             let from = parts.rule.x + 11;
-            if from < parts.rule.right() {
+            let content_right = parts.rule.right().saturating_sub(3);
+            if from < content_right {
                 buffer.set_stringn(
                     from,
                     parts.rule.y,
                     selected,
-                    usize::from(parts.rule.right() - from),
+                    usize::from(content_right - from),
                     style,
                 );
             }

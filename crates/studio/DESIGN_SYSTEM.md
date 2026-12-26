@@ -99,7 +99,7 @@ Regions from top to bottom, outside zen mode:
 | beat line | `view/beat_line.rs` `BeatLine` | `settings::BeatLineStyle` | the header shows, the setting is not `off`, and the frame has 8 rows or more |
 | scene strip | `view/scene_strip.rs` `SceneStrip` | `app/scene_strip.rs` | the frame has 9 rows or more |
 | strip rule | `view/scene_strip.rs` | layout only | two or more panes, no band at the top, 11 rows or more |
-| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | two or more panes and a pane height of 4 rows or more |
+| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | split, 4 rows or more, or 3 for the lower resize grip |
 | editor pane | `view/source.rs` `EditorPane` | `editor::Editor` per scene | always |
 | minimap | `minimap::MinimapView` | `Scene.minimap` | the minimap setting is on and the pane is 64 columns or wider |
 | scrollbar | `view/source.rs` `Scrollbar` | `app/panes.rs` | the minimap is off and the pane is 20 columns or wider |
@@ -584,7 +584,15 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 - Keys: `^R` renames, `^L` learns a pad, `^[` and `^]` (or `F6` and `F7`)
   step, `Alt+1` to `Alt+9` select a numbered score. In rename mode, typing
   replaces the name, `Enter` keeps it and `Esc` cancels.
-- Mouse: a press on a chip selects the scene. It never plays it.
+- A click selects a scene on release. A drag along the strip moves the tab.
+  `TabSlide` moves the drawn chips while the drop targets stay fixed.
+  Neither gesture plays a scene.
+- `app/tabs.rs` routes a drag over the editor and Ctrl+Alt+Enter to the
+  same preview. The proposed pane is cleared, washed in its theme pane
+  colour, and outlined with a centered action label. Pane swap uses the
+  same target preview. The hint line shows the keys. `app/panes/dock.rs`
+  computes the grid for both preview and release. Only the drop or Enter
+  applies it. Esc cancels.
 
 ### 4.6 Pane title
 
@@ -597,7 +605,10 @@ Owner: `view/source.rs` `PaneTitle`, with `pane_style` from
 
 The title and the scene chip use the same `pane_style`, so they always
 match. Prefix: `⚙ ` prebake, `▷ ` replay, `▶ ` playing. A click focuses the
-pane.
+pane. A lower title resizes the rows. The three cells of a vertical divider
+resize the adjacent columns. Their arrows appear on hover and fade after
+the pointer leaves. The vertical rule stays visible. View > Resize pane
+keeps the arrows visible and uses arrows or `hjkl` to move the borders.
 
 ### 4.7 Editor pane
 
@@ -1555,6 +1566,9 @@ Errors and refusals:
   pointer. It does not move the keyboard.
 - A double press within 500 ms opens or selects all.
 - A drag on a fader or a rail moves it. Shift or Alt makes the move fine.
+- A docked panel shows its close mark only while its title is hovered. The
+  mark fades for two seconds after the pointer leaves. Clicking it uses the
+  panel's own close action. `app/panel_close.rs` owns the hover and hit test.
 - `app/mouse.rs` `press_left` and `scroll_wheel`, and
   `app/pointer_shape.rs` `pointer_shape_at`, test the surfaces in the order
   they are painted. Add a new surface to all three.

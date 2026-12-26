@@ -9,6 +9,32 @@
 
 use super::*;
 
+/// Direct pane gestures need an enhanced terminal key report. Plain Alt
+/// arrows belong to terminal pane navigation in several hosts.
+pub(super) fn pane_direction_chord(key: &KeyEvent) -> Option<(view::Toward, bool)> {
+    let swap = match key.modifiers {
+        modifiers if modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) => false,
+        modifiers
+            if modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+        {
+            true
+        }
+        _ => return None,
+    };
+    let direction = match key.code {
+        KeyCode::Left => view::Toward::Left,
+        KeyCode::Right => view::Toward::Right,
+        KeyCode::Up => view::Toward::Up,
+        KeyCode::Down => view::Toward::Down,
+        _ => return None,
+    };
+    Some((direction, swap))
+}
+
+pub(super) fn pane_dock_chord(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Enter && key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
 pub(super) fn scene_step_for_key(
     key: &KeyEvent,
     capabilities: KeyboardCapabilities,
@@ -624,6 +650,9 @@ impl App {
         self.note_pointer_shape_event(&terminal_event);
         self.follow_score_pointer(&terminal_event);
         self.follow_score_keys(&terminal_event);
+        if self.pane_gesture_event(&terminal_event) {
+            return Ok(());
+        }
         // A find prompt owns the keys before Vim mappings and every editor
         // command: a typed pattern is never a motion or an edit.
         if allow_modal_keys && self.route_find_event(&terminal_event)? {
@@ -1087,6 +1116,22 @@ impl App {
         )? {
             return Ok(true);
         }
+        if self.focus == Focus::Editor
+            && self.menu.is_none()
+            && self.help.is_none()
+            && let Some((direction, swap)) = pane_direction_chord(key)
+        {
+            self.apply_direct_pane_direction(direction, swap);
+            return Ok(true);
+        }
+        if self.focus == Focus::Editor
+            && self.menu.is_none()
+            && self.help.is_none()
+            && pane_dock_chord(key)
+        {
+            self.begin_docking();
+            return Ok(true);
+        }
         if self.focus == Focus::Timeline
             && !primary
             && !alt
@@ -1123,6 +1168,19 @@ impl App {
             return Ok(true);
         }
         Ok(self.alt_key_stays_with_panel(key, alt))
+    }
+
+    fn apply_direct_pane_direction(&mut self, direction: view::Toward, swap: bool) {
+        if swap {
+            self.swap_pane_toward(direction);
+        } else {
+            match direction {
+                view::Toward::Left => self.resize_pane_width(false),
+                view::Toward::Right => self.resize_pane_width(true),
+                view::Toward::Up => self.resize_pane_height(true),
+                view::Toward::Down => self.resize_pane_height(false),
+            }
+        }
     }
 
     /// An Alt key no chord took, over a panel that holds the keyboard. The
@@ -1777,6 +1835,20 @@ impl App {
             }
             return Ok(true);
         }
+        if self.menu.is_none()
+            && self.help.is_none()
+            && let Some((direction, swap)) = pane_direction_chord(key)
+        {
+            // Held resize arrows keep moving a border. A held swap arrow
+            // only swaps once, on its press.
+            if !swap {
+                self.apply_direct_pane_direction(direction, false);
+            }
+            return Ok(true);
+        }
+        if pane_dock_chord(key) {
+            return Ok(true);
+        }
         // A repeat keeps the same modified-arrow meaning as its press;
         // otherwise held Option+arrows fall through to caret navigation.
         // The Alt shortcuts ran on their press, and their repeats are no text.
@@ -2156,6 +2228,74 @@ mod tests {
                 }
             }
             assert_eq!(failures, 0, "{failures} panics with seed {seed}");
+        }
+    }
+
+    mod pane_direct_keys {
+        use crate::app::tests::support::{app_over, press};
+        use crate::app::*;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        #[test]
+        fn arrows_resize_and_swap_in_default_and_vim_modes() {
+            for vim in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut app = app_over(directory.path());
+                app.new_scene(false);
+                app.new_scene(false);
+                app.select_scene(0);
+                if vim {
+                    app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+                    app.sync_editor_keybindings();
+                }
+                let mut terminal = Terminal::new(TestBackend::new(150, 42)).unwrap();
+                let mut paint = |app: &mut App| {
+                    terminal
+                        .draw(|frame| app.paint_into(frame, Instant::now()).unwrap())
+                        .unwrap();
+                };
+                paint(&mut app);
+                app.open_pane();
+                app.open_pane();
+                paint(&mut app);
+                app.focus_pane(0);
+
+                let width = app.unzoomed_panes().areas[0].width;
+                press(
+                    &mut app,
+                    KeyCode::Right,
+                    KeyModifiers::CONTROL | KeyModifiers::ALT,
+                );
+                assert!(app.unzoomed_panes().areas[0].width > width, "vim={vim}");
+                press(
+                    &mut app,
+                    KeyCode::Left,
+                    KeyModifiers::CONTROL | KeyModifiers::ALT,
+                );
+                assert_eq!(app.unzoomed_panes().areas[0].width, width, "vim={vim}");
+
+                let source = app.panes[0].scene;
+                let target = app.panes[1].scene;
+                press(
+                    &mut app,
+                    KeyCode::Right,
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+                );
+                assert_eq!(app.panes[1].scene, source, "vim={vim}");
+                assert_eq!(app.panes[0].scene, target, "vim={vim}");
+                assert_eq!(app.panes.focused(), 1, "vim={vim}");
+
+                press(
+                    &mut app,
+                    KeyCode::Enter,
+                    KeyModifiers::CONTROL | KeyModifiers::ALT,
+                );
+                assert!(matches!(
+                    app.pane_keys,
+                    Some(crate::app::tabs::PaneKeys::Dock { .. })
+                ));
+                press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            }
         }
     }
 

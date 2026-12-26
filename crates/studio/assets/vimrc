@@ -30,6 +30,11 @@ nnoremap <C-w><C-l> <Action:pane-right>
 nnoremap <C-w><C-w> <Action:hop-pane>
 nnoremap <C-w>s <Action:open-pane>
 nnoremap <C-w>v <Action:open-pane>
+nnoremap <C-w>H <Action:move-tab-left>
+nnoremap <C-w>L <Action:move-tab-right>
+nnoremap <C-w>d <Action:dock-tab>
+nnoremap <C-w>r <Action:resize-pane>
+nnoremap <C-w>R <Action:swap-pane>
 nnoremap <C-w>q <Action:close-pane>
 nnoremap <C-w>c <Action:close-pane>
 nnoremap <C-w>= <Action:equal-panes>

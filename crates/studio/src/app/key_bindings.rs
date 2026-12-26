@@ -106,6 +106,11 @@ impl App {
                     | Do::Split
                     | Do::HopPane
                     | Do::OpenPane
+                    | Do::DockTab
+                    | Do::SwapPane
+                    | Do::MoveTabLeft
+                    | Do::MoveTabRight
+                    | Do::ResizePane
                     | Do::ClosePane
                     | Do::PaneLeft
                     | Do::PaneDown
@@ -254,6 +259,22 @@ impl App {
             }
             Do::OpenPane => {
                 self.open_pane();
+                Ok(true)
+            }
+            Do::MoveTabLeft | Do::MoveTabRight => {
+                self.step_tab(if action == Do::MoveTabLeft { -1 } else { 1 });
+                Ok(true)
+            }
+            Do::DockTab => {
+                self.begin_docking();
+                Ok(true)
+            }
+            Do::SwapPane => {
+                self.begin_pane_swap();
+                Ok(true)
+            }
+            Do::ResizePane => {
+                self.begin_pane_resize();
                 Ok(true)
             }
             Do::ClosePane => {

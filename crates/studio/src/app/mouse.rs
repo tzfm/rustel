@@ -34,6 +34,7 @@ pub(super) enum TextSurface {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Pointer {
     Editor,
+    Tab(tabs::TabGrab),
     Volume,
     /// Dragging a fader on the mixer panel's desk: the strip chosen at
     /// the press keeps the pointer, so a drag that wanders keeps driving
@@ -138,7 +139,8 @@ impl Pointer {
             Pointer::Knobs { rail } => rail.is_some(),
             #[cfg(feature = "hydra")]
             Pointer::GeneratorControl { .. } => true,
-            Pointer::MixerFader { .. }
+            Pointer::Tab(_)
+            | Pointer::MixerFader { .. }
             | Pointer::Slider { .. }
             | Pointer::TimelineBar { .. }
             | Pointer::PaneBorder(_)
@@ -190,7 +192,18 @@ impl App {
         // score's, the log's, the theme code's), so nothing this gesture
         // does can extend it. The wheel extends a live drag on purpose.
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            self.cancel_pane_keys();
             self.end_pointer_gesture();
+        }
+        if matches!(
+            mouse.kind,
+            MouseEventKind::Moved
+                | MouseEventKind::Down(MouseButton::Left)
+                | MouseEventKind::Drag(MouseButton::Left)
+                | MouseEventKind::Up(MouseButton::Left)
+        ) {
+            self.track_pane_divider_hover(x, y, Instant::now());
+            self.track_dock_close_hover(x, y, Instant::now());
         }
         // A prompt is a popover: it owns the pointer until it is gone. A
         // press outside it is the press that puts it away, and the wheel
@@ -349,6 +362,9 @@ impl App {
         {
             return Ok(true);
         }
+        if self.click_dock_close(x, y) {
+            return Ok(true);
+        }
         // Reference can overlap Settings and the other sheets. If
         // it was raised later, it owns every shared cell before an
         // underlying row gets a chance to react or take focus.
@@ -425,9 +441,7 @@ impl App {
             return Ok(true);
         }
         if within(self.regions.scenes, x, y) {
-            if let Some(index) = self.scene_chip_at(x, y) {
-                self.select_scene(index);
-            }
+            self.press_tab(x, y);
             return Ok(true);
         }
         if let Some((orbit, pair)) = self.orbit_chip_at(x, y) {
@@ -507,6 +521,10 @@ impl App {
     /// surface took the drag; false passes it on to the score's editor.
     fn drag_pointer(&mut self, mouse: MouseEvent, x: u16, y: u16) -> bool {
         match self.pointer.clone() {
+            Some(Pointer::Tab(grab)) => {
+                self.drag_tab(grab, x, y);
+                true
+            }
             Some(Pointer::Volume) => {
                 self.drag_volume(x, y);
                 true
@@ -596,6 +614,10 @@ impl App {
     /// editor.
     fn release_pointer(&mut self, mouse: MouseEvent, x: u16, y: u16) -> bool {
         let released = self.pointer.take();
+        if let Some(Pointer::Tab(grab)) = released {
+            self.release_tab(grab, x, y);
+            return true;
+        }
         if let Some(Pointer::MixerFader {
             scene,
             call_from,
@@ -687,6 +709,10 @@ impl App {
     /// theme code. The wheel extends a live drag, so a drag whose release
     /// goes elsewhere or never comes must end here.
     pub(super) fn end_pointer_gesture(&mut self) {
+        if matches!(self.pointer, Some(Pointer::Tab(_))) {
+            self.tab_slide = None;
+            self.dirty_frame = true;
+        }
         self.pointer = None;
         self.fine_drag.release();
         for scene in self.scenes.scenes_mut() {

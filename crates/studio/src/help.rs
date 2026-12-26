@@ -694,16 +694,36 @@ fn shortcut_rows_with_keybinds(
             "split: the caret to the next pane",
         ),
         HelpRow::new(
-            shortcut_or_menu(keybinds, BindAction::OpenPane, "View > Another pane"),
-            "open another pane, up to 16",
+            shortcut_or_menu(keybinds, BindAction::OpenPane, "View > Add pane"),
+            "show the next hidden scene or create a scene",
         ),
         HelpRow::new(
             shortcut_or_menu(keybinds, BindAction::ZoomPane, "View > Full-size pane"),
             "split: the focused pane fills the room, or every pane comes back",
         ),
         HelpRow::new(
-            "drag a pane's left edge or a bottom title",
-            "split: move the border; View > Equal panes evens them",
+            shortcut_or_menu(keybinds, BindAction::ResizePane, "View > Resize pane"),
+            "use arrows or hjkl, or drag a divider or bottom title",
+        ),
+        HelpRow::new(
+            "Ctrl+Alt+arrows",
+            "resize the focused pane; add Shift to swap with the next pane",
+        ),
+        HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::SwapPane, "View > Swap with pane"),
+            "Tab or arrows pick a destination pane; Enter swaps",
+        ),
+        HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::DockTab, "Ctrl+Alt+Enter"),
+            "Tab picks a pane, arrows pick a side, Space picks the center, Enter docks",
+        ),
+        HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::MoveTabLeft, "Scene > Move tab left"),
+            "move the tab one place left",
+        ),
+        HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::MoveTabRight, "Scene > Move tab right"),
+            "move the tab one place right",
         ),
         HelpRow::new(
             hint(BindAction::FocusPanels),

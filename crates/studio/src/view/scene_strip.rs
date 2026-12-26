@@ -1,13 +1,105 @@
 use super::*;
 
-/// How many chips are off each end of the strip, and where the ones on it
-/// land. Rendering and hit-testing both read this, so a chip is clickable
-/// exactly where it is drawn.
+/// Where the chips rest and how many are off each end of the strip.
 pub struct SceneStripLayout {
     pub hits: Vec<Rect>,
     /// Chips before the first one drawn, and after the last.
     pub before: usize,
     pub after: usize,
+}
+
+impl SceneStripLayout {
+    fn visible(&self, index: usize) -> Option<Rect> {
+        self.hits.get(index).copied().filter(|hit| !hit.is_empty())
+    }
+
+    /// Cross a neighbour's original midpoint to displace it. Its animation
+    /// must never change the drop target under a stationary pointer.
+    pub(crate) fn drop_index(&self, from: usize, x: u16) -> Option<usize> {
+        self.visible(from)?;
+        let mut target = from;
+        for (index, hit) in self.hits.iter().enumerate() {
+            if hit.is_empty() {
+                continue;
+            }
+            let middle = hit.x + hit.width / 2;
+            if index < from && x <= middle {
+                return Some(index);
+            }
+            if index > from && x >= middle {
+                target = index;
+            }
+        }
+        Some(target)
+    }
+}
+
+/// One frame of a drag preview or a keyboard move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabSlide {
+    /// The original slot of the tab.
+    pub from: usize,
+    /// The previous drop target, initially the original slot.
+    pub previous: usize,
+    /// The new slot of the tab.
+    pub to: usize,
+    /// Linear progress from zero to one.
+    pub progress: f32,
+    /// The held tab's left column during a drag. A keyboard move has
+    /// already changed the chip order and leaves this empty.
+    pub grab_x: Option<u16>,
+}
+
+impl TabSlide {
+    /// Move only this frame's rectangles. Paint the moving chip last.
+    fn place(self, layout: &mut SceneStripLayout) -> Option<usize> {
+        let held = if self.grab_x.is_some() {
+            self.from
+        } else {
+            self.to
+        };
+        let tab = layout.visible(held)?;
+        let previous = layout.visible(self.previous)?;
+        layout.visible(self.to)?;
+        let hits = &mut layout.hits;
+
+        let t = 1.0 - (1.0 - self.progress.clamp(0.0, 1.0)).powi(2);
+        let glide = |start: u16, end: u16| {
+            (f32::from(start) + t * (f32::from(end) - f32::from(start))).round() as u16
+        };
+        hits[held].x = if let Some(x) = self.grab_x {
+            let left = hits.iter().find(|hit| !hit.is_empty())?.x;
+            let right = hits.iter().rfind(|hit| !hit.is_empty())?.right();
+            x.clamp(left, right - tab.width)
+        } else {
+            let start = if self.previous > held {
+                previous.right() - tab.width
+            } else {
+                previous.x
+            };
+            glide(start, tab.x)
+        };
+
+        // Every crossed neighbour moves by the width of the held tab,
+        // even when the neighbours have different widths.
+        let distance = tab.width + STRIP_SEPARATOR;
+        for (index, hit) in hits.iter_mut().enumerate() {
+            if hit.is_empty() || index == held {
+                continue;
+            }
+            let at = |slot| {
+                if held < index && index <= slot {
+                    hit.x - distance
+                } else if slot <= index && index < held {
+                    hit.x + distance
+                } else {
+                    hit.x
+                }
+            };
+            hit.x = glide(at(self.previous), at(self.to));
+        }
+        Some(held)
+    }
 }
 
 /// Columns kept at each end for the `‹2` and `3›` counters.
@@ -72,7 +164,7 @@ pub fn scene_strip_layout(area: Rect, chips: &[SceneChip]) -> SceneStripLayout {
         let mut x = area.x.saturating_add(1).saturating_add(left);
         let mut last = first;
         for (index, width) in widths.iter().enumerate().skip(first) {
-            if x.saturating_add(*width) > area.right().saturating_sub(right) {
+            if *width > area.right().saturating_sub(right).saturating_sub(x) {
                 break;
             }
             hits[index] = Rect::new(x, area.y, *width, 1);
@@ -187,6 +279,7 @@ pub(super) struct SceneStrip<'a> {
     pub keybinds: &'a crate::keybinds::Keybinds,
     pub(super) chips: &'a [SceneChip],
     pub(super) mode: &'a SceneStripMode,
+    pub(super) slide: Option<TabSlide>,
     pub(super) split: bool,
     pub(super) capabilities: KeyboardCapabilities,
     pub(super) theme: &'a Theme,
@@ -218,11 +311,13 @@ impl Widget for SceneStrip<'_> {
             );
         }
         let area = Rect::new(area.x, area.y, area.width, 1);
+        let mut layout = scene_strip_layout(area, self.chips);
+        let moving = self.slide.and_then(|slide| slide.place(&mut layout));
         let SceneStripLayout {
             hits,
             before,
             after,
-        } = scene_strip_layout(area, self.chips);
+        } = layout;
         // What is off each end, said rather than left to be discovered.
         // The counters sit in the muted colour so they read as chrome
         // beside the chips rather than as another scene.
@@ -237,15 +332,35 @@ impl Widget for SceneStrip<'_> {
                 .saturating_sub(UnicodeWidthStr::width(text.as_str()) as u16);
             buffer.set_stringn(at, area.y, text, 3, counter);
         }
-        let mut preceding_chip = false;
-        for (index, (chip, hit)) in self.chips.iter().zip(&hits).enumerate() {
+        let mut preceding = None;
+        let order = (0..hits.len())
+            .filter(|&index| Some(index) != moving)
+            .chain(moving);
+        for index in order {
+            let chip = &self.chips[index];
+            let hit = hits[index];
             if hit.is_empty() {
                 continue;
             }
-            if preceding_chip {
-                buffer.set_string(hit.x - STRIP_SEPARATOR, hit.y, "│", counter);
+            let separator = hit.x.saturating_sub(STRIP_SEPARATOR);
+            let adjacent = if moving == Some(index) {
+                // A wide character underneath can straddle the left edge.
+                let mut cover = hit;
+                if hit.x > area.x && buffer[(separator, hit.y)].symbol().width() > 1 {
+                    cover.x -= 1;
+                    cover.width += 1;
+                }
+                clear_surface(buffer, cover, counter);
+                hits.iter()
+                    .any(|other| !other.is_empty() && other.right() == separator)
+            } else {
+                preceding == Some(separator)
+                    || moving.is_some_and(|held| hits[held].right() == separator)
+            };
+            if adjacent {
+                buffer.set_string(separator, hit.y, "│", counter);
             }
-            preceding_chip = true;
+            preceding = Some(hit.right());
             let renaming = match self.mode {
                 SceneStripMode::Renaming(draft) if chip.current => Some(draft.as_str()),
                 _ => None,
@@ -522,6 +637,7 @@ mod tests {
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Idle,
+            slide: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -559,6 +675,7 @@ mod tests {
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Renaming("dr".into()),
+            slide: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -572,17 +689,141 @@ mod tests {
     /// Draw the strip and say where each chip landed.
     fn drawn(theme: &Theme, chips: &[SceneChip]) -> (Buffer, Vec<Rect>) {
         let area = Rect::new(0, 1, 120, 1);
+        (
+            draw_strip(theme, chips, area, None),
+            scene_strip_hits(area, chips),
+        )
+    }
+
+    fn draw_strip(
+        theme: &Theme,
+        chips: &[SceneChip],
+        area: Rect,
+        slide: Option<TabSlide>,
+    ) -> Buffer {
         let mut buffer = Buffer::empty(area);
         SceneStrip {
             keybinds: &crate::keybinds::Keybinds::default(),
             chips,
             mode: &SceneStripMode::Idle,
+            slide,
             split: true,
             capabilities: KeyboardCapabilities::enhanced(),
             theme,
         }
         .render(area, &mut buffer);
-        (buffer, scene_strip_hits(area, chips))
+        buffer
+    }
+
+    #[test]
+    fn a_drag_slides_neighbours_without_moving_their_drop_thresholds() {
+        let theme = theme();
+        let area = Rect::new(3, 1, 60, 1);
+        let chips = [
+            strip_chip("A", true),
+            strip_chip("lead 音楽", false),
+            strip_chip("B", false),
+        ];
+        let layout = scene_strip_layout(area, &chips);
+        let middle = layout.hits[1].x + layout.hits[1].width / 2;
+        assert_eq!(layout.drop_index(0, middle - 1), Some(0));
+        assert_eq!(layout.drop_index(0, middle), Some(1));
+        assert_eq!(layout.drop_index(2, middle + 1), Some(2));
+        assert_eq!(layout.drop_index(2, middle), Some(1));
+
+        let slide = TabSlide {
+            from: 0,
+            previous: 0,
+            to: 2,
+            progress: 0.0,
+            grab_x: Some(layout.hits[2].x),
+        };
+        let draw = |slide| draw_strip(&theme, &chips, area, Some(slide));
+        let name_x = |progress| {
+            let row = draw(TabSlide { progress, ..slide });
+            assert!(text_of(&row).contains("1 A"));
+            row.content
+                .iter()
+                .position(|cell| cell.symbol() == "l")
+                .unwrap()
+        };
+        assert!(name_x(0.0) > name_x(0.5));
+        assert!(name_x(0.5) > name_x(1.0));
+        assert_eq!(name_x(1.0), usize::from(layout.hits[0].x + 3 - area.x));
+        assert_eq!(
+            draw(TabSlide {
+                progress: 1.0,
+                ..slide
+            }),
+            draw(TabSlide {
+                previous: 2,
+                to: 1,
+                ..slide
+            })
+        );
+        let x = layout.hits[1].right() - 2;
+        let over_wide = draw(TabSlide {
+            grab_x: Some(x),
+            ..slide
+        });
+        assert_eq!(over_wide[(x - 1, area.y)].symbol(), " ");
+        assert_eq!(over_wide[(x, area.y)].bg, theme.pane_colour(0));
+    }
+
+    #[test]
+    fn keyboard_moves_slide_the_focused_tab_over_its_neighbour() {
+        let theme = theme();
+        let area = Rect::new(0, 0, 60, 1);
+        let chips = [strip_chip("long name", true), strip_chip("B", false)];
+        let draw = |progress| {
+            draw_strip(
+                &theme,
+                &chips,
+                area,
+                Some(TabSlide {
+                    from: 1,
+                    previous: 1,
+                    to: 0,
+                    progress,
+                    grab_x: None,
+                }),
+            )
+        };
+        let start = text_of(&draw(0.0));
+        assert!(start.contains("2 B │ 1 long name"), "{start}");
+        let middle = draw(0.5);
+        assert!(text_of(&middle).contains("1 long name"));
+        assert_ne!(middle, draw(0.0));
+        assert_ne!(middle, draw(1.0));
+        assert_eq!(draw(1.0), draw_strip(&theme, &chips, area, None));
+    }
+
+    #[test]
+    fn a_drag_stays_between_the_overflow_counters() {
+        let theme = theme();
+        let area = Rect::new(4, 3, 38, 2);
+        let chips: Vec<_> = (0..16).map(|i| strip_chip("tab", i == 7)).collect();
+        let layout = scene_strip_layout(area, &chips);
+        assert!(layout.before > 0 && layout.after > 0);
+        let last = chips.len() - layout.after - 1;
+        assert_eq!(layout.drop_index(0, area.x), None);
+        assert_eq!(layout.drop_index(7, 0), Some(layout.before));
+        assert_eq!(layout.drop_index(7, u16::MAX), Some(last));
+        let slide = TabSlide {
+            from: 7,
+            previous: 7,
+            to: layout.before,
+            progress: 1.0,
+            grab_x: Some(0),
+        };
+        let row = draw_strip(&theme, &chips, area, Some(slide));
+        let text = text_of(&row);
+        assert!(
+            text.starts_with(&format!("‹{}   8 tab", layout.before)),
+            "{text}"
+        );
+        assert!(text.contains(&format!("{}›", layout.after)), "{text}");
+        assert_eq!(row[(area.x, area.y + 1)].symbol(), "─");
     }
 
     /// A pane keeps its colour whichever pane has the caret: the first is the
@@ -645,6 +886,8 @@ mod tests {
             PaneTitle {
                 index: pane,
                 hidden: 0,
+                row_grip: false,
+                row_grip_strength: 0.0,
                 name: "scene",
                 dirty: false,
                 playing: false,
@@ -696,6 +939,7 @@ mod tests {
                 keybinds: &crate::keybinds::Keybinds::default(),
                 chips: &chips,
                 mode: &SceneStripMode::Idle,
+                slide: None,
                 split: false,
                 capabilities: KeyboardCapabilities::enhanced(),
                 theme: &theme,
@@ -777,6 +1021,7 @@ mod tests {
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Idle,
+            slide: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -838,6 +1083,7 @@ mod tests {
             keybinds: &bindings,
             chips: &chips,
             mode: &SceneStripMode::Idle,
+            slide: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -869,6 +1115,7 @@ mod tests {
             keybinds: &bindings,
             chips: &chips,
             mode: &SceneStripMode::Idle,
+            slide: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -921,6 +1168,7 @@ mod tests {
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Idle,
+            slide: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,

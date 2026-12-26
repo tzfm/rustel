@@ -83,6 +83,7 @@ pub(crate) use header::launch_chip;
 pub use header::loading_line_colour;
 pub use header::warning_badge_at;
 pub use scene_strip::SceneStripLayout;
+pub use scene_strip::TabSlide;
 pub use scene_strip::scene_strip_hits;
 pub use scene_strip::scene_strip_layout;
 #[cfg(feature = "hydra")]
@@ -172,6 +173,8 @@ pub struct SliderChip {
 pub struct Decorations<'a> {
     /// User caret shape, before any explicit theme override.
     pub caret_shape: super::terminal::CaretShape,
+    /// A remote pane whose target this Studio does not parse.
+    pub plain_text: bool,
     /// Ranges of events sounding right now.
     pub active: &'a [SourceMark],
     /// Mini-notation spans of the evaluated generation.
@@ -408,6 +411,8 @@ pub struct StudioChrome<'a> {
     pub replay: bool,
     /// Compact shared-session indicator for the active scene, if attached.
     pub collab_label: Option<String>,
+    /// The current Flok pane's target and whether Studio plays it.
+    pub collab_target: Option<(&'a str, bool)>,
     /// The room the set panel's selected score is in.
     pub set_room: Option<super::set_panel::RoomDetails>,
     /// Active `.strudel` scene uses Rustel-only extensions (`rustel` dialect pill).
@@ -754,12 +759,15 @@ impl<'a> StudioView<'a> {
             #[cfg(feature = "hydra")]
             snippet_preview_status: None,
             panes,
+            divider_grips: [0.0; MAX_PANES],
+            row_grips: [0.0; MAX_PANES],
             visual,
             devices,
             scanning: false,
             panel: None,
             scenes: &[],
             strip_mode: &SceneStripMode::Idle,
+            tab_slide: None,
             reference: None,
             log: None,
             jobs: None,
@@ -838,6 +846,10 @@ pub struct SnippetPreviewStatus {
 pub struct StudioView<'a> {
     /// The panes on screen, in pane order.
     pub panes: Vec<PaneView<'a>>,
+    /// Visibility of each pane's resize grip, from hidden to fully lit.
+    pub divider_grips: [f32; MAX_PANES],
+    /// Visibility of each lower-row resize grip, from hidden to fully lit.
+    pub row_grips: [f32; MAX_PANES],
     /// Whether overflowing editor panes draw their scrollbars.
     pub show_scrollbars: bool,
     pub visual: &'a VisualState,
@@ -899,6 +911,8 @@ pub struct StudioView<'a> {
     /// The library still has manifests on the way.
     pub library_loading: bool,
     pub strip_mode: &'a SceneStripMode,
+    /// The tab under the pointer or settling after a keyboard move.
+    pub tab_slide: Option<TabSlide>,
     /// The reference column, when it is open.
     /// The open column, and whether an anchored completion is typing into
     /// it without Insert.
@@ -1155,6 +1169,7 @@ pub fn render(
                 keybinds: chrome.keybinds,
                 chips: view.scenes,
                 mode: view.strip_mode,
+                slide: view.tab_slide,
                 split: view.panes.len() > 1,
                 capabilities: chrome.capabilities,
                 theme,
@@ -1164,14 +1179,23 @@ pub fn render(
     }
     let mut cursor = None;
     for pane in &view.panes {
-        let Some(&region) = layout.panes.get(pane.index) else {
+        let Some(region) = layout.panes.get(pane.index) else {
             continue;
         };
+        draw_pane_divider(
+            frame.buffer_mut(),
+            layout,
+            region,
+            theme,
+            view.divider_grips[pane.index],
+        );
         if !region.title.is_empty() {
             frame.render_widget(
                 PaneTitle {
                     index: pane.index,
                     hidden: if pane.focused { layout.hidden_panes } else { 0 },
+                    row_grip: !layout.row_border(region).is_empty(),
+                    row_grip_strength: view.row_grips[pane.index],
                     name: &pane.name,
                     dirty: pane.dirty,
                     playing: pane.playing,
@@ -1866,6 +1890,27 @@ pub(crate) fn draw_border(buffer: &mut Buffer, area: Rect, style: Style) {
     }
 }
 
+/// A remote target's short label in tabs and pane titles.
+pub(crate) fn collab_kind_label(kind: &str) -> String {
+    let clean: String = kind
+        .chars()
+        .filter(|ch| {
+            !ch.is_control()
+                && !matches!(
+                    *ch,
+                    '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}' | '\u{feff}'
+                )
+        })
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        "unknown".into()
+    } else {
+        ellipsize(clean, 24)
+    }
+}
+
 /// Shortens `text` to `max_width` cells, ending with a single-cell ellipsis
 /// when it does not already fit. Cuts on display width, never on byte or
 /// char count, so a wide character is never split in two; a string that
@@ -2116,6 +2161,7 @@ mod tests {
             build_features: &[],
             replay: false,
             collab_label: None,
+            collab_target: None,
             set_room: None,
             rustel_dialect: false,
             web_compat: false,
@@ -3077,14 +3123,19 @@ mod tests {
         let [left, right, ..] = layout.panes;
         assert_eq!(layout.menu, Rect::new(0, 0, 160, 1));
         assert_eq!(left.title, Rect::new(0, 4, 80, 1));
-        assert_eq!(right.title, Rect::new(80, 4, 80, 1));
+        assert!(left.divider().is_empty());
+        assert_eq!(right.divider(), Rect::new(80, 4, 3, right.area.height));
+        assert_eq!(right.title, Rect::new(83, 4, 77, 1));
         assert_eq!(left.editor.y, 5);
         assert_eq!(
             left.editor.width + left.minimap.width + left.scrollbar.width,
             80
         );
         assert_eq!(
-            right.editor.width + right.minimap.width + right.scrollbar.width,
+            right.divider().width
+                + right.editor.width
+                + right.minimap.width
+                + right.scrollbar.width,
             80
         );
         assert_eq!(
@@ -3140,6 +3191,7 @@ mod tests {
         assert_eq!(
             split.panes[0].editor.width
                 + split.panes[0].minimap.width
+                + split.panes[1].divider().width
                 + split.panes[1].editor.width
                 + split.panes[1].minimap.width
                 + split.reference.width,
@@ -3191,10 +3243,12 @@ mod tests {
         assert_eq!(layout.panes[0].editor.x, area.x);
         assert_eq!(layout.panes[0].editor.y, area.y);
         assert_eq!(layout.panes[0].editor.height, area.height);
-        assert_eq!(layout.panes[1].editor.x, layout.panes[0].editor.right());
+        let divider = layout.panes[1].divider();
+        assert_eq!(divider.x, layout.panes[0].editor.right());
+        assert_eq!(divider.right(), layout.panes[1].editor.x);
         assert_eq!(layout.panes[1].editor.right(), area.right());
         assert_eq!(
-            layout.panes[0].editor.width + layout.panes[1].editor.width,
+            layout.panes[0].editor.width + divider.width + layout.panes[1].editor.width,
             area.width
         );
         assert!(layout.panes[0].minimap.is_empty(), "no minimap in zen");
@@ -3685,6 +3739,14 @@ mod tests {
         let titles = row(layout.panes[0].title.y);
         assert!(titles.contains("▶ intro"), "{titles}");
         assert!(titles.contains("drop ●"), "{titles}");
+        let divider = layout.panes[1].divider();
+        let middle = divider.x + 1;
+        for y in divider.y..divider.bottom() {
+            assert_eq!(buffer[(middle, y)].symbol(), "│", "divider row {y}");
+        }
+        let grip = |x: u16| buffer[(x, divider.y + divider.height / 2)].symbol();
+        assert_eq!(grip(divider.x), " ");
+        assert_eq!(grip(middle + 1), " ");
         assert!(
             !titles.contains("plays"),
             "a title does not play its scene: {titles}"

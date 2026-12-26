@@ -233,6 +233,10 @@ pub trait CollabProtocol: Sync {
     fn name(&self) -> &'static str;
     /// The most panes a session of this protocol holds.
     fn max_panes(&self) -> usize;
+    /// Where a new pane belongs among the others. By default panes stay in arrival order.
+    fn pane_order(&self, _left: &str, _right: &str) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
     /// A room name nobody else is likely to have picked.
     fn new_room(&self) -> String;
     /// Whether `room`, a name or a link, names a room on `server`.

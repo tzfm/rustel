@@ -59,7 +59,8 @@ impl App {
             Pointer::GeneratorControl { .. } | Pointer::SnippetCodeScroll { .. } => {
                 Some(SHAPE_GRABBING)
             }
-            Pointer::Volume
+            Pointer::Tab(_)
+            | Pointer::Volume
             | Pointer::PreviewVolume
             | Pointer::Minimap { .. }
             | Pointer::Scrollbar
@@ -245,6 +246,9 @@ impl App {
             if panel.add_sheet_contains(self.frame, x, y) {
                 return DEFAULT;
             }
+        }
+        if self.dock_close_hit(x, y) {
+            return POINTER;
         }
         // The reference over the sheets when it was raised after them.
         if self.reference_on_top()

@@ -24,15 +24,48 @@ pub(crate) fn gutter_width(editor: &Editor, numbered: bool) -> u16 {
     digits.saturating_add(2).clamp(4, 8)
 }
 
-/// The name row over a pane in a grid: which scene it shows, whether it
-/// is the sounding one, and whether the caret is here. Titles focus their
-/// pane, and that is all they do: no click plays a scene. A pad does, and so
-/// does an update.
+/// The center rule stays visible on terminals that cannot change the pointer.
+/// Hover lights the arrows, which fade after the pointer leaves.
+/// A partial grid keeps the rule but has no movable borders.
+pub(super) fn draw_pane_divider(
+    buffer: &mut Buffer,
+    layout: &StudioRegions,
+    pane: &PaneRegion,
+    theme: &Theme,
+    strength: f32,
+) {
+    let area = pane.divider();
+    if area.is_empty() {
+        return;
+    }
+    let strength = strength.clamp(0.0, 1.0);
+    let rule = mix(
+        mix(theme.rule, theme.background, 0.2),
+        theme.muted,
+        strength * 0.35,
+    );
+    let middle = area.x + area.width / 2;
+    for y in area.y..area.bottom() {
+        if let Some(cell) = buffer.cell_mut((middle, y)) {
+            cell.set_symbol("│").set_fg(rule);
+        }
+    }
+    if layout.can_resize_panes() && strength > 0.0 {
+        let y = area.y + area.height / 2;
+        let style = Style::default().fg(mix(theme.background, theme.muted, strength));
+        buffer.set_string(area.x, y, crate::terminal::symbol("‹"), style);
+        buffer.set_string(area.right() - 1, y, crate::terminal::symbol("›"), style);
+    }
+}
+
+/// A title names and focuses a pane. Dragging a lower title resizes the rows.
 pub(super) struct PaneTitle<'a> {
     /// Which pane this is: it sets the colour, the same whoever has the caret.
     pub(super) index: usize,
     /// Panes off screen, said at the right edge as `+3 hidden`.
     pub(super) hidden: usize,
+    pub(super) row_grip: bool,
+    pub(super) row_grip_strength: f32,
     pub(super) name: &'a str,
     pub(super) dirty: bool,
     pub(super) playing: bool,
@@ -76,7 +109,18 @@ impl Widget for PaneTitle<'_> {
             theme.pane_colour(self.index)
         };
         let style = pane_style(theme, colour, self.focused);
-        let (end, _) = buffer.set_stringn(area.x, area.y, text, usize::from(area.width), style);
+        let mut width = area.width;
+        if self.row_grip && width >= 4 {
+            // Leave one space on each side of the two arrows.
+            width -= 4;
+            let strength = self.row_grip_strength.clamp(0.0, 1.0);
+            if strength > 0.0 {
+                let grip = Style::default().fg(mix(theme.surface, theme.muted, strength));
+                buffer.set_string(area.right() - 3, area.y, crate::terminal::symbol("▲"), grip);
+                buffer.set_string(area.right() - 2, area.y, crate::terminal::symbol("▼"), grip);
+            }
+        }
+        let (end, _) = buffer.set_stringn(area.x, area.y, text, usize::from(width), style);
         if self.hidden > 0 {
             let note = format!("+{} hidden ", self.hidden);
             let width = UnicodeWidthStr::width(note.as_str()) as u16;
@@ -284,7 +328,11 @@ impl Widget for EditorPane<'_> {
                     &decorations,
                     self.decorations.sliders,
                     theme,
-                    row_tokens_for(self.editor.document(), row, self.language),
+                    if self.decorations.plain_text {
+                        vec![Token::Text; row.cells.len()]
+                    } else {
+                        row_tokens_for(self.editor.document(), row, self.language)
+                    },
                 ),
                 ScreenRow::Virtual(row) => {
                     let entry = virtual_groups.entry(row.id.as_ref()).or_insert((

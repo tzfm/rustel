@@ -615,6 +615,12 @@ impl App {
         }
     }
 
+    /// The Flok target of a pane and whether Studio can play it.
+    pub(super) fn collab_target(&self, scene: SceneId) -> Option<(&str, bool)> {
+        let pane = self.collab.as_ref()?.pane_of(scene)?;
+        Some((&pane.kind, pane.language.is_some()))
+    }
+
     /// Centralized capability policy for the active scene.
     pub(super) fn current_scene_capabilities(&self) -> SceneCapabilities {
         self.scene_capabilities(self.scenes.current().id)
@@ -952,7 +958,7 @@ impl App {
     pub(super) fn set_panel_room(&self) -> Option<crate::set_panel::RoomDetails> {
         let id = self.set_panel.as_ref()?.selected_file()?.open?;
         let view = self.collab.as_ref()?;
-        view.pane_of(id)?;
+        let pane = view.pane_of(id)?;
         let session = &view.session;
         let mut summary = vec![view.server.clone()];
         summary.push(match session.status() {
@@ -960,6 +966,10 @@ impl App {
             CollabStatus::Connected => "connected".to_owned(),
             CollabStatus::Reconnecting(_) => "reconnecting…".to_owned(),
         });
+        summary.push(pane.kind.clone());
+        if pane.language.is_none() {
+            summary.push("edit and sync only".into());
+        }
         summary.extend(
             session
                 .details()
@@ -1679,6 +1689,9 @@ impl App {
         if view.index_of(&pane).is_some() {
             return;
         }
+        let at = view
+            .panes
+            .partition_point(|entry| view.protocol.pane_order(&entry.pane, &pane).is_le());
         let name = format!("pane {pane}");
         // A pane Studio does not play still keeps its text in a file.
         let file_language = language.unwrap_or_default();
@@ -1687,7 +1700,7 @@ impl App {
                 let (folder, hosting) = (folder.clone(), *hosting);
                 self.open_collab_set(&folder, &name, text, file_language, hosting)
             }
-            Stage::InSet => self.add_pane_scene(&name, text, file_language),
+            Stage::InSet => self.add_pane_scene(&name, text, file_language, at),
         };
         let Some(scene) = scene else {
             return;
@@ -1701,16 +1714,19 @@ impl App {
         let Some(view) = self.collab.as_mut() else {
             return;
         };
-        view.panes.push(PaneScene {
-            pane,
-            scene,
-            kind,
-            language,
-            pushed: Some(pushed),
-            heard: None,
-            played: None,
-            evaluated: false,
-        });
+        view.panes.insert(
+            at,
+            PaneScene {
+                pane,
+                scene,
+                kind,
+                language,
+                pushed: Some(pushed),
+                heard: None,
+                played: None,
+                evaluated: false,
+            },
+        );
         if std::mem::take(&mut view.adding)
             && let Some(index) = self.scenes.index_of(scene)
         {
@@ -1777,24 +1793,34 @@ impl App {
         Some(self.scenes.current().id)
     }
 
-    /// A pane after the first: a scene after the last pane's, written to
-    /// the set's folder. The scene on screen stays on screen.
-    fn add_pane_scene(&mut self, name: &str, text: &str, language: Language) -> Option<SceneId> {
+    /// A new pane joins the layout without taking the local caret.
+    fn add_pane_scene(
+        &mut self,
+        name: &str,
+        text: &str,
+        language: Language,
+        at: usize,
+    ) -> Option<SceneId> {
+        // Insert before the next neighbour in each view. Leave the local
+        // tab order alone and keep panes the player closed off screen.
+        let following = &self.collab.as_ref()?.panes[at..];
+        let tab = following
+            .first()
+            .and_then(|entry| self.scenes.index_of(entry.scene))
+            .unwrap_or_else(|| self.scenes.score_count());
+        let slot = following
+            .iter()
+            .find_map(|entry| self.panes.position(entry.scene))
+            .unwrap_or(self.panes.len());
         let current = self.scenes.current().id;
-        let last = self
-            .collab
-            .as_ref()
-            .and_then(|view| view.panes.last())
-            .and_then(|pane| self.scenes.index_of(pane.scene));
-        if let Some(last) = last {
-            self.scenes.select(last);
-        }
-        let created = self.scenes.create_named(name, text, language);
-        if let Some(index) = self.scenes.index_of(current) {
-            self.scenes.select(index);
-        }
-        match created {
+        match self.scenes.create_named(name, text, language) {
             Ok(id) => {
+                self.scenes.move_tab(self.scenes.current_index(), tab);
+                if let Some(index) = self.scenes.index_of(current) {
+                    self.scenes.select(index);
+                }
+                self.end_pointer_gesture();
+                self.panes.insert(slot, id);
                 self.reconcile_panes();
                 self.persist_manifest();
                 Some(id)
@@ -1829,6 +1855,17 @@ impl App {
             entry.heard = None;
             entry.played = None;
             entry.evaluated = false;
+        }
+        self.dirty_frame = true;
+        if language.is_none() {
+            self.lint.remove(&scene);
+            self.disarm_slider_for_scene(scene);
+            if self.live_sliders.remove(&scene).is_some() {
+                self.sync_scene_pins(scene);
+                self.rebuild_slider_spans();
+            }
+        }
+        if stopped_playing {
             self.withdraw_launches_of(scene);
             self.queue_remove_part(scene);
             return;
@@ -1840,6 +1877,10 @@ impl App {
                 .is_some_and(|scene| scene.language() != language)
         {
             self.set_language_of(scene, language);
+        }
+        if language.is_some() && self.scenes.current().id == scene {
+            self.lint_pending = true;
+            self.submit_lint();
         }
     }
 
@@ -1869,6 +1910,13 @@ impl App {
         match self.scenes.delete_scene(scene) {
             Ok(_) => {
                 self.forget_scene(scene);
+                if let Some(slot) = self.panes.position(scene) {
+                    self.panes.remove(slot);
+                    let focused = self.panes[self.panes.focused()].scene;
+                    if let Some(index) = self.scenes.index_of(focused) {
+                        self.scenes.select(index);
+                    }
+                }
                 self.reconcile_panes();
                 self.land_on_current_scene();
                 self.persist_manifest();
@@ -2208,6 +2256,14 @@ impl App {
             self.dirty_frame = true;
             return;
         }
+        self.add_shared_pane();
+    }
+
+    /// Add pane explicitly asks for another pane, even in a blank room.
+    pub(super) fn add_shared_pane(&mut self) {
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
         let most = view.protocol.max_panes();
         if view.panes.len() >= most {
             self.status = format!("{most} panes, the most a session holds");
@@ -2377,7 +2433,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::Terminal;
@@ -2388,8 +2444,8 @@ mod tests {
     use ratatui::widgets::Widget;
     use rustel_transpiler::Language;
 
-    use crate::app::SetPrompt;
     use crate::app::tests::support::{app_over, press};
+    use crate::app::{LiveSliderSet, SetPrompt};
     use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Peer};
     use crate::editor::{ByteOffset, Edit, EditOrigin, HistoryMoment, Transaction};
     use crate::menu::MenuAction;
@@ -2795,6 +2851,68 @@ mod tests {
     }
 
     #[test]
+    fn joined_and_live_panes_share_the_editor_without_taking_the_caret() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = attach(&mut app, dir.path(), CollabDialect::Strudel, vec![], false);
+        room.push(CollabEvent::Joined {
+            focus: Some("10".into()),
+        });
+        room.push(pane("1", Some(Language::Strudel), "// left"));
+        room.push(pane("10", Some(Language::Strudel), "// right"));
+        app.pump_collab();
+        let left = scene_named(&app, "pane 1").expect("left");
+        let right = scene_named(&app, "pane 10").expect("right");
+        assert_eq!(app.panes.scenes(), [left, right]);
+        assert_eq!(app.scenes.current().id, right);
+        app.panes.mark_playing();
+
+        room.push(pane("2", Some(Language::Strudel), "// middle"));
+        app.pump_collab();
+        let middle = scene_named(&app, "pane 2").expect("middle");
+        assert_eq!(scene_names(&app), ["pane 1", "pane 2", "pane 10"]);
+        assert_eq!(app.panes.scenes(), [left, middle, right]);
+        assert_eq!(app.panes.playing(), Some(2));
+        assert_eq!(app.scenes.current().id, right);
+        let frame = paint_frame(&mut app, 160, 40);
+        for source in ["// left", "// middle", "// right"] {
+            assert!(frame.contains(source), "{source} missing from {frame}");
+        }
+        assert!(paint_frame(&mut app, 48, 18).contains("// right"));
+
+        // When the tab order differs, focus goes to the adjacent pane.
+        assert!(app.scenes.move_tab(2, 0));
+        select(&mut app, "pane 2");
+        room.push(CollabEvent::PaneRemoved { pane: "2".into() });
+        app.pump_collab();
+        assert_eq!(app.panes.scenes(), [left, right]);
+        assert_eq!(app.panes.playing(), Some(1));
+        assert_eq!(app.scenes.current().id, right);
+    }
+
+    #[test]
+    fn a_remote_pane_preserves_local_tab_order_and_closed_panes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", ""), ("2", "")],
+        );
+        app.close_pane();
+        assert!(app.scenes.move_tab(1, 0));
+        room.push(pane("3", Some(Language::Strudel), ""));
+        app.pump_collab();
+        assert_eq!(scene_names(&app), ["pane 2", "pane 1", "pane 3"]);
+        let second = scene_named(&app, "pane 2").expect("second");
+        let third = scene_named(&app, "pane 3").expect("third");
+        assert_eq!(app.panes.scenes(), [second, third]);
+        assert_eq!(app.scenes.current().id, second);
+    }
+
+    #[test]
     fn remote_edits_do_not_drag_the_local_caret() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
@@ -2850,6 +2968,7 @@ mod tests {
         }
         let names: Vec<String> = (1..=8).map(|number| format!("pane {number}")).collect();
         assert_eq!(scene_names(&app), names);
+        assert_eq!(app.panes.len(), 8);
         let current = app.scenes.current().id;
         set_text(&mut app, current, "$: s(\"cp\")");
         app.new_scene(false);
@@ -2938,6 +3057,100 @@ mod tests {
         evaluate(&mut app);
         assert!(!queued(&app));
         assert_eq!(app.status, "pane 2 holds hydra · Studio does not play it");
+    }
+
+    #[test]
+    fn mixed_flok_panes_show_their_targets_on_join_and_retarget() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = attach(&mut app, dir.path(), CollabDialect::Strudel, vec![], false);
+        room.push(CollabEvent::Joined {
+            focus: Some("2".into()),
+        });
+        room.push(pane("1", Some(Language::Strudel), "s('bd')"));
+        room.push(pane("2", None, "osc().out()"));
+        app.pump_collab();
+        let hydra = scene_named(&app, "pane 2").expect("Hydra pane");
+        let slot = app.panes.position(hydra).expect("Hydra pane is visible");
+        app.focus_pane(slot);
+        assert_eq!(app.collab_target(hydra), Some(("hydra", false)));
+        assert!(!app.holds_strudel());
+        let original = app.editor().source();
+        app.format_current_selection();
+        assert_eq!(app.editor().source(), original);
+        let frame = paint_frame(&mut app, 130, 34);
+        assert!(frame.contains("pane 1 · strudel"), "{frame}");
+        assert!(frame.contains("pane 2 · hydra"), "{frame}");
+        assert!(frame.contains("edit and sync only"), "{frame}");
+
+        set_text(&mut app, hydra, "osc(2).out()");
+        app.pump_collab();
+        assert_eq!(
+            app.collab.as_ref().expect("room").session.text("2"),
+            Some("osc(2).out()")
+        );
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        evaluate(&mut app);
+        assert!(!queued(&app));
+        assert!(room.published.borrow().is_empty());
+
+        room.push(CollabEvent::PaneRetargeted {
+            pane: "2".into(),
+            kind: "dummy".into(),
+            language: None,
+        });
+        app.pump_collab();
+        assert_eq!(app.collab_target(hydra), Some(("dummy", false)));
+        assert!(paint_frame(&mut app, 130, 34).contains("pane 2 · dummy"));
+
+        room.push(CollabEvent::PaneRetargeted {
+            pane: "2".into(),
+            kind: "strudel".into(),
+            language: Some(Language::Strudel),
+        });
+        app.pump_collab();
+        assert_eq!(app.collab_target(hydra), Some(("strudel", true)));
+        assert!(paint_frame(&mut app, 130, 34).contains("pane 2 · strudel"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !app.lint.contains_key(&hydra) && Instant::now() < deadline {
+            app.drain_lint();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.lint.contains_key(&hydra), "retargeted text is checked");
+    }
+
+    #[test]
+    fn unsupported_flok_target_drops_live_strudel_controls() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let source = "$: s(\"bd\").velocity(slider(0.5, 0, 1))";
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", source)],
+        );
+        let scene = scene_named(&app, "pane 1").expect("Strudel pane");
+        let revision = app.scenes.get(scene).expect("scene").editor.revision();
+        app.live_sliders.insert(
+            scene,
+            LiveSliderSet {
+                revision,
+                sliders: rustel_runtime::ui_events::literal_sliders(source),
+            },
+        );
+        assert!(!app.live_chips(scene).is_empty());
+
+        room.push(CollabEvent::PaneRetargeted {
+            pane: "1".into(),
+            kind: "hydra".into(),
+            language: None,
+        });
+        app.pump_collab();
+        assert!(app.live_chips(scene).is_empty());
+        assert!(!app.live_sliders.contains_key(&scene));
     }
 
     #[test]
@@ -3624,8 +3837,15 @@ mod tests {
         app.open_pane();
         app.pump_collab();
         assert_eq!(scene_names(&app), vec!["pane 1", "pane 2"]);
+        assert_eq!(app.panes.len(), 2);
         let view = app.collab.as_ref().expect("still in collab");
         assert_eq!(view.panes.len(), 2);
+
+        // Unlike New scene, Add pane does not stop at the empty second pane.
+        app.open_pane();
+        app.pump_collab();
+        assert_eq!(app.panes.len(), 3);
+        assert_eq!(app.scenes.current().name(), "pane 3");
     }
 
     #[test]

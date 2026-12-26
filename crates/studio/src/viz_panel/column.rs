@@ -208,7 +208,7 @@ impl VizDockView<'_> {
     /// list of whole ones.
     fn draw_hints(&self, parts: &super::VizParts, buffer: &mut Buffer) {
         let theme = self.theme;
-        let width = usize::from(parts.hint.width);
+        let width = usize::from(parts.hint.width.saturating_sub(3));
         if let Some(error) = &self.panel.error {
             buffer.set_stringn(
                 parts.hint.x,

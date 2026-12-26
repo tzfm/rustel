@@ -192,6 +192,7 @@ mod midi_import;
 mod mixer;
 mod mouse;
 mod outline;
+mod panel_close;
 mod panes;
 mod permissions;
 mod persistence;
@@ -225,6 +226,7 @@ mod slider_precision;
 mod smart_action;
 mod stage_pixels;
 mod string_roles;
+mod tabs;
 mod theme_sheets;
 mod transport;
 #[cfg(feature = "video")]
@@ -1557,6 +1559,12 @@ struct App {
     devices: DeviceScanner,
     panel: Option<DevicePanel>,
     strip_mode: SceneStripMode,
+    pane_keys: Option<tabs::PaneKeys>,
+    tab_slide: Option<(Instant, view::TabSlide)>,
+    pane_swap_slide: Option<(Instant, tabs::PaneSwapSlide)>,
+    pane_divider_hover: Option<panes::DividerHover>,
+    pane_row_hover: Option<panes::DividerHover>,
+    panel_close_hover: Option<panel_close::PanelCloseHover>,
     pads: PadListener,
     /// When the turn that last drained the pads began. The pad-arrival
     /// deadline counts from here (see [`event_loop::pad_wait_cap`]), not
@@ -2138,6 +2146,12 @@ impl App {
             devices: DeviceScanner::default(),
             panel: None,
             strip_mode: SceneStripMode::Idle,
+            pane_keys: None,
+            tab_slide: None,
+            pane_swap_slide: None,
+            pane_divider_hover: None,
+            pane_row_hover: None,
+            panel_close_hover: None,
             pads: PadListener::default(),
             pads_drained_at: now,
             launch_pads_sent: None,

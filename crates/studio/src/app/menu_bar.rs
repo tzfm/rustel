@@ -319,6 +319,8 @@ impl App {
             can_add_scene: self.scenes.score_count() < super::super::scenes::MAX_SCENES,
             on_prebake: self.current_prebake().is_some(),
             can_step_scene: self.scenes.len() > self.panes.len() && self.replay_view.is_none(),
+            can_move_tab_left: self.can_step_tab(-1),
+            can_move_tab_right: self.can_step_tab(1),
             can_learn_pad: !self.devices.inventory().midi_inputs.is_empty()
                 || self.pads.open_count() > 0,
             has_pad: self.scenes.current().pad.is_some(),
@@ -406,6 +408,17 @@ impl App {
                     if let super::super::menu::MenuKey::Events(events) = outcome {
                         self.apply_menu_events(events)?;
                     }
+                    return Ok(true);
+                }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if self.menu.is_some() => {
+                    let bar = self.menu_row();
+                    let state = self.menu.as_mut().expect("menu is some");
+                    let down = mouse.kind == MouseEventKind::ScrollDown;
+                    let outcome = state.wheel(&menus, bar, self.frame, (x, y), down);
+                    if let super::super::menu::MenuKey::Events(events) = outcome {
+                        self.apply_menu_events(events)?;
+                    }
+                    self.dirty_frame = true;
                     return Ok(true);
                 }
                 // Drags, releases and the wheel are the menu's while it is
@@ -602,7 +615,18 @@ impl App {
             Do::HopPane => self.hop_pane(1),
             Do::OpenPane => self.open_pane(),
             Do::ZoomPane => self.toggle_pane_zoom(),
-            Do::EqualPanes => self.equal_panes(),
+            Do::SwapPane => {
+                self.dispatch_bind_action(BindAction::SwapPane, false)?;
+            }
+            Do::ResizePane => {
+                self.dispatch_bind_action(BindAction::ResizePane, false)?;
+            }
+            Do::MoveTabLeft => {
+                self.dispatch_bind_action(BindAction::MoveTabLeft, false)?;
+            }
+            Do::MoveTabRight => {
+                self.dispatch_bind_action(BindAction::MoveTabRight, false)?;
+            }
             Do::SwitchPanel => self.rotate_panel_focus(),
             // The menu row is drawn with a tick, so it turns off as readily
             // as it turns on - the mixer's row beside it always has. F9

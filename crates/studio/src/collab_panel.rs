@@ -300,7 +300,8 @@ impl Widget for CollabPanelView<'_> {
             buffer.set_stringn(p.rule.x, y, "│", 1, rule_style);
         }
 
-        // Title row: protocol + connection status + clickable close control.
+        // Title row: protocol and connection status. The dock hover paints
+        // the close mark in the room left at the end of this row.
         let (dot_color, status_text) = match self.data.status {
             CollabStatus::Connected => (theme.ok, "connected"),
             CollabStatus::Connecting => (theme.warn, "connecting…"),
@@ -322,13 +323,6 @@ impl Widget for CollabPanelView<'_> {
             usize::from(p.title.width.saturating_sub(3)),
             title_style,
         );
-        buffer.set_stringn(
-            p.close.x,
-            p.close.y,
-            "×",
-            1,
-            Style::default().fg(theme.muted),
-        );
 
         let body = p.body;
         let width = usize::from(body.width);
@@ -338,9 +332,9 @@ impl Widget for CollabPanelView<'_> {
 
         let mut y = body.y;
 
-        // 1. Dialect subset + extra protocol details.
+        // 1. Room compatibility + extra protocol details.
         if y < bottom {
-            let mut meta = vec![format!("subset: {}", self.data.dialect.label())];
+            let mut meta = vec![format!("room compatibility: {}", self.data.dialect.label())];
             for (key, value) in &self.data.details {
                 meta.push(format!("{key} {value}"));
             }
@@ -684,7 +678,7 @@ mod tests {
         .render(area, &mut buf);
         let text = buffer_text(&buf);
         assert!(text.contains("Flok · connected"), "{text}");
-        assert!(text.contains("subset: strudel · pane 1"), "{text}");
+        assert!(text.contains("room compatibility: strudel"), "{text}");
         assert!(text.contains("https://flok.cc/s/rustel-jam"), "{text}");
         assert!(text.contains("Copy link"), "{text}");
         assert!(text.contains("Copy session name"), "{text}");

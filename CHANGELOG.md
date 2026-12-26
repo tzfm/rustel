@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Drag a tab to move it or dock it in the editor. Use the Scene and View menus to do the same with the keyboard. New Flok panes open in the editor.
+
 ## v0.1.14
 
 - Host or join a Flok session from Scene > Collab. Ctrl+S plays your pane for everyone. Up to eight panes play together. Each computer runs its own clock.

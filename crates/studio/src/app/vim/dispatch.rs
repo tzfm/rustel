@@ -15,7 +15,7 @@ type Bypass = fn(&App, &KeyEvent) -> bool;
 const BEFORE_MAPPINGS: &[Bypass] = &[remote_control_key, remote_sheet_key];
 
 /// Keys that fall through after mappings had their chance.
-const AFTER_MAPPINGS: &[Bypass] = &[learned_layer_shortcut, panel_escape];
+const AFTER_MAPPINGS: &[Bypass] = &[learned_layer_shortcut, direct_pane_key, panel_escape];
 
 /// Route one key through the Vim engine. `false` sends it to the ordinary
 /// studio routing.
@@ -66,6 +66,14 @@ pub(crate) fn learned_layer_shortcut(app: &App, key: &KeyEvent) -> bool {
         && !app.editor().vim_has_pending_command()
         && app.keybinds.override_action_for(key).is_some()
         && app.keybinds.takes_vim_layer_key(key)
+}
+
+/// An unmapped direct pane chord goes to Studio after Vim mappings have
+/// had their turn. The editor must not turn it into a caret motion.
+fn direct_pane_key(app: &App, key: &KeyEvent) -> bool {
+    app.focus == Focus::Editor
+        && (super::super::keyboard::pane_direction_chord(key).is_some()
+            || super::super::keyboard::pane_dock_chord(key))
 }
 
 /// Vim Normal does not eat the Esc that puts an open panel away. A sheet
