@@ -11,9 +11,9 @@ crates/runtime/tests/e2e/scores/** whitespace=-trailing-space,-blank-at-eof
 # whose own attributes keep those files byte-exact.
 crates/studio/src/themes/** text eol=lf
 
-# The studio e2e suite compares its goldens as text; the comparison also
-# normalises CRLF itself, so a checkout with eol rewriting stays correct.
-crates/studio-e2e/goldens/** text eol=lf
+# The studio e2e suite compares fixed-width goldens as text. Their rows keep
+# trailing spaces, and the comparison normalises CRLF itself.
+crates/studio-e2e/goldens/** text eol=lf whitespace=-trailing-space,-blank-at-eof
 
 # The native inventory is compared with what a fresh installation proves,
 # byte for byte, so it is LF wherever it lands.

@@ -1,7 +1,7 @@
   File  Edit  Scene  Transport  View  Options  Help                                                                                                   
  ◉ rustel STOPPED  ✓ ready   120.0 bpm · 0.50 cps · cycle 0.00                      setxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ▸ first · strudel 
   1 first                                                                                                                                             
-  1 $: s("bd")                                                                               │ ref  samp  chord  scale  vst  gen  examp  Tab switches 
+  1 $: s("bd")                                                                               │ ref  samp  chord  scale  vst  gen  examp  Tab cycles   
   2                                                                                          │ search:                                                
                                                                                              │ 1027 functions · type tag: to narrow by kind           
                                                                                              │  temporal                                              

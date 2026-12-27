@@ -228,7 +228,7 @@ impl Widget for ReferenceView<'_> {
         };
         // Leave the right edge of the title row for the dock's hover close
         // mark, including when the tabs need their overflow counter.
-        let title = Rect::new(inner.x, inner.y, inner.width.saturating_sub(3), 1);
+        let title = Rect::new(inner.x, inner.y, inner.width.saturating_sub(2), 1);
         let (placed, hidden) = tab_layout(title, self.panel.tab);
         for (tab, label, at) in &placed {
             buffer.set_stringn(
@@ -251,7 +251,7 @@ impl Widget for ReferenceView<'_> {
                 Style::default().fg(theme.accent),
             );
         }
-        let hint = "Tab switches";
+        let hint = "Tab cycles";
         let hint_x = title.right().saturating_sub(hint.len() as u16);
         // Keep the hint clear of the last visible label.
         let hint_floor = placed.last().map_or(inner.x, |(_, label, at)| {
