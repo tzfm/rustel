@@ -138,7 +138,7 @@ impl Panes {
     /// Exchange two slots while the caret and playing marker follow their scenes.
     pub(super) fn swap(&mut self, from: usize, to: usize) {
         self.list.swap(from, to);
-        let moved = |index| {
+        fn moved(index: usize, from: usize, to: usize) -> usize {
             if index == from {
                 to
             } else if index == to {
@@ -146,9 +146,9 @@ impl Panes {
             } else {
                 index
             }
-        };
-        self.focused = moved(self.focused);
-        self.playing = self.playing.map(moved);
+        }
+        self.focused = moved(self.focused, from, to);
+        self.playing = self.playing.map(|index| moved(index, from, to));
     }
 
     pub(super) fn shows(&self, scene: SceneId) -> bool {
@@ -346,6 +346,7 @@ impl App {
         if let Some(position) = self.scenes.index_of(scene) {
             self.scenes.select(position);
         }
+        self.sync_reference_compat();
         self.close_smart_action_on_scene_change();
         self.note_scene_visit(scene);
         self.strip_mode = SceneStripMode::Idle;
@@ -356,20 +357,23 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// A press on a pane's title, which only focuses the pane. Returns true
+    /// A press on a pane's title focuses it and can start a dock drag. Returns true
     /// when it took the press.
     pub(super) fn click_pane_title(&mut self, x: u16, y: u16) -> bool {
         if let Some(pane) = self.pane_at(x, y)
             && within(self.regions.panes[pane].title, x, y)
         {
-            // A title focuses its pane and nothing else. Claim it
-            // before an unfocused pane forwards its first click to
+            // Claim it before an unfocused pane forwards its first click to
             // the editor, where Shift extends a selection.
             if pane != self.panes.focused() {
                 self.focus_pane(pane);
             }
             self.disarm_slider();
-            self.pointer = Some(Pointer::Panel);
+            self.pointer = Some(Pointer::PaneTitle(tabs::PaneGrab::new(
+                self.panes[pane].scene,
+                x,
+                y,
+            )));
             self.dirty_frame = true;
             return true;
         }
@@ -762,31 +766,28 @@ impl App {
                 ),
             });
         }
-        within(regions.row_border(pane), x, y).then_some(PaneBorder::Row {
+        within(regions.row_resize_handle(pane), x, y).then_some(PaneBorder::Row {
             span: regions.pane_body,
         })
     }
 
     pub(super) fn track_pane_divider_hover(&mut self, x: u16, y: u16, now: Instant) {
-        let (column, row) = match self.pane_border_at(x, y) {
-            Some(PaneBorder::Column { right, .. }) => (
-                Some(DividerHover {
-                    pane: right,
-                    area: self.regions.panes[right].divider(),
-                    left_at: None,
-                }),
-                None,
-            ),
-            Some(PaneBorder::Row { .. }) => {
-                let row = self.regions.pane_at(x, y).map(|pane| DividerHover {
-                    pane,
-                    area: self.regions.row_border(&self.regions.panes[pane]),
-                    left_at: None,
-                });
-                (None, row)
-            }
-            None => (None, None),
+        let column = match self.pane_border_at(x, y) {
+            Some(PaneBorder::Column { right, .. }) => Some(DividerHover {
+                pane: right,
+                area: self.regions.panes[right].divider(),
+                left_at: None,
+            }),
+            _ => None,
         };
+        let row = self.regions.pane_at(x, y).and_then(|pane| {
+            let area = self.regions.row_border(&self.regions.panes[pane]);
+            within(area, x, y).then_some(DividerHover {
+                pane,
+                area,
+                left_at: None,
+            })
+        });
         let animation = self.ui_settings.animation;
         self.dirty_frame |=
             Self::set_grip_hover(&mut self.pane_divider_hover, column, now, animation)
@@ -963,7 +964,10 @@ impl App {
     /// and never show one scene twice.
     pub(super) fn reconcile_panes(&mut self) {
         self.cancel_pane_keys();
-        if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneBorder(_))) {
+        if matches!(
+            self.pointer,
+            Some(Pointer::Tab(_) | Pointer::PaneTitle(_) | Pointer::PaneBorder(_))
+        ) {
             self.end_pointer_gesture();
         }
         self.close_smart_action_on_scene_change();
@@ -2271,23 +2275,25 @@ mod tests {
             assert_eq!(app.regions.panes[1].area.x, edge.x + 10);
 
             let title = app.regions.panes[2].title;
-            assert_eq!(app.pointer_shape_at(title.x + 3, title.y), "ns-resize");
+            let grip_x = title.right() - 2;
+            assert_eq!(app.pointer_shape_at(title.x + 3, title.y), "grab");
+            assert_eq!(app.pointer_shape_at(grip_x, title.y), "ns-resize");
             mouse(
                 &mut app,
                 MouseEventKind::Down(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Drag(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y - 4,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Up(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y - 4,
             );
             paint(&mut app);
@@ -2361,22 +2367,23 @@ mod tests {
             assert_eq!(app.regions.panes[1].area.x, edge.x);
 
             let title = app.regions.panes[2].title;
+            let grip_x = title.right() - 2;
             mouse(
                 &mut app,
                 MouseEventKind::Down(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Drag(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y - 4,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Up(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y,
             );
             paint(&mut app);

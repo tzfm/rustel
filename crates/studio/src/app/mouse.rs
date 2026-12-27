@@ -35,6 +35,7 @@ pub(super) enum TextSurface {
 pub(super) enum Pointer {
     Editor,
     Tab(tabs::TabGrab),
+    PaneTitle(tabs::PaneGrab),
     Volume,
     /// Dragging a fader on the mixer panel's desk: the strip chosen at
     /// the press keeps the pointer, so a drag that wanders keeps driving
@@ -140,6 +141,7 @@ impl Pointer {
             #[cfg(feature = "hydra")]
             Pointer::GeneratorControl { .. } => true,
             Pointer::Tab(_)
+            | Pointer::PaneTitle(_)
             | Pointer::MixerFader { .. }
             | Pointer::Slider { .. }
             | Pointer::TimelineBar { .. }
@@ -525,6 +527,10 @@ impl App {
                 self.drag_tab(grab, x, y);
                 true
             }
+            Some(Pointer::PaneTitle(grab)) => {
+                self.drag_pane_title(grab, x, y);
+                true
+            }
             Some(Pointer::Volume) => {
                 self.drag_volume(x, y);
                 true
@@ -618,6 +624,11 @@ impl App {
             self.release_tab(grab, x, y);
             return true;
         }
+        if let Some(Pointer::PaneTitle(grab)) = released {
+            self.release_pane_title(grab, x, y);
+            self.follow_pointer_shape(x, y);
+            return true;
+        }
         if let Some(Pointer::MixerFader {
             scene,
             call_from,
@@ -709,7 +720,7 @@ impl App {
     /// theme code. The wheel extends a live drag, so a drag whose release
     /// goes elsewhere or never comes must end here.
     pub(super) fn end_pointer_gesture(&mut self) {
-        if matches!(self.pointer, Some(Pointer::Tab(_))) {
+        if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_))) {
             self.tab_slide = None;
             self.dirty_frame = true;
         }

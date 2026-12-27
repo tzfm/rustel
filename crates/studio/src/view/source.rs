@@ -58,7 +58,7 @@ pub(super) fn draw_pane_divider(
     }
 }
 
-/// A title names and focuses a pane. Dragging a lower title resizes the rows.
+/// A title names and focuses a pane. Its body docks; the lower end grip resizes rows.
 pub(super) struct PaneTitle<'a> {
     /// Which pane this is: it sets the colour, the same whoever has the caret.
     pub(super) index: usize,

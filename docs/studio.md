@@ -112,8 +112,8 @@ creates one. View > Full-size pane zooms the focused pane.
 Drag a tab along the strip to change its position. You can also use
 Scene > Move tab left or Move tab right. Prebakes stay at the end.
 
-Drag a tab over the editor. A pane-coloured preview shows where the score
-will go before you drop it.
+Drag a tab or an existing pane's title over the editor. A pane-coloured
+preview shows where the score will go before you drop it.
 Drop it at an edge to put it beside, above or below a score. The grid has
 up to two rows. Drop it in the center to show it in that pane. If both
 scores are visible, they swap places. Press Esc to cancel.
@@ -123,17 +123,23 @@ pick a pane. Use the arrows or `hjkl` to pick an edge, or Space for the
 center. Press Enter to dock or Esc to cancel. In Vim mode, `<C-w>d` opens
 the same preview. To split the current pane, open a second tab first.
 
-Drag the vertical divider to resize columns. Drag a lower pane's title to
-resize rows. In View > Resize pane, Left and Right change the width.
+Drag the vertical divider to resize columns. Drag the rightmost four cells
+of a lower pane's title to resize rows. Hover anywhere on that title to
+reveal the row grip. In View > Resize pane, Left and Right change the width.
 Up makes the row taller and Down makes it shorter. You can also use `hjkl`.
 Enter or Esc finishes the resize.
 Ctrl+Alt+arrows resize the focused pane directly. Add Shift to swap it with
-the pane in that direction. View > Swap with pane lets you pick any pane
-with Tab, Shift+Tab, arrows or `hjkl`, then confirm with Enter. Swapping
-shows the destination before you confirm it. Vim `<C-w>r` and `<C-w>R`
+the pane in that direction. View > Arrange panes lets you pick any pane
+with Tab, Shift+Tab, arrows or `hjkl`, then swap with Enter. Press `d` in
+that mode to choose a docking side with arrows or `hjkl`, then press Enter.
+Swapping shows the destination before you confirm it. Vim `<C-w>r` and `<C-w>R`
 open the resize and swap modes. The divider lines stay visible. Resize
 arrows appear on hover and fade for two seconds after the pointer leaves.
 Keyboard resize keeps them visible.
+Some terminals and desktops take modified arrows or Enter for their own
+panes or workspaces. Use the View menu's resize and arrangement modes there.
+Those modes use plain arrows or `hjkl`. Use View > Add pane first if only
+one pane is visible.
 
 Move the pointer over a docked panel's title to show its close mark. The
 mark fades after two seconds away from the title. Click it to hide that panel.
@@ -1385,7 +1391,7 @@ The stable names for `<Action:...>` are:
   `visuals-two`, `visualizers`, `log`, `log-sticky`, `focus-panels`, `jobs`,
   `memory`, `export`, `knobs`, `smart-action`, `split`, `hop-pane`,
   `open-pane`, `close-pane`, `pane-left`, `pane-down`, `pane-up`, `pane-right`,
-  `move-tab-left`, `move-tab-right`, `dock-tab`, `resize-pane`,
+  `move-tab-left`, `move-tab-right`, `dock-tab`, `swap-pane`, `resize-pane`,
   `pane-wider`, `pane-narrower`, `pane-taller`, `pane-shorter`, `equal-panes`,
   `zoom-pane`
 - Editor: `undo`, `redo`, `copy`, `copy-with-prebakes`, `cut`, `paste`,
@@ -1473,8 +1479,8 @@ In the session:
   in shared sessions so half-typed edits never broadcast.
 - A pane with a Flok target Studio does not play, such as Hydra, stays
   editable and synced. Its tab and header name the Flok target. Studio does
-  not play or lint that pane. The Collab panel's room compatibility setting
-  applies to Strudel scores.
+  not play, lint or offer Strudel completion for that pane. The Collab
+  panel's room compatibility setting applies to Strudel scores.
 - When you join, Studio opens the room's panes in order. New panes appear
   in the grid without taking your caret. On a small screen, use F10 to
   reach the other panes. Moving a tab changes only your layout.
@@ -1553,6 +1559,8 @@ requests for the session, and keeps the set open as a set of your own: its
 scores now play with your own permissions, so read them before you play them.
 Nothing plays until you play it. To join again, host or join once more, and
 Studio opens a new set.
+Unsupported panes keep their text and last local score language after you
+leave. Check the language before playing them.
 
 Settings ▸ collab manages your display name and the list of collaboration
 servers (0 to many entries, persisted in `studio.json`). The default entry is

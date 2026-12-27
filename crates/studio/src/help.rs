@@ -703,15 +703,15 @@ fn shortcut_rows_with_keybinds(
         ),
         HelpRow::new(
             shortcut_or_menu(keybinds, BindAction::ResizePane, "View > Resize pane"),
-            "use arrows or hjkl, or drag a divider or bottom title",
+            "arrows or hjkl resize. Drag a divider or lower title's end",
         ),
         HelpRow::new(
             "Ctrl+Alt+arrows",
-            "resize the focused pane; add Shift to swap with the next pane",
+            "when the terminal sends them, resize. Add Shift to swap",
         ),
         HelpRow::new(
-            shortcut_or_menu(keybinds, BindAction::SwapPane, "View > Swap with pane"),
-            "Tab or arrows pick a destination pane; Enter swaps",
+            shortcut_or_menu(keybinds, BindAction::SwapPane, "View > Arrange panes"),
+            "Tab or arrows choose a pane. Enter swaps, d docks",
         ),
         HelpRow::new(
             shortcut_or_menu(keybinds, BindAction::DockTab, "Ctrl+Alt+Enter"),

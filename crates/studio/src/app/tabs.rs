@@ -1,4 +1,4 @@
-//! Tab gestures. Hold the identity of a scene, never a borrowed editor
+//! Tab and pane-title gestures. Hold the identity of a scene, never a borrowed editor
 //! or a strip index that an incoming collaboration event can invalidate.
 
 use super::{
@@ -32,6 +32,29 @@ pub(super) struct TabGrab {
     offset: u16,
     dragging: bool,
     dock: Option<DockTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PaneGrab {
+    source: SceneId,
+    press: (u16, u16),
+    dragging: bool,
+    dock: Option<DockTarget>,
+}
+
+impl PaneGrab {
+    pub(super) fn new(source: SceneId, x: u16, y: u16) -> Self {
+        Self {
+            source,
+            press: (x, y),
+            dragging: false,
+            dock: None,
+        }
+    }
+
+    fn moved(self, x: u16, y: u16) -> bool {
+        u32::from(self.press.0.abs_diff(x)) + u32::from(self.press.1.abs_diff(y)) >= 2
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +132,40 @@ impl App {
                 self.reorder_tab(from, to);
             }
         } else if let Some(target) = self.dock_target_at(x, y) {
+            self.dock_tab(grab.source, target);
+        }
+    }
+
+    pub(super) fn drag_pane_title(&mut self, mut grab: PaneGrab, x: u16, y: u16) {
+        if !self.panes.shows(grab.source) {
+            self.end_pointer_gesture();
+            return;
+        }
+        if !grab.dragging && !grab.moved(x, y) {
+            return;
+        }
+        grab.dragging = true;
+        grab.dock = self
+            .dock_target_at(x, y)
+            .filter(|target| target.scene != grab.source);
+        self.pointer = Some(Pointer::PaneTitle(grab));
+        self.dirty_frame = true;
+    }
+
+    pub(super) fn release_pane_title(&mut self, grab: PaneGrab, x: u16, y: u16) {
+        if !grab.dragging && !grab.moved(x, y) {
+            return;
+        }
+        self.dirty_frame = true;
+        let Some(target) = self
+            .dock_target_at(x, y)
+            .filter(|target| target.scene != grab.source)
+        else {
+            return;
+        };
+        if target.edge.is_none() {
+            self.swap_panes(grab.source, target.scene);
+        } else {
             self.dock_tab(grab.source, target);
         }
     }
@@ -286,7 +343,7 @@ impl App {
     pub(super) fn pane_gesture_event(&mut self, event: &Event) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
-                if matches!(self.pointer, Some(Pointer::Tab(_))) {
+                if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_))) {
                     self.end_pointer_gesture();
                     return key.code == KeyCode::Esc;
                 }
@@ -307,7 +364,7 @@ impl App {
             }
             Event::Resize(..) | Event::FocusLost | Event::Paste(_) => {
                 self.cancel_pane_keys();
-                if matches!(self.pointer, Some(Pointer::Tab(_))) {
+                if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_))) {
                     self.end_pointer_gesture();
                 }
                 false
@@ -361,6 +418,16 @@ impl App {
             }
             PaneKeys::Swap { source, mut target } => {
                 match code {
+                    KeyCode::Char('d') => {
+                        self.pane_keys = Some(PaneKeys::Dock {
+                            source,
+                            target: DockTarget {
+                                scene: target,
+                                edge: Some(Toward::Right),
+                            },
+                        });
+                        return;
+                    }
                     KeyCode::Enter => {
                         self.cancel_pane_keys();
                         self.swap_panes(source, target);
@@ -408,6 +475,14 @@ impl App {
         let (source, target) = match (&self.pointer, self.pane_keys) {
             (
                 Some(Pointer::Tab(TabGrab {
+                    source,
+                    dock: Some(target),
+                    ..
+                })),
+                _,
+            ) => (*source, *target),
+            (
+                Some(Pointer::PaneTitle(PaneGrab {
                     source,
                     dock: Some(target),
                     ..
@@ -470,7 +545,7 @@ impl App {
         view::clear_overlay(buffer, area, Style::default().bg(tint));
         view::draw_border(buffer, area, Style::default().fg(colour).bg(tint));
         Line::styled(
-            view::ellipsize(&label, area.width),
+            view::ellipsize(label, area.width),
             Style::default().bg(colour).fg(self.theme.fill_text()),
         )
         .centered()
@@ -529,7 +604,13 @@ impl App {
         self.paint_dock_target(buffer, target_area, to, &label);
         self.pane_hint(
             buffer,
-            &["arrows or hjkl", "Tab pane", "Enter swap", "Esc cancel"],
+            &[
+                "arrows or hjkl",
+                "Tab pane",
+                "Enter swap",
+                "d dock",
+                "Esc cancel",
+            ],
         );
     }
 
@@ -633,6 +714,19 @@ mod tests {
         let chip = view::scene_strip_hits(app.regions.scenes, &app.scene_chips())[index];
         mouse(app, MouseEventKind::Down(MouseButton::Left), chip.x, chip.y);
         chip
+    }
+
+    fn four_panes(app: &mut App) {
+        for _ in 0..3 {
+            app.new_scene(false);
+        }
+        app.select_scene(0);
+        paint(app);
+        for _ in 0..3 {
+            app.open_pane();
+            paint(app);
+        }
+        assert_eq!(app.panes.len(), 4);
     }
 
     #[test]
@@ -751,6 +845,169 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect();
         assert!(text.contains("Swap with pane"));
+    }
+
+    #[test]
+    fn arrange_panes_can_dock_without_a_modified_enter_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_over(directory.path());
+        let first = app.scenes.current().id;
+        app.new_scene(false);
+        let second = app.scenes.current().id;
+        app.select_scene(0);
+        paint(&mut app);
+        app.open_pane();
+        paint(&mut app);
+        app.focus_pane(0);
+
+        app.dispatch_menu_action(crate::menu::MenuAction::SwapPane)
+            .unwrap();
+        assert!(paint(&mut app).contains("d dock"));
+        key(&mut app, KeyCode::Char('d'));
+        assert!(matches!(
+            app.pane_keys,
+            Some(PaneKeys::Dock {
+                source,
+                target: DockTarget {
+                    scene,
+                    edge: Some(Toward::Right)
+                }
+            }) if source == first && scene == second
+        ));
+        assert!(paint(&mut app).contains("Dock right"));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.panes.scenes(), [second, first]);
+        assert_eq!(app.panes[app.panes.focused()].scene, first);
+    }
+
+    #[test]
+    fn a_pane_title_click_focuses_and_its_end_grip_resizes_the_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_over(directory.path());
+        four_panes(&mut app);
+        let title = app.regions.panes[2].title;
+        let (body_x, grip_x) = (title.x + 2, title.right() - 2);
+        assert_eq!(app.pointer_shape_at(body_x, title.y), "grab");
+        assert_eq!(app.pointer_shape_at(grip_x, title.y), "ns-resize");
+
+        mouse(&mut app, MouseEventKind::Moved, body_x, title.y);
+        let buffer = paint_buffer(&mut app);
+        assert_eq!(
+            buffer[(grip_x, title.y)].symbol(),
+            crate::terminal::symbol("▼")
+        );
+
+        let before = app.panes.scenes();
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            body_x,
+            title.y,
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            body_x,
+            title.y,
+        );
+        assert_eq!(app.panes.focused(), 2);
+        assert_eq!(app.panes.scenes(), before);
+
+        let top_height = app.regions.panes[0].area.height;
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            grip_x,
+            title.y,
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            grip_x,
+            title.y - 4,
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            grip_x,
+            title.y - 4,
+        );
+        paint(&mut app);
+        assert_eq!(app.regions.panes[0].area.height, top_height - 4);
+        assert_eq!(app.panes.scenes(), before);
+    }
+
+    #[test]
+    fn dragging_an_existing_pane_previews_and_swaps_without_losing_its_scene() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_over(directory.path());
+        four_panes(&mut app);
+        let before = app.panes.scenes();
+        app.panes.mark_playing_scene(before[1]);
+        let grid = app.panes.grid();
+        let title = app.regions.panes[0].title;
+        let target = app.regions.panes[3].area;
+        let (x, y) = (target.x + target.width / 2, target.y + target.height / 2);
+
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            title.x + 2,
+            title.y,
+        );
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+        assert!(paint(&mut app).contains("Swap panes"));
+        assert_eq!(app.panes.scenes(), before);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.panes[3].scene, before[0]);
+        assert_eq!(app.panes[0].scene, before[3]);
+        assert_eq!(app.panes.focused(), 3);
+        assert_eq!(app.scenes.current().id, before[0]);
+        assert_eq!(app.panes[app.panes.playing().unwrap()].scene, before[1]);
+        assert_eq!(app.panes.grid().shares, grid.shares);
+        assert_eq!(app.panes.grid().row_break, grid.row_break);
+
+        let moved = app.panes.scenes();
+        paint(&mut app);
+        let title = app.regions.panes[3].title;
+        let target = app.regions.panes[0].area;
+        let (x, y) = (target.x + target.width / 2, target.y + target.height / 2);
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            title.x + 2,
+            title.y,
+        );
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+        assert!(paint(&mut app).contains("Swap panes"));
+        key(&mut app, KeyCode::Esc);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.panes.scenes(), moved);
+        assert!(app.pointer.is_none());
+    }
+
+    #[test]
+    fn dragging_an_existing_pane_to_an_edge_docks_the_same_scene() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_over(directory.path());
+        four_panes(&mut app);
+        let source = app.panes[0].scene;
+        let other = app.panes[3].scene;
+        let title = app.regions.panes[0].title;
+        let target = app.regions.panes[3].area;
+        let (x, y) = (target.x + 1, target.y + target.height / 2);
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            title.x + 2,
+            title.y,
+        );
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+        assert!(paint(&mut app).contains("Dock left"));
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.panes.len(), 4);
+        assert!(app.panes.position(source).unwrap() < app.panes.position(other).unwrap());
+        assert_eq!(app.panes[app.panes.focused()].scene, source);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Drag a tab to move it or dock it in the editor. Use the Scene and View menus to do the same with the keyboard. New Flok panes open in the editor.
+- Drag tabs and pane titles to place scores. Use View > Arrange panes or Resize pane with the keyboard. Flok panes show their language.
 
 ## v0.1.14
 

@@ -1914,8 +1914,8 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             ),
             MenuItem::action(
                 MenuAction::SwapPane,
-                "Swap with pane",
-                't',
+                "Arrange panes",
+                'g',
                 hint(BindAction::SwapPane),
             )
             .enabled(cx.split),

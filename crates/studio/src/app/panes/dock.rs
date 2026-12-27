@@ -24,6 +24,21 @@ pub(in crate::app) struct DockPreview {
 
 impl App {
     pub(in crate::app) fn dock_target_at(&self, x: u16, y: u16) -> Option<DockTarget> {
+        if self.menu.is_some()
+            || self.help.is_some()
+            || self.panel.is_some()
+            || self.set_prompt.is_some()
+            || self.smart_action.is_some()
+            || self.replay_edit.is_some()
+            || self.precision_slider_view().is_some()
+            || self
+                .viz_docks
+                .iter()
+                .flatten()
+                .any(super::super::VizPanel::asking)
+        {
+            return None;
+        }
         if !within(self.regions.pane_body, x, y) {
             return None;
         }
@@ -70,7 +85,9 @@ impl App {
         let at = self.panes.position(target.scene).ok_or(gone)?;
         let mut scenes = self.panes.scenes();
         let mut grid = self.panes.grid();
+        let old_shares = grid.shares;
         let from = self.panes.position(source);
+        let mut kept_shares = false;
         if let Some(edge) = target.edge {
             let mut top = grid.top_row(scenes.len());
             let mut at = at;
@@ -101,6 +118,10 @@ impl App {
             }
             top = place_at_edge(&mut scenes, top, at, source, edge);
             grid = view::PaneGrid::even(scenes.len());
+            if from.is_some() && scenes.len() == self.panes.len() {
+                grid.shares = old_shares;
+                kept_shares = true;
+            }
             grid.row_break = Some(top);
         } else if let Some(from) = from {
             scenes.swap(from, at);
@@ -108,7 +129,11 @@ impl App {
             scenes[at] = source;
         }
         grid.focused = scenes.iter().position(|&id| id == source).ok_or(gone)?;
-        let regions = self.regions_for(self.frame, grid);
+        let mut regions = self.regions_for(self.frame, grid);
+        if kept_shares && regions.hidden_panes > 0 {
+            grid.shares = view::PaneShares::EVEN;
+            regions = self.regions_for(self.frame, grid);
+        }
         let area = regions.panes[grid.focused].area;
         if area.is_empty() || (target.edge.is_some() && regions.hidden_panes > 0) {
             return Err("no room to dock here");
@@ -200,6 +225,7 @@ fn place_at_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::support::app_over;
 
     #[test]
     fn docking_across_uneven_rows_keeps_the_scores_aligned() {
@@ -212,5 +238,58 @@ mod tests {
         let (above, below) = (area(SceneId(1)), area(SceneId(5)));
         assert_eq!(above.bottom(), below.y);
         assert!(above.x < below.right() && below.x < above.right());
+    }
+
+    #[test]
+    fn help_over_the_editor_blocks_a_dock_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_over(directory.path());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal
+            .draw(|frame| app.paint_into(frame, std::time::Instant::now()).unwrap())
+            .unwrap();
+        let editor = app.regions.panes[0].editor;
+        let (x, y) = (editor.x + editor.width / 2, editor.y + editor.height / 2);
+        assert!(app.dock_target_at(x, y).is_some());
+        app.toggle_help();
+        assert!(app.dock_target_at(x, y).is_none());
+    }
+
+    #[test]
+    fn moving_a_visible_pane_keeps_resized_borders() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_over(directory.path());
+        let source = app.scenes.current().id;
+        app.new_scene(false);
+        let target = app.scenes.current().id;
+        app.select_scene(0);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+        let mut paint = |app: &mut App| {
+            terminal
+                .draw(|frame| app.paint_into(frame, std::time::Instant::now()).unwrap())
+                .unwrap();
+        };
+        paint(&mut app);
+        app.open_pane();
+        paint(&mut app);
+        app.focus_pane(0);
+        app.resize_pane_width(true);
+        let width = app.unzoomed_panes().areas[0].width;
+        let shares = app.panes.grid().shares;
+        assert!(width > app.unzoomed_panes().areas[1].width);
+
+        app.dock_tab(
+            source,
+            DockTarget {
+                scene: target,
+                edge: Some(Toward::Right),
+            },
+        );
+        paint(&mut app);
+        assert_eq!(app.panes.scenes(), [target, source]);
+        assert_eq!(app.panes.grid().shares, shares);
+        assert_eq!(app.regions.panes[0].area.width, width);
     }
 }

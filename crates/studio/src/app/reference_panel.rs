@@ -470,6 +470,11 @@ impl App {
 
     /// Ctrl+D: help for the function or argument at the caret, or close it.
     pub(super) fn toggle_reference_at_caret(&mut self) {
+        if let Some(kind) = self.unsupported_collab_target() {
+            self.status = format!("{} is edit and sync only", view::collab_kind_label(kind));
+            self.dirty_frame = true;
+            return;
+        }
         // Open but not in front of you, the chord re-targets: it looks the
         // caret's word up again and takes the keyboard back. Only from
         // inside does it close.
@@ -656,7 +661,9 @@ impl App {
             next
         };
         self.reference_panel = next;
-        self.sync_reference_compat();
+        if self.reference_panel.is_some() {
+            self.sync_reference_compat();
+        }
         // A panel that opens can preview chords and scales, and those play
         // on the piano bank, which decodes on first use: asking at the
         // open gives the decode a browse's worth of head start, so the

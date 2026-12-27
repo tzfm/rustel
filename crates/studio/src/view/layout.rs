@@ -526,12 +526,23 @@ impl StudioRegions {
         self.pane_count > 1 && self.hidden_panes == 0
     }
 
-    /// A lower title doubles as a height grip.
+    /// Hovering a lower title reveals its height grip.
     pub(crate) fn row_border(&self, pane: &PaneRegion) -> Rect {
         if self.can_resize_panes() && pane.area.y > self.pane_body.y {
             pane.title
         } else {
             Rect::default()
+        }
+    }
+
+    /// The right end of a lower title starts a row resize. The rest can
+    /// move its pane, while hovering anywhere on the title reveals this grip.
+    pub(crate) fn row_resize_handle(&self, pane: &PaneRegion) -> Rect {
+        let title = self.row_border(pane);
+        if title.width < 4 {
+            Rect::default()
+        } else {
+            Rect::new(title.right() - 4, title.y, 4, 1)
         }
     }
 

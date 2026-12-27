@@ -14,6 +14,7 @@ use super::*;
 pub(super) const SHAPE_DEFAULT: &str = "default";
 pub(super) const SHAPE_POINTER: &str = "pointer";
 pub(super) const SHAPE_TEXT: &str = "text";
+pub(super) const SHAPE_GRAB: &str = "grab";
 pub(super) const SHAPE_GRABBING: &str = "grabbing";
 const SHAPE_EW_RESIZE: &str = "ew-resize";
 const SHAPE_NS_RESIZE: &str = "ns-resize";
@@ -29,7 +30,7 @@ pub(super) fn pointer_shape_name(terminal: &str, shape: &'static str) -> &'stati
         match shape {
             SHAPE_POINTER => "hand2",
             SHAPE_TEXT => "xterm",
-            SHAPE_GRABBING => "fleur",
+            SHAPE_GRAB | SHAPE_GRABBING => "fleur",
             SHAPE_EW_RESIZE => "sb_h_double_arrow",
             SHAPE_NS_RESIZE => "sb_v_double_arrow",
             _ => "arrow",
@@ -60,6 +61,7 @@ impl App {
                 Some(SHAPE_GRABBING)
             }
             Pointer::Tab(_)
+            | Pointer::PaneTitle(_)
             | Pointer::Volume
             | Pointer::PreviewVolume
             | Pointer::Minimap { .. }
@@ -399,11 +401,11 @@ impl App {
         }
         if let Some(index) = self.pane_at(x, y) {
             let pane = &self.regions.panes[index];
-            if within(pane.minimap, x, y)
-                || self.vertical_scrollbar_at(index, x, y)
-                || within(pane.title, x, y)
-            {
+            if within(pane.minimap, x, y) || self.vertical_scrollbar_at(index, x, y) {
                 return POINTER;
+            }
+            if within(pane.title, x, y) {
+                return SHAPE_GRAB;
             }
             if within(pane.timeline, x, y) {
                 return DEFAULT;

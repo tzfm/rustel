@@ -501,6 +501,7 @@ fn outer_identity(
 /// Studio bindings remain independently configurable in Settings.
 pub mod profiles {
     use super::super::keybinds::KeyCombo;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::OnceLock;
 
     const BUILT_IN_DEFLATE: &[u8] =
@@ -532,6 +533,10 @@ pub mod profiles {
         capabilities: Capabilities,
         #[serde(default)]
         pub steals: Vec<Stolen>,
+        /// Host shortcuts for direct pane gestures, which include Alt and
+        /// cannot be represented by `KeyCombo`.
+        #[serde(default)]
+        direct_steals: Vec<Stolen>,
         #[serde(default)]
         legacy_input: Vec<InputLimitation>,
         /// Option chords the terminal spends on composed text. Alt is not
@@ -596,6 +601,8 @@ pub mod profiles {
         _source: String,
         unbind: String,
         steals: Vec<Stolen>,
+        #[serde(default)]
+        direct_steals: Vec<Stolen>,
     }
 
     #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -678,6 +685,8 @@ pub mod profiles {
         };
         if kde_session || named_plasma {
             "plasma"
+        } else if named("gnome") {
+            "gnome"
         } else if named("xfce") {
             "xfce"
         } else {
@@ -900,11 +909,45 @@ pub mod profiles {
     pub fn steals(terminal: &str, chord: &KeyCombo) -> Option<&'static str> {
         // Crossterm reports modified Tab as BackTab on several transports.
         // Both spellings describe the same terminal accelerator.
-        let wanted = if chord.code == crossterm::event::KeyCode::BackTab {
+        let wanted = if chord.code == KeyCode::BackTab {
             format!("{}shift+tab", if chord.control { "ctrl+" } else { "" })
         } else {
             chord.key()
         };
+        find_stolen(terminal, &wanted, false)
+    }
+
+    /// A known host or desktop shortcut that intercepts a direct pane key.
+    /// `None` only means this table has no known default conflict.
+    pub fn direct_steals(terminal: &str, key: &KeyEvent) -> Option<&'static str> {
+        let wanted = direct_chord(key)?;
+        find_stolen(terminal, wanted, true)
+    }
+
+    fn direct_chord(key: &KeyEvent) -> Option<&'static str> {
+        let shift = if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            false
+        } else if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+        {
+            true
+        } else {
+            return None;
+        };
+        match (key.code, shift) {
+            (KeyCode::Left, false) => Some("ctrl+alt+left"),
+            (KeyCode::Right, false) => Some("ctrl+alt+right"),
+            (KeyCode::Up, false) => Some("ctrl+alt+up"),
+            (KeyCode::Down, false) => Some("ctrl+alt+down"),
+            (KeyCode::Left, true) => Some("ctrl+alt+shift+left"),
+            (KeyCode::Right, true) => Some("ctrl+alt+shift+right"),
+            (KeyCode::Up, true) => Some("ctrl+alt+shift+up"),
+            (KeyCode::Down, true) => Some("ctrl+alt+shift+down"),
+            (KeyCode::Enter, false) => Some("ctrl+alt+enter"),
+            _ => None,
+        }
+    }
+
+    fn find_stolen(terminal: &str, wanted: &str, direct: bool) -> Option<&'static str> {
         let platform = platform();
         let desktop = desktop();
         table()
@@ -914,16 +957,28 @@ pub mod profiles {
                 known.platform == platform
                     && known.desktop.as_deref().is_none_or(|name| name == desktop)
             })
-            .flat_map(|desktop| desktop.steals.iter())
+            .flat_map(|desktop| {
+                if direct {
+                    &desktop.direct_steals
+                } else {
+                    &desktop.steals
+                }
+            })
             .chain(
                 table()
                     .terminals
                     .iter()
                     .filter(|known| matches_profile(terminal, &known.terminal))
-                    .flat_map(|known| known.steals.iter()),
+                    .flat_map(|known| {
+                        if direct {
+                            &known.direct_steals
+                        } else {
+                            &known.steals
+                        }
+                    }),
             )
             .find(|stolen| {
-                applies_on(stolen, platform) && stolen.chord.eq_ignore_ascii_case(&wanted)
+                applies_on(stolen, platform) && stolen.chord.eq_ignore_ascii_case(wanted)
             })
             .map(|stolen| stolen.does.as_str())
     }
@@ -951,12 +1006,14 @@ pub mod profiles {
     mod tests {
 
         use super::super::super::keybinds::KeyCombo;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         /// The shipped table parses, and every row is a chord the preferences
         /// can hold. The lookup compares against `KeyCombo::key()`, so a chord
         /// that does not round-trip through the parser matches nothing.
         /// `KeyCombo` carries control and shift and no Alt, so the table
-        /// lists no Alt chord.
+        /// lists no Alt chord in `steals`. Physical pane chords use their
+        /// own lookup and table field.
         #[test]
         fn every_row_of_the_table_is_a_chord_the_studio_could_bind() {
             let mut rows = 0;
@@ -1018,6 +1075,106 @@ pub mod profiles {
                 );
                 assert!(!limitation.reason.is_empty());
             }
+            let direct_chords = [
+                "ctrl+alt+left",
+                "ctrl+alt+right",
+                "ctrl+alt+up",
+                "ctrl+alt+down",
+                "ctrl+alt+shift+left",
+                "ctrl+alt+shift+right",
+                "ctrl+alt+shift+up",
+                "ctrl+alt+shift+down",
+                "ctrl+alt+enter",
+            ];
+            for row in super::table()
+                .terminals
+                .iter()
+                .flat_map(|known| &known.direct_steals)
+                .chain(
+                    super::table()
+                        .platforms
+                        .iter()
+                        .flat_map(|known| &known.direct_steals),
+                )
+            {
+                assert!(direct_chords.contains(&row.chord.as_str()), "{}", row.chord);
+                assert!(!row.does.is_empty(), "{} has no action", row.chord);
+            }
+        }
+
+        #[test]
+        fn direct_pane_chords_report_known_host_and_desktop_interception() {
+            let key = |code, shift| {
+                KeyEvent::new(
+                    code,
+                    KeyModifiers::CONTROL
+                        | KeyModifiers::ALT
+                        | if shift {
+                            KeyModifiers::SHIFT
+                        } else {
+                            KeyModifiers::NONE
+                        },
+                )
+            };
+            let _platform = super::ForcePlatformForTest::set("windows");
+            let _desktop = super::ForceDesktopForTest::set("");
+            assert!(super::direct_steals("Windows Terminal", &key(KeyCode::Left, false)).is_some());
+            assert!(
+                super::direct_steals("Windows Terminal", &key(KeyCode::Right, false)).is_none()
+            );
+            assert!(
+                super::direct_steals("Windows Terminal", &key(KeyCode::Enter, false)).is_none()
+            );
+            for code in [
+                KeyCode::Left,
+                KeyCode::Right,
+                KeyCode::Up,
+                KeyCode::Down,
+                KeyCode::Enter,
+            ] {
+                assert!(super::direct_steals("Tabby", &key(code, false)).is_some());
+            }
+            for code in [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down] {
+                assert!(super::direct_steals("WezTerm", &key(code, true)).is_some());
+                assert!(super::direct_steals("WezTerm", &key(code, false)).is_none());
+                assert!(super::direct_steals("contour", &key(code, false)).is_some());
+                assert!(super::direct_steals("contour", &key(code, true)).is_some());
+            }
+            for code in [KeyCode::Left, KeyCode::Right] {
+                assert!(super::direct_steals("Konsole", &key(code, false)).is_some());
+            }
+            assert!(super::direct_steals("Konsole", &key(KeyCode::Up, false)).is_none());
+            for code in [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down] {
+                assert!(super::direct_steals("Ghostty", &key(code, false)).is_some());
+                assert!(super::direct_steals("Ghostty", &key(code, true)).is_none());
+            }
+            let _linux = super::ForcePlatformForTest::set("linux");
+            for code in [KeyCode::Left, KeyCode::Right] {
+                assert!(super::direct_steals("Hyper", &key(code, false)).is_some());
+            }
+            for code in [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down] {
+                assert!(super::direct_steals("rio", &key(code, true)).is_some());
+                assert!(super::direct_steals("Yakuake", &key(code, false)).is_some());
+            }
+            let _gnome = super::ForceDesktopForTest::set("gnome");
+            for code in [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down] {
+                for shift in [false, true] {
+                    assert!(super::direct_steals("unknown", &key(code, shift)).is_some());
+                }
+            }
+            {
+                let _other = super::ForceDesktopForTest::set("");
+                assert!(super::direct_steals("unknown", &key(KeyCode::Left, false)).is_none());
+            }
+            {
+                let _mac = super::ForcePlatformForTest::set("macos");
+                assert!(super::direct_steals("Ghostty", &key(KeyCode::Left, false)).is_none());
+                assert!(super::direct_steals("contour", &key(KeyCode::Left, false)).is_none());
+            }
+            assert!(
+                super::direct_steals("unknown", &KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+                    .is_none()
+            );
         }
 
         /// A composed Option digit is also a key of some layout - `§` on
@@ -1214,7 +1371,7 @@ pub mod profiles {
             assert_eq!(detect(&[("XDG_CURRENT_DESKTOP", "KDE")]), "plasma");
             assert_eq!(detect(&[("XDG_CURRENT_DESKTOP", "other:Plasma")]), "plasma");
             assert_eq!(detect(&[("KDE_FULL_SESSION", "true")]), "plasma");
-            assert_eq!(detect(&[("XDG_CURRENT_DESKTOP", "GNOME")]), "");
+            assert_eq!(detect(&[("XDG_CURRENT_DESKTOP", "GNOME")]), "gnome");
             assert_eq!(detect(&[("XDG_CURRENT_DESKTOP", "XFCE")]), "xfce");
             assert_eq!(detect(&[("KDE_FULL_SESSION", "false")]), "");
             let _platform = super::ForcePlatformForTest::set("linux");

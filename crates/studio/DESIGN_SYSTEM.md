@@ -587,12 +587,14 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 - A click selects a scene on release. A drag along the strip moves the tab.
   `TabSlide` moves the drawn chips while the drop targets stay fixed.
   Neither gesture plays a scene.
-- `app/tabs.rs` routes a drag over the editor and Ctrl+Alt+Enter to the
-  same preview. The proposed pane is cleared, washed in its theme pane
-  colour, and outlined with a centered action label. Pane swap uses the
-  same target preview. The hint line shows the keys. `app/panes/dock.rs`
+- `app/tabs.rs` routes a tab or pane-title drag over the editor and
+  Ctrl+Alt+Enter, when the terminal sends it, to the same preview. The
+  proposed pane is cleared, washed in its theme pane colour, and outlined
+  with a centered action label. Pane swap uses the same target preview.
+  The hint line shows the keys. `app/panes/dock.rs`
   computes the grid for both preview and release. Only the drop or Enter
-  applies it. Esc cancels.
+  applies it. Esc cancels. View > Arrange panes starts the swap preview.
+  Its `d` key switches to the same docking preview without a Dock menu row.
 
 ### 4.6 Pane title
 
@@ -605,10 +607,12 @@ Owner: `view/source.rs` `PaneTitle`, with `pane_style` from
 
 The title and the scene chip use the same `pane_style`, so they always
 match. Prefix: `⚙ ` prebake, `▷ ` replay, `▶ ` playing. A click focuses the
-pane. A lower title resizes the rows. The three cells of a vertical divider
-resize the adjacent columns. Their arrows appear on hover and fade after
-the pointer leaves. The vertical rule stays visible. View > Resize pane
-keeps the arrows visible and uses arrows or `hjkl` to move the borders.
+pane. Dragging its title docks it with the same preview as a tab. The
+rightmost four cells of a lower title resize the rows; hovering anywhere
+on that title reveals the grip. The three cells of a vertical divider
+resize adjacent columns. Both grips' arrows fade after the pointer leaves.
+The vertical rule stays visible. View > Resize pane keeps the arrows
+visible and uses arrows or `hjkl` to move the borders.
 
 ### 4.7 Editor pane
 
