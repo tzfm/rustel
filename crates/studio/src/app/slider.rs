@@ -1385,10 +1385,10 @@ pub(super) struct SliderKeyRun {
     count: u32,
 }
 
-/// A normal `slider` becomes a twenty-cell track. The bracket and the
+/// A normal `slider` becomes a ten-cell track. The bracket and the
 /// numeric arguments remain editable text after it and never change the
 /// track's length.
-const SLIDER_PILL_EXTRA: u16 = 14;
+const SLIDER_PILL_EXTRA: u16 = 4;
 
 /// A scene's live controls, pinned to the text revision they were read from.
 ///
@@ -2527,7 +2527,7 @@ mod tests {
             let (mut app, scene, call) = slider_app(directory.path());
             let (x, width, row) = lay_out(&mut app, scene, call);
             assert!(
-                width >= 20,
+                width >= 10,
                 "the rail provides more cell positions: {width}"
             );
 
@@ -2936,11 +2936,11 @@ mod tests {
             );
             app.ui_settings.frequency_slider_log = false;
             let (x, width, row) = lay_out(&mut app, scene, call);
-            assert_eq!(width, 20);
+            assert_eq!(width, 10);
             app.features.cell_pixels = Some((10, 20));
 
             // The reported Windows Terminal session supplies cells despite its
-            // known cell dimensions. Nineteen intervals span the entire range.
+            // known cell dimensions. Nine intervals span the entire range.
             mouse(
                 &mut app,
                 MouseEventKind::Down(MouseButton::Left),
@@ -2948,32 +2948,32 @@ mod tests {
                 row,
             );
             // A cell holds hundreds of hertz here, so it lands on a whole one.
-            assert_eq!(value(&app, scene, call), 1142.0);
-            assert!(app.footer_status().starts_with("1142 · mouse: cells"));
+            assert_eq!(value(&app, scene, call), 2300.0);
+            assert!(app.footer_status().starts_with("2300 · mouse: cells"));
             mouse(
                 &mut app,
                 MouseEventKind::Drag(MouseButton::Left),
                 x + 3,
                 row,
             );
-            assert_eq!(value(&app, scene, call), 1663.0);
-            assert!(app.footer_status().starts_with("1663 · mouse: cells"));
+            assert_eq!(value(&app, scene, call), 3400.0);
+            assert!(app.footer_status().starts_with("3400 · mouse: cells"));
             mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 3, row);
 
             // A terminal supplying pixels provides distinct positions within
             // that same character. A ten-pixel cell has its center at index 4.5.
-            // A pixel still spans about 52 Hz, so each lands on a whole one.
+            // A pixel still spans about 110 Hz, so each lands on a whole one.
             let (x, _, row) = lay_out(&mut app, scene, call);
             app.features.pixel_mouse = true;
             let pixel_cell_start = (x + 3) * 10;
             let pixel_row = row * 20 + 9;
             let mut previous = None;
             for (offset, expected) in [
-                (2, 1533.0),
-                (3, 1585.0),
-                (4, 1637.0),
-                (5, 1689.0),
-                (6, 1741.0),
+                (2, 3125.0),
+                (3, 3235.0),
+                (4, 3345.0),
+                (5, 3455.0),
+                (6, 3565.0),
             ] {
                 let kind = if previous.is_none() {
                     MouseEventKind::Down(MouseButton::Left)
@@ -3005,7 +3005,7 @@ mod tests {
             );
 
             assert_eq!(app.armed_slider, Some((scene, call)));
-            for (key, expected) in [(KeyCode::Right, 1741.01), (KeyCode::Left, 1741.0)] {
+            for (key, expected) in [(KeyCode::Right, 3565.01), (KeyCode::Left, 3565.0)] {
                 app.handle_terminal_event(Event::Key(KeyEvent::new(key, KeyModifiers::SHIFT)))
                     .expect("fine adjustment handled");
                 assert_eq!(
@@ -3065,7 +3065,7 @@ mod tests {
             let (mut app, scene, call) = slider_app(directory.path());
             let (_, width, _) = lay_out(&mut app, scene, call);
             let area = app.regions.panes[0].editor;
-            let grid = GridRect::new(area.x + 4, area.y, call as u16 + width - 1, 4);
+            let grid = GridRect::new(area.x + 4, area.y, call as u16 + width - 1, 8);
             for (wrap, left) in [(false, 0), (true, 0), (false, call + 1)] {
                 // A row wide enough for the whole rail can wrap it intact. To
                 // exercise a split cover, the wrapped row must be narrower.
@@ -3409,7 +3409,7 @@ mod tests {
                 if expanded {
                     assert_eq!(midpoint, 1000.0, "the center is the geometric mean");
                 } else {
-                    assert!(midpoint < 1000.0 && midpoint > 980.0);
+                    assert!(midpoint < 1000.0 && midpoint > 960.0);
                     mouse(
                         &mut app,
                         MouseEventKind::Drag(MouseButton::Left),
