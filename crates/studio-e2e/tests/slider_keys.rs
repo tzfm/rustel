@@ -133,7 +133,7 @@ fn arming_scrolls_sideways_to_the_whole_slider() {
         let (before, _) = screen
             .split_once(numbers)
             .unwrap_or_else(|| panic!("{code:?} left {numbers} off screen:\n{screen}"));
-        let track: String = before.chars().rev().take(20).collect();
+        let track: String = before.chars().rev().take(10).collect();
         assert!(
             track.chars().all(|cell| "─█".contains(cell)) && track.contains('█'),
             "{code:?} cut the track of {numbers}: {track}"

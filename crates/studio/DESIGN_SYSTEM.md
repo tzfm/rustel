@@ -649,8 +649,8 @@ Owner: `view/source.rs` `draw_slider_control`, `slider_track_span`. State:
 `App.live_sliders`, `App.armed_slider` in `app/slider.rs`.
 
 ```text
-$: s("bd").lpf(─────█──────────────(800, 100, 4000))
-               |<---- 20 cells --->|
+$: s("bd").lpf(──█───────(800, 100, 4000))
+               |10 cells|
 ```
 
 - The pill covers the widened `slider` name. The bracket and the numbers
