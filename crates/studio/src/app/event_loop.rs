@@ -362,14 +362,14 @@ impl App {
             advance_focus_rotation_flash(&mut self.focus_rotation_flash, now);
         self.dirty_frame |= rotation_flash_expired;
         let sliding = self.advance_tab_slide(now);
-        let pane_swapping = self.advance_pane_swap_slide(now);
+        let panes_sliding = self.advance_pane_slide(now);
         let divider_fading = self.advance_pane_divider_hover(now);
         let close_fading = self.advance_dock_close_hover(now);
         (
             flashing
                 || rotation_flashing
                 || sliding
-                || pane_swapping
+                || panes_sliding
                 || divider_fading
                 || close_fading,
             now,
@@ -547,6 +547,9 @@ impl App {
             // bus, ALSA's "Midi Through"), the loop keeps its long idle
             // sleep.
             let wait_from = Instant::now();
+            // A preview can start during draw, after the animation poll.
+            // Give it the next frame instead of the idle delay.
+            let animating = animating || self.advance_pane_slide(wait_from);
             let wait = loop_wait(
                 pacing_wait(
                     animating,

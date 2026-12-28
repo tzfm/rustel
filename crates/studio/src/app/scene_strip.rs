@@ -472,20 +472,13 @@ impl App {
     }
 
     pub(super) fn close_scene(&mut self) {
-        self.close_tab(self.scenes.current().id);
-    }
-
-    pub(super) fn close_tab(&mut self, id: SceneId) {
-        let Some(scene) = self.scenes.get(id) else {
-            return;
-        };
-        if let Some(scope) = scene.prebake() {
-            return self.close_prebake(id, scope);
+        if let Some(scope) = self.current_prebake() {
+            return self.close_prebake(scope);
         }
-        if scene.is_replay() {
+        if self.scenes.current().is_replay() {
             return self.close_replay();
         }
-        self.close_score(id, None);
+        self.close_score(self.scenes.current().id, None);
     }
 
     /// The close-scene chord: over the set panel it closes the selected
@@ -670,25 +663,14 @@ impl App {
         self.dirty_frame = true;
     }
 
-    pub(super) fn scene_chip_at(&self, x: u16, y: u16) -> Option<(SceneId, Rect)> {
+    pub(super) fn scene_chip_at(&self, x: u16, y: u16) -> Option<(usize, Rect)> {
         if !within(self.regions.scenes, x, y) {
             return None;
         }
-        let (index, hit) = view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
+        view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
             .into_iter()
             .enumerate()
-            .find(|(_, hit)| within(*hit, x, y))?;
-        // Under a tape the strip holds the tape's chip alone; its scene
-        // is wherever the set keeps it.
-        let scene = if self.replay_view.is_some() {
-            self.scenes
-                .scenes()
-                .iter()
-                .find(|scene| scene.is_replay())?
-        } else {
-            self.scenes.scenes().get(index)?
-        };
-        Some((scene.id, hit))
+            .find(|(_, hit)| within(*hit, x, y))
     }
 
     /// What every path onto a scene ends with: the focused pane shows the
@@ -714,15 +696,20 @@ impl App {
 
     /// The strip's chips, as drawn and as hit-tested.
     pub(super) fn scene_chips(&self) -> Vec<SceneChip> {
+        self.chips_for_panes(None)
+    }
+
+    pub(super) fn chips_for_panes(&self, preview: Option<&Panes>) -> Vec<SceneChip> {
+        let panes = preview.unwrap_or(&self.panes);
+        let current = preview.map_or(self.scenes.current().id, |p| p[p.focused()].scene);
         let playing = self.is_playing();
         let multi_part = !self.playing_parts.is_empty();
         // Under a tape the strip is the tape's alone.
         self.scenes
             .scenes()
             .iter()
-            .enumerate()
-            .filter(|(_, scene)| self.replay_view.is_none() || scene.is_replay())
-            .map(|(index, scene)| SceneChip {
+            .filter(|scene| self.replay_view.is_none() || scene.is_replay())
+            .map(|scene| SceneChip {
                 prebake: scene.prebake(),
                 replay: scene.is_replay(),
                 name: self
@@ -731,10 +718,10 @@ impl App {
                         format!("{} · {}", scene.name(), view::collab_kind_label(kind))
                     })
                     .unwrap_or_else(|| scene.name()),
-                current: index == self.scenes.current_index(),
+                current: scene.id == current,
                 // The chip wears the colour of the pane that shows it. A click
                 // on one in the other pane moves the caret there.
-                pane: self.panes.iter().position(|shown| shown.scene == scene.id),
+                pane: panes.position(scene.id),
                 playing: playing
                     && if multi_part {
                         self.playing_parts.contains_key(&scene.id)

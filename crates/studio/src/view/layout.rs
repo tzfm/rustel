@@ -434,6 +434,62 @@ impl PaneRegion {
         }
     }
 
+    pub(crate) fn for_area(
+        area: Rect,
+        body: Rect,
+        pane_count: usize,
+        minimap: bool,
+        zen: bool,
+    ) -> Self {
+        let mut pane = Self::in_body(area, body);
+        if zen {
+            return pane;
+        }
+        let room = pane.editor;
+        if room.is_empty() {
+            return pane;
+        }
+        // The lower title is also the row grip. Keep it within reach
+        // after a drag all the way down to the minimum height.
+        let title_height = u16::from(pane_count > 1 && (room.height >= 4 || room.y > body.y));
+        let source = Rect::new(
+            room.x,
+            room.y.saturating_add(title_height),
+            room.width,
+            room.height.saturating_sub(title_height),
+        );
+        let minimap_width = if pane.area.width >= MINIMAP_MIN_EDITOR_WIDTH && minimap {
+            (pane.area.width / 10).clamp(6, 14)
+        } else {
+            0
+        };
+        // With the minimap off a one-cell scrollbar keeps the right edge.
+        let scrollbar_width = u16::from(!minimap && pane.area.width >= SCROLLBAR_MIN_EDITOR_WIDTH);
+        pane.title = Rect::new(room.x, room.y, room.width, title_height);
+        pane.editor = Rect::new(
+            source.x,
+            source.y,
+            source
+                .width
+                .saturating_sub(minimap_width)
+                .saturating_sub(scrollbar_width),
+            source.height,
+        );
+        pane.minimap = Rect::new(
+            source.right().saturating_sub(minimap_width),
+            source.y,
+            minimap_width,
+            source.height,
+        );
+        pane.scrollbar = Rect::new(
+            source.right().saturating_sub(scrollbar_width),
+            source.y,
+            scrollbar_width,
+            source.height,
+        );
+        pane
+    }
+
     /// The same full-height strip serves drawing and pointer hits.
     pub(crate) fn divider(&self) -> Rect {
         Rect::new(
@@ -1235,51 +1291,9 @@ fn layout_regions(
     }
 
     let laid = pane_areas(body, grid);
-    let mut panes = laid.areas.map(|room| PaneRegion::in_body(room, body));
-    for pane in &mut panes {
-        let room = pane.editor;
-        if room.is_empty() {
-            continue;
-        }
-        // The lower title is also the row grip. Keep it within reach
-        // after a drag all the way down to the minimum height.
-        let title_height = u16::from(pane_count > 1 && (room.height >= 4 || room.y > body.y));
-        let source = Rect::new(
-            room.x,
-            room.y.saturating_add(title_height),
-            room.width,
-            room.height.saturating_sub(title_height),
-        );
-        let minimap_width = if pane.area.width >= MINIMAP_MIN_EDITOR_WIDTH && minimap {
-            (pane.area.width / 10).clamp(6, 14)
-        } else {
-            0
-        };
-        // With the minimap off a one-cell scrollbar keeps the right edge.
-        let scrollbar_width = u16::from(!minimap && pane.area.width >= SCROLLBAR_MIN_EDITOR_WIDTH);
-        pane.title = Rect::new(room.x, room.y, room.width, title_height);
-        pane.editor = Rect::new(
-            source.x,
-            source.y,
-            source
-                .width
-                .saturating_sub(minimap_width)
-                .saturating_sub(scrollbar_width),
-            source.height,
-        );
-        pane.minimap = Rect::new(
-            source.right().saturating_sub(minimap_width),
-            source.y,
-            minimap_width,
-            source.height,
-        );
-        pane.scrollbar = Rect::new(
-            source.right().saturating_sub(scrollbar_width),
-            source.y,
-            scrollbar_width,
-            source.height,
-        );
-    }
+    let panes = laid
+        .areas
+        .map(|area| PaneRegion::for_area(area, body, pane_count, minimap, chrome.zen));
     StudioRegions {
         menu,
         header,

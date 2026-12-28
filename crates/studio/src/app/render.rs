@@ -373,21 +373,34 @@ impl App {
         #[cfg(feature = "hydra")]
         self.sync_settings_webcam_preview();
 
-        // Lay every pane out before decorating: the audible scene's marks
-        // are mapped once, in its own coordinates, and drawn wherever it is.
-        let maps = self.lay_out_panes(regions)?;
+        // Keep the last committed maps for hit tests during a gesture.
+        // Building both widths would rewrap each score twice every frame.
+        let (preview, mut drawing) = self
+            .pane_preview(started)
+            .map_or((None, regions), |(panes, layout)| (Some(panes), layout));
+        let sliding = self.slide_pane_regions(preview.as_ref(), &mut drawing, started);
+        let projecting = preview.is_some() || sliding;
+        let maps = if projecting {
+            self.preview_maps(preview.as_ref().unwrap_or(&self.panes), &drawing)?
+        } else {
+            self.lay_out_panes(regions)?
+        };
         self.refresh_decorations();
         self.prepare_log_sheet();
-
-        let (inputs, visuals) = self.frame_inputs(started);
+        let (inputs, visuals) = self.frame_inputs(started, preview.as_ref());
         // The overlays are read, and the theme editor lent to the paint half,
         // before the chrome, the panes and the view borrow the studio until
         // the frame is rendered; none of them reads the theme editor.
         let mut overlays = self.frame_overlays();
         let chrome = self.studio_chrome(&inputs, &visuals, started);
-        let chip_sets = self.pane_slider_chips();
-        let panes = self.pane_views(&maps, &chip_sets, &inputs);
-        let view = self.studio_view(panes, &inputs, visuals, &overlays);
+        let order = preview.as_ref().unwrap_or(&self.panes);
+        let chip_sets = self.pane_slider_chips(order);
+        let mut panes = self.pane_views(order, &maps, &chip_sets, &inputs);
+        if projecting {
+            panes.sort_by_key(|pane| pane.focused);
+        }
+        let mut view = self.studio_view(panes, &inputs, visuals, &overlays);
+        view.pane_preview = projecting;
         let snippet_box = self.snippet_box();
         // Real pixels when the terminal can show them; cell colours when it
         // cannot. Never both, or the picture would be drawn twice.
@@ -404,7 +417,14 @@ impl App {
             .hydra_shelf_last
             .as_ref()
             .filter(|_| cells && overlays.help.is_none());
-        let mut parts = self.frame_parts(&maps, &chip_sets, &inputs.menus, &overlays, snippet_box);
+        let mut parts = self.frame_parts(
+            order,
+            &maps,
+            &chip_sets,
+            &inputs.menus,
+            &overlays,
+            snippet_box,
+        );
         let locator = view.panes.iter().find_map(|pane| {
             let progress = pane.locate_flash?;
             let center = pane
@@ -418,7 +438,7 @@ impl App {
         // the composed buffer inside the same scope, before the terminal can
         // swap it.
         let frame = out;
-        view::render(frame, &regions, view, chrome);
+        view::render(frame, &drawing, view, chrome);
         let slider_glyphs = parts.slider_glyphs(frame.buffer_mut());
         // `render` draws from the view and the chrome alone, never from the
         // theme's visual, which is lent to the paint half once they are done.
@@ -433,7 +453,6 @@ impl App {
             started,
         );
         parts.paint_stage(frame);
-        self.paint_pane_gesture(frame.buffer_mut());
         self.paint_theme_editor_sheet(
             frame,
             overlays.theme_editor_visible,
@@ -489,7 +508,7 @@ impl App {
         self.theme_visual = theme_visual;
         self.theme_editor = overlays.theme_editor.take();
         self.push_pixel_pictures(frame, terminal_area, parts, native_picture, &overlays);
-        self.finish_frame(maps, started, inputs.stats);
+        self.finish_frame((!projecting).then_some(maps), started, inputs.stats);
         Ok(())
     }
 
@@ -681,6 +700,40 @@ impl App {
         Ok(maps)
     }
 
+    fn preview_maps(
+        &self,
+        panes: &Panes,
+        regions: &StudioRegions,
+    ) -> Result<Vec<Option<ScreenMap>>, RuntimeError> {
+        panes
+            .iter()
+            .zip(&regions.panes)
+            .map(|(pane, region)| {
+                let Some(scene) = self
+                    .scenes
+                    .get(pane.scene)
+                    .filter(|_| !region.area.is_empty())
+                else {
+                    return Ok(None);
+                };
+                let mut area = region.editor;
+                let numbered = self.ui_settings.line_numbers;
+                view::split_horizontal_scrollbar(
+                    &scene.editor,
+                    &mut area,
+                    numbered,
+                    self.ui_settings.show_scrollbars,
+                );
+                let grid = view::source_grid(&scene.editor, area, numbered);
+                scene
+                    .editor
+                    .preview_map(grid, self.ui_settings.wrap)
+                    .map(Some)
+                    .map_err(|error| RuntimeError::Message(error.to_string()))
+            })
+            .collect()
+    }
+
     /// Read what the chrome, the panes and the sheets are drawn from,
     /// sampling the host on the way.
     ///
@@ -689,7 +742,11 @@ impl App {
     /// the camera picture the studio draws itself is taken from the input
     /// policy and handed to the theme's painter. It also advances the sound
     /// clock (`count_sound`), so a frame reads it once.
-    fn frame_inputs(&mut self, started: Instant) -> (FrameInputs, VisualReadings) {
+    fn frame_inputs(
+        &mut self,
+        started: Instant,
+        preview: Option<&Panes>,
+    ) -> (FrameInputs, VisualReadings) {
         let status = if self.piano.open {
             self.piano_status()
         } else {
@@ -734,7 +791,8 @@ impl App {
         } else {
             self.process.sample(started)
         };
-        let chips = self.scene_chips();
+        let panes = preview.unwrap_or(&self.panes);
+        let chips = self.chips_for_panes(preview);
         let lint_message = self.lint_message();
         // While an outside clock owns the tempo, the score's own tempo
         // calls are shown for what they are: overridden.
@@ -742,8 +800,7 @@ impl App {
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| snapshot.clock.leader().is_some());
-        let overridden_ranges = self
-            .panes
+        let overridden_ranges = panes
             .iter()
             .map(|pane| {
                 if !following {
@@ -755,12 +812,11 @@ impl App {
                     .unwrap_or_default()
             })
             .collect::<Vec<_>>();
-        let bracket_ranges = self
-            .panes
+        let bracket_ranges = panes
             .iter()
             .enumerate()
             .map(|(index, pane)| {
-                if index != self.panes.focused() || !settings::brackets() {
+                if index != panes.focused() || !settings::brackets() {
                     return Vec::new();
                 }
                 self.scenes
@@ -769,13 +825,11 @@ impl App {
                     .unwrap_or_default()
             })
             .collect::<Vec<_>>();
-        let lint_ranges = self
-            .panes
+        let lint_ranges = panes
             .iter()
             .map(|pane| self.lint_ranges(pane.scene))
             .collect::<Vec<_>>();
-        let peer_marks = self
-            .panes
+        let peer_marks = panes
             .iter()
             .map(|pane| self.peer_marks_for(pane.scene))
             .collect::<Vec<_>>();
@@ -920,7 +974,8 @@ impl App {
         let snapshot = self.snapshot.as_ref();
         let scene = self.scenes.current();
         StudioChrome {
-            caret_visible: self.pinned_frame_inputs() || self.caret_visible,
+            caret_visible: self.pane_keys.is_none()
+                && (self.pinned_frame_inputs() || self.caret_visible),
             keybinds: &self.keybinds,
             registry: &self.registry,
             build_features: self.options.build_features,
@@ -1106,8 +1161,8 @@ impl App {
     /// Each pane's slider chips, in pane order. Controls are not
     /// highlights: a slider is on screen wherever its call is, evaluated or
     /// not, in every pane.
-    fn pane_slider_chips(&self) -> Vec<Vec<view::SliderChip>> {
-        self.panes
+    fn pane_slider_chips(&self, panes: &Panes) -> Vec<Vec<view::SliderChip>> {
+        panes
             .iter()
             .map(|pane| self.slider_chip_views(pane.scene))
             .collect::<Vec<_>>()
@@ -1118,6 +1173,7 @@ impl App {
     /// lint, brackets and overridden tempo calls.
     fn pane_views<'a>(
         &'a self,
+        panes: &Panes,
         maps: &'a [Option<ScreenMap>],
         chip_sets: &'a [Vec<view::SliderChip>],
         inputs: &'a FrameInputs,
@@ -1133,7 +1189,7 @@ impl App {
                 intensity,
             })
         });
-        self.panes
+        panes
             .iter()
             .zip(maps)
             .enumerate()
@@ -1221,16 +1277,16 @@ impl App {
                     name,
                     dirty: scene.dirty,
                     playing,
-                    focused: index == self.panes.focused(),
+                    focused: index == panes.focused(),
                     flash: flash_pulse.filter(|_| {
                         self.evaluation_flash
                             .as_ref()
                             .is_some_and(|flash| flash.pane == index && flash.scene == pane.scene)
                     }),
-                    locate_flash: (index == self.panes.focused())
+                    locate_flash: (index == panes.focused())
                         .then_some(inputs.locating_caret)
                         .flatten(),
-                    timeline_focus: index == self.panes.focused() && self.focus == Focus::Timeline,
+                    timeline_focus: index == panes.focused() && self.focus == Focus::Timeline,
                     line_numbers: self.ui_settings.line_numbers,
                     language: scene.language(),
                 })
@@ -1350,6 +1406,7 @@ impl App {
             scenes: &inputs.chips,
             strip_mode: &self.strip_mode,
             tab_slide: self.tab_slide_frame(Instant::now()),
+            pane_preview: false,
             reference: self
                 .reference_panel
                 .as_ref()
@@ -1456,6 +1513,7 @@ impl App {
     /// sounding marks, and the stage's pictures with their exclusions.
     fn frame_parts(
         &self,
+        panes: &Panes,
         maps: &[Option<ScreenMap>],
         chip_sets: &[Vec<view::SliderChip>],
         menus: &[super::super::menu::Menu],
@@ -1470,10 +1528,10 @@ impl App {
         #[cfg(not(feature = "hydra"))]
         let theme_native_visible = true;
         let chrome_rects = self.chrome_rects(menus, overlays);
-        let selection_cells = self.selected_cells(maps);
+        let selection_cells = self.selected_cells(panes, maps);
         // A sounding event's highlight is the top layer: the picture does
         // not run through it.
-        let highlight_cells = self.marked_cells(maps);
+        let highlight_cells = self.marked_cells(panes, maps);
         // The selection's wash is the theme's own budget - the most its
         // selection colours can take before the text on them drops below
         // legible - scaled by how far `ui opacity` sits from its default, so
@@ -2033,12 +2091,14 @@ impl App {
     #[allow(clippy::print_stderr, reason = "performance records are opt-in output")]
     fn finish_frame(
         &mut self,
-        maps: Vec<Option<ScreenMap>>,
+        maps: Option<Vec<Option<ScreenMap>>>,
         started: Instant,
         stats: ProcessStats,
     ) {
-        for (pane, map) in self.panes.iter_mut().zip(maps) {
-            pane.last_map = map;
+        if let Some(maps) = maps {
+            for (pane, map) in self.panes.iter_mut().zip(maps) {
+                pane.last_map = map;
+            }
         }
         let painted_at = Instant::now();
         for input in self
@@ -2176,13 +2236,17 @@ impl App {
 
     /// The screen cells under the sounding events' marks, in every pane that
     /// carries active marks.
-    fn marked_cells(&self, maps: &[Option<ScreenMap>]) -> std::collections::HashSet<(u16, u16)> {
+    fn marked_cells(
+        &self,
+        panes: &Panes,
+        maps: &[Option<ScreenMap>],
+    ) -> std::collections::HashSet<(u16, u16)> {
         let mut cells = std::collections::HashSet::new();
         let multi_part = !self.playing_parts.is_empty();
         if !multi_part && self.marks.is_empty() {
             return cells;
         }
-        for (pane, map) in self.panes.iter().zip(maps) {
+        for (pane, map) in panes.iter().zip(maps) {
             let marks = if multi_part {
                 self.playing_parts
                     .get(&pane.scene)
@@ -2216,9 +2280,13 @@ impl App {
     /// Every screen cell the editor's text selections cover, across the
     /// panes - the cells [`super::super::view::SelectionWash`] names for the
     /// backdrop, computed from the same maps the frame was drawn with.
-    fn selected_cells(&self, maps: &[Option<ScreenMap>]) -> std::collections::HashSet<(u16, u16)> {
+    fn selected_cells(
+        &self,
+        panes: &Panes,
+        maps: &[Option<ScreenMap>],
+    ) -> std::collections::HashSet<(u16, u16)> {
         let mut cells = std::collections::HashSet::new();
-        for (pane, map) in self.panes.iter().zip(maps) {
+        for (pane, map) in panes.iter().zip(maps) {
             let (Some(map), Some(scene)) = (map, self.scenes.get(pane.scene)) else {
                 continue;
             };

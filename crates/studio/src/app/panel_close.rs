@@ -1,4 +1,4 @@
-//! Tabs, editor panes and docked panels share a title hover and close mark.
+//! Editor panes and docked panels share a title hover and close mark.
 //! Each surface still owns the action that puts it away.
 
 use super::*;
@@ -8,7 +8,6 @@ const CLOSE_FADE: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CloseItem {
     Dock(PanelKind, Option<usize>),
-    Tab(SceneId),
     Pane(SceneId),
 }
 
@@ -22,16 +21,10 @@ pub(super) struct PanelCloseTarget {
 
 impl PanelCloseTarget {
     fn new(item: CloseItem, title: Rect, mark_x: u16) -> Option<Self> {
-        if !title.contains((mark_x, title.y).into()) {
+        if title.width < 5 || !title.contains((mark_x, title.y).into()) {
             return None;
         }
-        // Only the last cell of a tab is padding. Its neighbour can be
-        // the last letter of a name or the unsaved mark.
-        let hit_x = match item {
-            CloseItem::Tab(_) => mark_x,
-            _ if title.width < 5 => return None,
-            _ => mark_x.saturating_sub(1).max(title.x),
-        };
+        let hit_x = mark_x.saturating_sub(1).max(title.x);
         Some(Self {
             item,
             title,
@@ -165,8 +158,11 @@ impl App {
         }
     }
 
-    fn score_close_at(&self, x: u16, y: u16) -> Option<PanelCloseTarget> {
-        if self.strip_mode != SceneStripMode::Idle
+    fn pane_close_at(&self, x: u16, y: u16) -> Option<PanelCloseTarget> {
+        if self.panes.len() < 2
+            || self.panes.len() != self.regions.pane_count
+            || self.pane_slide.is_some()
+            || self.strip_mode != SceneStripMode::Idle
             || self.pane_keys.is_some()
             || !matches!(self.pointer, None | Some(Pointer::Close(_)))
             || self.reference_panel.is_some() && within(self.regions.reference, x, y)
@@ -174,23 +170,6 @@ impl App {
                 .set_panel
                 .as_ref()
                 .is_some_and(|panel| panel.contains(self.regions.sidebar, self.frame, x, y))
-        {
-            return None;
-        }
-        if let Some((id, tab)) = self.scene_chip_at(x, y) {
-            if self.tab_slide.is_some()
-                || self
-                    .scene_capabilities(id)
-                    .allows(LocalOnly::CloseScene)
-                    .is_err()
-            {
-                return None;
-            }
-            return PanelCloseTarget::new(CloseItem::Tab(id), tab, tab.right() - 1);
-        }
-        if self.panes.len() < 2
-            || self.panes.len() != self.regions.pane_count
-            || self.pane_swap_slide.is_some()
         {
             return None;
         }
@@ -239,14 +218,14 @@ impl App {
                 return Some(target);
             }
         }
-        self.score_close_at(x, y)
+        self.pane_close_at(x, y)
     }
 
     fn close_target_is_current(&self, target: PanelCloseTarget) -> bool {
         self.dock_close_available()
             && match target.item {
                 CloseItem::Dock(kind, viz) => self.dock_close_target(kind, viz),
-                _ => self.score_close_at(target.mark.0, target.mark.1),
+                CloseItem::Pane(_) => self.pane_close_at(target.mark.0, target.mark.1),
             } == Some(target)
     }
 
@@ -330,17 +309,12 @@ impl App {
     pub(super) fn release_close(&mut self, target: PanelCloseTarget, x: u16, y: u16) {
         self.panel_close_hover = None;
         self.dirty_frame = true;
-        if !within(target.hit, x, y) || !self.close_target_is_current(target) {
-            return;
-        }
-        match target.item {
-            CloseItem::Tab(id) => self.close_tab(id),
-            CloseItem::Pane(id) => {
-                if let Some(index) = self.panes.position(id) {
-                    self.close_pane_at(index);
-                }
-            }
-            CloseItem::Dock(..) => {}
+        if let CloseItem::Pane(id) = target.item
+            && within(target.hit, x, y)
+            && self.close_target_is_current(target)
+            && let Some(index) = self.panes.position(id)
+        {
+            self.close_pane_at(index);
         }
     }
 
@@ -361,11 +335,7 @@ impl App {
             return;
         }
         if let Some(cell) = buffer.cell_mut(hover.target.mark) {
-            let ink = match hover.target.item {
-                CloseItem::Tab(_) => cell.fg,
-                _ => self.theme.muted,
-            };
-            let foreground = super::super::theme::mix(cell.bg, ink, strength);
+            let foreground = super::super::theme::mix(cell.bg, self.theme.muted, strength);
             cell.set_symbol("×").set_fg(foreground);
         }
     }

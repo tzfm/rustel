@@ -205,7 +205,8 @@ impl App {
                 | MouseEventKind::Down(MouseButton::Left)
                 | MouseEventKind::Drag(MouseButton::Left)
                 | MouseEventKind::Up(MouseButton::Left)
-        ) {
+        ) && !matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_)))
+        {
             self.track_pane_divider_hover(x, y, Instant::now());
         }
         if matches!(mouse.kind, MouseEventKind::Moved) {

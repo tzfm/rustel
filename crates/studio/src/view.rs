@@ -86,6 +86,7 @@ pub use scene_strip::SceneStripLayout;
 pub use scene_strip::TabSlide;
 pub use scene_strip::scene_strip_hits;
 pub use scene_strip::scene_strip_layout;
+pub(crate) use scene_strip::slide_cell;
 #[cfg(feature = "hydra")]
 pub(crate) use source::draw_slider_control;
 pub(crate) use source::gutter_width;
@@ -94,6 +95,7 @@ pub(crate) use source::horizontal_scrollbar_thumb;
 pub(crate) use source::slider_cover_bounds;
 pub use source::slider_track_span;
 pub use source::source_grid;
+pub(crate) use source::split_horizontal_scrollbar;
 
 pub use layout::{
     ChromeLayout, MAX_PANES, PaneAreas, PaneGrid, PaneRegion, PaneShares, SetSidebar, Side,
@@ -768,6 +770,7 @@ impl<'a> StudioView<'a> {
             scenes: &[],
             strip_mode: &SceneStripMode::Idle,
             tab_slide: None,
+            pane_preview: false,
             reference: None,
             log: None,
             jobs: None,
@@ -913,6 +916,8 @@ pub struct StudioView<'a> {
     pub strip_mode: &'a SceneStripMode,
     /// The tab under the pointer or settling after a keyboard move.
     pub tab_slide: Option<TabSlide>,
+    /// Show the proposed editor layout without moving the caret.
+    pub pane_preview: bool,
     /// The reference column, when it is open.
     /// The open column, and whether an anchored completion is typing into
     /// it without Insert.
@@ -1182,6 +1187,14 @@ pub fn render(
         let Some(region) = layout.panes.get(pane.index) else {
             continue;
         };
+        // Moving panes can cross. The focused score is drawn last.
+        if view.pane_preview {
+            clear_overlay(
+                frame.buffer_mut(),
+                region.area,
+                Style::default().bg(theme.background),
+            );
+        }
         draw_pane_divider(
             frame.buffer_mut(),
             layout,
@@ -1238,21 +1251,12 @@ pub fn render(
         // its rows. `layout` is the base layout, before the app reserved
         // the row for its hit tests; deriving it from the same editor
         // extent keeps paint, map and mouse on one row.
-        let horizontal_scrollbar = if view.show_scrollbars
-            && pane.editor.horizontal_scroll_extent().is_some()
-            && editor_area.height > 1
-        {
-            let bar = Rect::new(
-                editor_area.x,
-                editor_area.bottom() - 1,
-                editor_area.width,
-                1,
-            );
-            editor_area.height -= 1;
-            bar
-        } else {
-            Rect::default()
-        };
+        let horizontal_scrollbar = split_horizontal_scrollbar(
+            pane.editor,
+            &mut editor_area,
+            pane.line_numbers,
+            view.show_scrollbars,
+        );
         frame.render_widget(
             EditorPane {
                 editor: pane.editor,
@@ -1281,10 +1285,8 @@ pub fn render(
                 editor_area,
             );
         }
-        if let Some(extent) = pane.editor.horizontal_scroll_extent()
-            && !horizontal_scrollbar.is_empty()
-        {
-            frame.render_widget(HorizontalScrollbar { extent, theme }, horizontal_scrollbar);
+        if let Some((bar, extent)) = horizontal_scrollbar {
+            frame.render_widget(HorizontalScrollbar { extent, theme }, bar);
         }
         if let Some(pulse) = pane.flash {
             frame.render_widget(
@@ -1306,16 +1308,27 @@ pub fn render(
                 region.minimap,
             );
         }
-        if view.show_scrollbars && Scrollbar::needed(pane.editor) && !region.scrollbar.is_empty() {
+        if view.show_scrollbars && Scrollbar::needed(pane.map) && !region.scrollbar.is_empty() {
             frame.render_widget(
                 Scrollbar {
-                    editor: pane.editor,
+                    map: pane.map,
                     theme,
                 },
                 region.scrollbar,
             );
         }
-        if pane.focused && !pane.timeline_focus {
+        if view.pane_preview && pane.focused {
+            let colour = theme.pane_colour(pane.index);
+            let tint = crate::theme::wash(theme.background, colour, 0.14);
+            for y in region.editor.y..region.editor.bottom() {
+                for x in region.editor.x..region.editor.right() {
+                    let cell = &mut frame.buffer_mut()[(x, y)];
+                    if cell.bg == theme.background {
+                        cell.bg = tint;
+                    }
+                }
+            }
+        } else if pane.focused && !pane.timeline_focus {
             cursor = pane
                 .map
                 .cell_for_offset(pane.editor.primary_selection().head);

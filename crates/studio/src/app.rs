@@ -1561,7 +1561,7 @@ struct App {
     strip_mode: SceneStripMode,
     pane_keys: Option<tabs::PaneKeys>,
     tab_slide: Option<(Instant, view::TabSlide)>,
-    pane_swap_slide: Option<(Instant, tabs::PaneSwapSlide)>,
+    pane_slide: Option<tabs::PaneSlide>,
     pane_divider_hover: Option<panes::DividerHover>,
     pane_row_hover: Option<panes::DividerHover>,
     panel_close_hover: Option<panel_close::PanelCloseHover>,
@@ -2148,7 +2148,7 @@ impl App {
             strip_mode: SceneStripMode::Idle,
             pane_keys: None,
             tab_slide: None,
-            pane_swap_slide: None,
+            pane_slide: None,
             pane_divider_hover: None,
             pane_row_hover: None,
             panel_close_hover: None,
@@ -2311,11 +2311,10 @@ impl App {
             && self.slider_precision.is_none()
             && self.replay_edit.is_none()
             && self.smart_action.is_none()
-            // While a dropdown is open, its mnemonics are unmodified letters.
-            // A quick run of them looks like a paste, and batching would
-            // insert them into the document as text instead of choosing a
-            // menu item.
+            // Menu mnemonics and pane commands use plain letters. Batching
+            // a quick sequence such as l then Enter would paste it into the score.
             && self.menu.is_none()
+            && self.pane_keys.is_none()
             && matches!(self.strip_mode, SceneStripMode::Idle)
             && self.focus == Focus::Editor
     }

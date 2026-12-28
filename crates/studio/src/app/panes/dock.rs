@@ -1,7 +1,7 @@
 //! Dock a tab by scene identity. Preview and release use the same proposed
 //! grid. Editors, play state and the current layout stay put during a drag.
 
-use super::{App, Pane, Rect, SceneId, view, within};
+use super::{App, Pane, Panes, Rect, SceneId, view, within};
 use view::Toward;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -10,16 +10,17 @@ pub(in crate::app) struct DockTarget {
     pub(in crate::app) edge: Option<Toward>,
 }
 
-struct Placement {
-    scenes: Vec<SceneId>,
-    grid: view::PaneGrid,
-    area: Rect,
-}
-
-/// The proposed pane's exact region and colour slot in the resulting grid.
-pub(in crate::app) struct DockPreview {
-    pub(in crate::app) area: Rect,
-    pub(in crate::app) pane: usize,
+impl Panes {
+    fn visible_layout(
+        &self,
+        regions: &view::StudioRegions,
+    ) -> impl Iterator<Item = (SceneId, Rect)> {
+        self.iter()
+            .zip(&regions.panes)
+            .filter_map(|(pane, region)| {
+                (!region.area.is_empty()).then_some((pane.scene, region.area))
+            })
+    }
 }
 
 impl App {
@@ -77,7 +78,11 @@ impl App {
         })
     }
 
-    fn placement(&self, source: SceneId, target: DockTarget) -> Result<Placement, &'static str> {
+    pub(in crate::app) fn placement(
+        &self,
+        source: SceneId,
+        target: DockTarget,
+    ) -> Result<Option<(Panes, view::StudioRegions)>, &'static str> {
         let gone = "tab or pane closed";
         if self.replay_view.is_some() || self.scenes.get(source).is_none() {
             return Err(gone);
@@ -96,13 +101,15 @@ impl App {
                     // A keyboard user first selected this tab. Bring the
                     // previous score back alongside it, just as an edge
                     // drop from the strip would have done.
-                    let other = self
+                    let Some(other) = self
                         .scene_visits
                         .iter()
                         .copied()
                         .chain(self.scenes.scenes().iter().map(|s| s.id))
                         .find(|&id| !self.panes.shows(id) && self.scenes.get(id).is_some())
-                        .ok_or("open a second tab to split this pane")?;
+                    else {
+                        return Ok(None);
+                    };
                     scenes[at] = other;
                 } else {
                     scenes.remove(from);
@@ -138,38 +145,37 @@ impl App {
         if area.is_empty() || (target.edge.is_some() && regions.hidden_panes > 0) {
             return Err("no room to dock here");
         }
-        Ok(Placement { scenes, grid, area })
-    }
-
-    pub(in crate::app) fn dock_preview(
-        &self,
-        source: SceneId,
-        target: DockTarget,
-    ) -> Result<DockPreview, &'static str> {
-        self.placement(source, target).map(|placement| DockPreview {
-            area: placement.area,
-            pane: placement.grid.focused,
-        })
+        let playing = self.panes.playing().map(|i| self.panes[i].scene);
+        let panes = Panes {
+            playing: playing.and_then(|id| scenes.iter().position(|&scene| scene == id)),
+            list: scenes.into_iter().map(Pane::on).collect(),
+            row_break: grid.row_break,
+            focused: grid.focused,
+            shares: grid.shares,
+            zoomed: grid.zoomed,
+            cap: self.panes.cap,
+        };
+        // Compare what is on screen. A hidden swap or an explicit row
+        // break at the default edge must not move focus or save a new grid.
+        if panes
+            .visible_layout(&regions)
+            .eq(self.panes.visible_layout(&self.regions))
+        {
+            return Ok(None);
+        }
+        Ok(Some((panes, regions)))
     }
 
     pub(in crate::app) fn dock_tab(&mut self, source: SceneId, target: DockTarget) {
         match self.placement(source, target) {
-            Ok(Placement { scenes, grid, .. }) => {
-                let playing = self.panes.playing().map(|i| self.panes[i].scene);
-                self.panes.list = scenes.into_iter().map(Pane::on).collect();
-                self.panes.playing = playing.and_then(|id| self.panes.position(id));
-                self.panes.row_break = grid.row_break;
-                self.panes.shares = grid.shares;
-                self.panes.zoomed = grid.zoomed;
-                self.focus_pane(grid.focused);
-                self.sync_reference_compat();
+            Ok(Some((panes, regions))) => {
+                self.slide_panes_to(&panes, &regions, std::time::Instant::now());
+                self.panes = panes;
+                self.status.clear();
+                self.focus_pane(self.panes.focused());
                 self.save_manifest_soon();
-                self.status = format!(
-                    "{} in pane {}",
-                    self.scenes.current().name(),
-                    grid.focused + 1
-                );
             }
+            Ok(None) => {}
             Err(reason) => self.status = reason.into(),
         }
         self.dirty_frame = true;

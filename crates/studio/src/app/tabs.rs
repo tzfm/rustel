@@ -2,27 +2,56 @@
 //! or a strip index that an incoming collaboration event can invalidate.
 
 use super::{
-    App, Buffer, Duration, Event, Focus, Instant, KeyCode, KeyEventKind, KeyModifiers, Pointer,
+    App, Duration, Event, Focus, Instant, KeyCode, KeyEventKind, KeyModifiers, Panes, Pointer,
     Rect, SceneId, SceneStripMode, panes::DockTarget, view, within,
 };
-use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::widgets::Widget;
 use view::Toward;
 
 /// A few frames at Studio's normal rate. The event loop paces the slide.
 const SLIDE: Duration = Duration::from_millis(130);
-const PANE_SWAP_SLIDE: Duration = Duration::from_millis(180);
 
-#[derive(Clone, Copy)]
-pub(super) struct PaneSwapSlide {
-    source: SceneId,
-    target: SceneId,
-    source_at: usize,
-    target_at: usize,
+pub(super) struct PaneSlide {
+    started: Option<Instant>,
+    paths: Vec<PanePath>,
+}
+
+struct PanePath {
+    scene: SceneId,
     from: Rect,
     to: Rect,
-    body: Rect,
+}
+
+impl PanePath {
+    fn area(&self, progress: f32) -> Rect {
+        let cell = |a, b| view::slide_cell(a, b, progress);
+        let x = cell(self.from.x, self.to.x);
+        let y = cell(self.from.y, self.to.y);
+        Rect::new(
+            x,
+            y,
+            cell(self.from.right(), self.to.right()) - x,
+            cell(self.from.bottom(), self.to.bottom()) - y,
+        )
+    }
+}
+
+impl PaneSlide {
+    fn matches(&self, panes: &Panes, regions: &view::StudioRegions) -> bool {
+        self.paths.len() == panes.len()
+            && self
+                .paths
+                .iter()
+                .enumerate()
+                .all(|(i, path)| path.scene == panes[i].scene && path.to == regions.panes[i].area)
+    }
+
+    fn progress(&self, now: Instant) -> f32 {
+        self.started.map_or(1.0, |at| slide_progress(at, now))
+    }
+}
+
+fn slide_progress(started: Instant, now: Instant) -> f32 {
+    (now.saturating_duration_since(started).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,13 +95,12 @@ pub(super) enum PaneKeys {
 
 impl App {
     pub(super) fn press_tab(&mut self, x: u16, y: u16) {
-        let layout = view::scene_strip_layout(self.regions.scenes, &self.scene_chips());
-        let Some(index) = layout.hits.iter().position(|&hit| within(hit, x, y)) else {
-            return;
-        };
         if self.replay_view.is_some() {
             return;
         }
+        let Some((index, hit)) = self.scene_chip_at(x, y) else {
+            return;
+        };
         if self.strip_mode != SceneStripMode::Idle {
             self.select_scene(index);
             return;
@@ -83,7 +111,7 @@ impl App {
         self.pointer = Some(Pointer::Tab(TabGrab {
             source: self.scenes.scenes()[index].id,
             press: x,
-            offset: x - layout.hits[index].x,
+            offset: x - hit.x,
             dragging: false,
             dock: None,
         }));
@@ -163,11 +191,7 @@ impl App {
         else {
             return;
         };
-        if target.edge.is_none() {
-            self.swap_panes(grab.source, target.scene);
-        } else {
-            self.dock_tab(grab.source, target);
-        }
+        self.dock_tab(grab.source, target);
     }
 
     pub(super) fn can_step_tab(&self, step: isize) -> bool {
@@ -228,7 +252,7 @@ impl App {
     pub(super) fn tab_slide_frame(&self, now: Instant) -> Option<view::TabSlide> {
         let (started, mut slide) = self.tab_slide?;
         slide.progress = if self.ui_settings.animation {
-            (now.saturating_duration_since(started).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0)
+            slide_progress(started, now)
         } else {
             1.0
         };
@@ -302,7 +326,13 @@ impl App {
         } else {
             let from = self.panes.focused();
             if let Some(to) = self.unzoomed_panes().toward(from, direction) {
-                self.swap_panes(self.panes[from].scene, self.panes[to].scene);
+                self.dock_tab(
+                    self.panes[from].scene,
+                    DockTarget {
+                        scene: self.panes[to].scene,
+                        edge: None,
+                    },
+                );
             } else {
                 self.status = "no pane in that direction".into();
             }
@@ -328,7 +358,7 @@ impl App {
         self.end_pointer_gesture();
         self.disarm_slider();
         self.focus = Focus::Editor;
-        self.pane_swap_slide = None;
+        self.pane_slide = None;
         self.pane_keys = Some(mode);
     }
 
@@ -341,8 +371,12 @@ impl App {
     /// A pane gesture gets plain movement keys before the Vim editor.
     /// Global chords still reach the transport and menus.
     pub(super) fn pane_gesture_event(&mut self, event: &Event) -> bool {
+        use super::BindAction;
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
+                if matches!(key.code, KeyCode::Modifier(_)) {
+                    return false;
+                }
                 if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_))) {
                     self.end_pointer_gesture();
                     return key.code == KeyCode::Esc;
@@ -350,6 +384,20 @@ impl App {
                 let Some(mode) = self.pane_keys else {
                     return false;
                 };
+                if key.kind == KeyEventKind::Repeat
+                    && (super::keyboard::pane_dock_chord(key)
+                        || (!key.modifiers.contains(KeyModifiers::ALT)
+                            && matches!(
+                                self.keybinds.override_action_for(key),
+                                Some(
+                                    BindAction::ResizePane
+                                        | BindAction::SwapPane
+                                        | BindAction::DockTab
+                                )
+                            )))
+                {
+                    return true;
+                }
                 if key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::ALT)
@@ -430,7 +478,13 @@ impl App {
                     }
                     KeyCode::Enter => {
                         self.cancel_pane_keys();
-                        self.swap_panes(source, target);
+                        self.dock_tab(
+                            source,
+                            DockTarget {
+                                scene: target,
+                                edge: None,
+                            },
+                        );
                         return;
                     }
                     KeyCode::Tab | KeyCode::BackTab => {
@@ -461,235 +515,156 @@ impl App {
         }
     }
 
-    pub(super) fn paint_pane_gesture(&self, buffer: &mut Buffer) {
-        let body = self.regions.pane_body;
-        if body.is_empty() {
-            return;
-        }
-        self.paint_pane_swap_slide(buffer);
-        if let Some(PaneKeys::Swap { source, target }) = self.pane_keys {
-            self.paint_pane_swap_preview(buffer, source, target);
-            return;
-        }
-        let keys = self.pane_keys.is_some();
-        let (source, target) = match (&self.pointer, self.pane_keys) {
-            (
-                Some(Pointer::Tab(TabGrab {
-                    source,
-                    dock: Some(target),
-                    ..
-                })),
-                _,
-            ) => (*source, *target),
-            (
-                Some(Pointer::PaneTitle(PaneGrab {
-                    source,
-                    dock: Some(target),
-                    ..
-                })),
-                _,
-            ) => (*source, *target),
-            (_, Some(PaneKeys::Dock { source, target })) => (source, target),
-            (_, Some(PaneKeys::Resize)) => {
-                self.pane_hint(
-                    buffer,
-                    &["Resize pane", "arrows or hjkl", "Enter or Esc ends"],
-                );
-                return;
-            }
-            (_, Some(PaneKeys::Swap { .. })) => return,
-            _ => return,
-        };
-        let preview = match self.dock_preview(source, target) {
-            Ok(preview) => preview,
-            Err(message) => {
-                self.pane_hint(buffer, &[message, "Tab changes pane", "Esc cancels"]);
-                return;
-            }
-        };
-        let label = match target.edge {
-            Some(Toward::Left) => "Dock left",
-            Some(Toward::Right) => "Dock right",
-            Some(Toward::Up) => "Dock above",
-            Some(Toward::Down) => "Dock below",
-            None if self.panes.shows(source) && source != target.scene => "Swap panes",
-            None => "Dock here",
-        };
-        let name = self
-            .scenes
-            .get(source)
-            .map(|scene| scene.name())
-            .unwrap_or_default();
-        let label = format!(" {label} · {} ", crate::terminal::safe_text(&name));
-        self.paint_dock_target(buffer, preview.area, preview.pane, &label);
-        if keys {
-            self.pane_hint(
-                buffer,
-                &[
-                    "arrows or hjkl",
-                    "Tab pane",
-                    "Enter dock",
-                    "Esc cancel",
-                    "Space center",
-                ],
-            );
-        }
-    }
-
-    /// One preview for a dragged tab, keyboard docking, and a pane swap.
-    fn paint_dock_target(&self, buffer: &mut Buffer, area: Rect, pane: usize, label: &str) {
-        let colour = self.theme.pane_colour(pane);
-        let tint = crate::theme::wash(self.theme.surface, colour, 0.30);
-        // A style patch leaves old score glyphs and graphics in place. A
-        // proposed pane needs a complete surface so its edge reads at once.
-        view::clear_overlay(buffer, area, Style::default().bg(tint));
-        view::draw_border(buffer, area, Style::default().fg(colour).bg(tint));
-        Line::styled(
-            view::ellipsize(label, area.width),
-            Style::default().bg(colour).fg(self.theme.fill_text()),
-        )
-        .centered()
-        .render(
-            Rect::new(area.x, area.y + area.height / 2, area.width, 1),
-            buffer,
-        );
-    }
-
-    fn swap_panes(&mut self, source: SceneId, target: SceneId) {
-        let (Some(from), Some(to)) = (self.panes.position(source), self.panes.position(target))
-        else {
-            self.status = "pane is gone".into();
-            self.dirty_frame = true;
-            return;
-        };
-        if from == to {
-            self.status = "choose another pane".into();
-            self.dirty_frame = true;
-            return;
-        }
-        let laid = self.unzoomed_panes();
-        self.panes.swap(from, to);
-        self.focus_pane(self.panes.focused());
-        self.save_manifest_soon();
-        if self.ui_settings.animation {
-            self.pane_swap_slide = Some((
-                Instant::now(),
-                PaneSwapSlide {
-                    source,
-                    target,
-                    source_at: to,
-                    target_at: from,
-                    from: laid.areas[from],
-                    to: laid.areas[to],
-                    body: self.regions.pane_body,
+    fn pane_target(&self) -> Option<(SceneId, DockTarget)> {
+        match (&self.pointer, self.pane_keys) {
+            (Some(Pointer::Tab(grab)), _) => Some((grab.source, grab.dock?)),
+            (Some(Pointer::PaneTitle(grab)), _) => Some((grab.source, grab.dock?)),
+            (_, Some(PaneKeys::Dock { source, target })) => Some((source, target)),
+            (_, Some(PaneKeys::Swap { source, target })) => Some((
+                source,
+                DockTarget {
+                    scene: target,
+                    edge: None,
                 },
-            ));
+            )),
+            _ => None,
         }
-        self.status = format!("pane {} swapped with pane {}", from + 1, to + 1);
-        self.dirty_frame = true;
     }
 
-    fn paint_pane_swap_preview(&self, buffer: &mut Buffer, source: SceneId, target: SceneId) {
-        let (Some(from), Some(to)) = (self.panes.position(source), self.panes.position(target))
-        else {
-            return;
-        };
-        let laid = self.unzoomed_panes();
-        let (source_area, target_area) = (laid.areas[from], laid.areas[to]);
-        if source_area.is_empty() || target_area.is_empty() {
-            return;
-        }
-        view::draw_border(buffer, source_area, Style::default().fg(self.theme.muted));
-        let label = format!(" Swap with pane {} ", to + 1);
-        self.paint_dock_target(buffer, target_area, to, &label);
-        self.pane_hint(
-            buffer,
-            &[
-                "arrows or hjkl",
-                "Tab pane",
-                "Enter swap",
-                "d dock",
-                "Esc cancel",
-            ],
-        );
+    /// The pointer keeps hitting the original grid. Only the drawing uses
+    /// the proposed pane order, so crossing a moving edge cannot undo a drag.
+    pub(super) fn pane_preview(&mut self, now: Instant) -> Option<(Panes, view::StudioRegions)> {
+        let (source, target) = self.pane_target()?;
+        let (panes, regions) = self.placement(source, target).ok()??;
+        self.slide_panes_to(&panes, &regions, now);
+        Some((panes, regions))
     }
 
-    fn paint_pane_swap_slide(&self, buffer: &mut Buffer) {
-        let Some((started, slide)) = self.pane_swap_slide else {
+    /// A new direction starts at each score's current position. Confirming
+    /// a preview keeps the same paths, even halfway through a slide.
+    pub(super) fn slide_panes_to(
+        &mut self,
+        panes: &Panes,
+        regions: &view::StudioRegions,
+        now: Instant,
+    ) {
+        if !self.ui_settings.animation {
+            self.pane_slide = None;
             return;
-        };
-        if !self.ui_settings.animation
-            || slide.body != self.regions.pane_body
-            || self.panes.position(slide.source) != Some(slide.source_at)
-            || self.panes.position(slide.target) != Some(slide.target_at)
+        }
+        if self
+            .pane_slide
+            .as_ref()
+            .is_some_and(|slide| slide.matches(panes, regions))
         {
             return;
         }
-        let progress = (Instant::now()
-            .saturating_duration_since(started)
-            .as_secs_f32()
-            / PANE_SWAP_SLIDE.as_secs_f32())
-        .min(1.0);
-        if progress >= 1.0 {
-            return;
-        }
-        let colour = crate::theme::mix(self.theme.rule, self.theme.accent, 1.0 - progress);
-        let style = Style::default().fg(colour);
-        view::draw_border(buffer, slide_rect(slide.from, slide.to, progress), style);
-        view::draw_border(buffer, slide_rect(slide.to, slide.from, progress), style);
+        let paths: Vec<_> = panes
+            .iter()
+            .enumerate()
+            .map(|(i, pane)| {
+                let to = regions.panes[i].area;
+                let from = self
+                    .pane_slide
+                    .as_ref()
+                    .and_then(|slide| {
+                        let path = slide.paths.iter().find(|path| path.scene == pane.scene)?;
+                        Some(path.area(slide.progress(now)))
+                    })
+                    .or_else(|| {
+                        self.panes
+                            .position(pane.scene)
+                            .map(|old| self.regions.panes[old].area)
+                    })
+                    .filter(|area| !area.is_empty())
+                    .unwrap_or(to);
+                PanePath {
+                    scene: pane.scene,
+                    from,
+                    to,
+                }
+            })
+            .collect();
+        let moving = paths.iter().any(|path| path.from != path.to);
+        self.pane_slide = moving.then_some(PaneSlide {
+            started: Some(now),
+            paths,
+        });
     }
 
-    pub(super) fn advance_pane_swap_slide(&mut self, now: Instant) -> bool {
-        let Some((started, slide)) = self.pane_swap_slide else {
+    pub(super) fn slide_pane_regions(
+        &mut self,
+        preview: Option<&Panes>,
+        regions: &mut view::StudioRegions,
+        now: Instant,
+    ) -> bool {
+        let Some(slide) = &self.pane_slide else {
             return false;
         };
-        if !self.ui_settings.animation
-            || slide.body != self.regions.pane_body
-            || self.panes.position(slide.source) != Some(slide.source_at)
-            || self.panes.position(slide.target) != Some(slide.target_at)
-            || now.saturating_duration_since(started) >= PANE_SWAP_SLIDE
-        {
-            self.pane_swap_slide = None;
-            self.dirty_frame = true;
-            false
-        } else {
-            true
+        let panes = preview.unwrap_or(&self.panes);
+        if !self.ui_settings.animation || !slide.matches(panes, regions) {
+            self.pane_slide = None;
+            return false;
         }
+        let progress = slide.progress(now);
+        if progress >= 1.0 {
+            if preview.is_none() {
+                self.pane_slide = None;
+            }
+            return false;
+        }
+        for (region, path) in regions.panes.iter_mut().zip(&slide.paths) {
+            if path.from != path.to && !path.to.is_empty() {
+                *region = view::PaneRegion::for_area(
+                    path.area(progress).intersection(regions.pane_body),
+                    regions.pane_body,
+                    panes.len(),
+                    self.ui_settings.minimap,
+                    self.ui_settings.zen,
+                );
+            }
+        }
+        true
     }
 
-    fn pane_hint(&self, buffer: &mut Buffer, segments: &[&str]) {
-        let mut line = self.regions.pane_body;
-        line.y = line.bottom() - 1;
-        line.height = 1;
-        view::clear_overlay(buffer, line, Style::default().bg(self.theme.surface));
-        view::draw_hint_line(buffer, line, line.y, segments.iter().copied(), &self.theme);
+    pub(super) fn advance_pane_slide(&mut self, now: Instant) -> bool {
+        let Some(slide) = &mut self.pane_slide else {
+            return false;
+        };
+        if slide.started.is_some() {
+            if self.ui_settings.animation && slide.progress(now) < 1.0 {
+                return true;
+            }
+            slide.started = None;
+            self.dirty_frame = true;
+        }
+        false
     }
-}
-
-fn slide_rect(from: Rect, to: Rect, progress: f32) -> Rect {
-    let cell =
-        |a: u16, b: u16| (f32::from(a) + (f32::from(b) - f32::from(a)) * progress).round() as u16;
-    Rect::new(
-        cell(from.x, to.x),
-        cell(from.y, to.y),
-        cell(from.width, to.width),
-        cell(from.height, to.height),
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::tests::support::app_over;
-    use crate::app::{KeyEvent, MouseButton, MouseEvent, MouseEventKind, Rect, SceneSet};
+    use crate::app::{Buffer, KeyEvent, MouseButton, MouseEvent, MouseEventKind, Rect, SceneSet};
 
     fn paint_buffer(app: &mut App) -> Buffer {
+        paint_at(app, Instant::now())
+    }
+
+    fn paint_at(app: &mut App, now: Instant) -> Buffer {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
         terminal
-            .draw(|frame| app.paint_into(frame, Instant::now()).unwrap())
+            .draw(|frame| app.paint_into(frame, now).unwrap())
             .unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    fn text_in(buffer: &Buffer, area: Rect) -> String {
+        (area.y..area.bottom())
+            .flat_map(|y| (area.x..area.right()).map(move |x| buffer[(x, y)].symbol()))
+            .collect()
     }
 
     fn paint(app: &mut App) -> String {
@@ -730,55 +705,36 @@ mod tests {
     }
 
     #[test]
-    fn hovering_a_tab_keeps_the_strip_still_and_closes_only_that_tab() {
+    fn a_hovered_tab_can_be_selected_and_dragged_from_its_last_cell() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_over(dir.path());
+        let first = app.scenes.current().id;
         app.new_scene(false);
         let before = paint_buffer(&mut app);
         let hits = view::scene_strip_hits(app.regions.scenes, &app.scene_chips());
-        let first = hits[0];
-        let mark = (first.right() - 1, first.y);
-        assert_eq!(before[mark].symbol(), " ");
+        let (x, y) = (hits[0].right() - 1, hits[0].y);
+        mouse(&mut app, MouseEventKind::Moved, x, y);
+        let hovered = paint_buffer(&mut app);
+        for column in hits[0].x..hits[1].right() {
+            assert_eq!(before[(column, y)], hovered[(column, y)]);
+        }
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
-            mouse(&mut app, kind, mark.0, mark.1);
+            mouse(&mut app, kind, x, y);
         }
-        assert_eq!(app.scenes.current_index(), 0, "a tap without hover selects");
-        key(&mut app, KeyCode::Char('z'));
-        app.select_scene(1);
-        let current = app.scenes.current().id;
-        let before = paint_buffer(&mut app);
-        let hits = view::scene_strip_hits(app.regions.scenes, &app.scene_chips());
-        let mark = (hits[0].right() - 1, hits[0].y);
-        mouse(&mut app, MouseEventKind::Moved, first.x, first.y);
-        let hovered = paint_buffer(&mut app);
-        assert_eq!(hovered[mark].symbol(), "×");
-        for x in first.x..hits[1].right() {
-            if x != mark.0 {
-                assert_eq!(before[(x, first.y)], hovered[(x, first.y)]);
-            }
-        }
-        mouse(
-            &mut app,
-            MouseEventKind::Down(MouseButton::Left),
-            mark.0,
-            mark.1,
-        );
-        mouse(
-            &mut app,
+        assert_eq!(app.scenes.current().id, first);
+
+        mouse(&mut app, MouseEventKind::Moved, x, y);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        for kind in [
+            MouseEventKind::Drag(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
-            mark.0,
-            mark.1,
-        );
-        assert_eq!(app.scenes.score_count(), 1);
-        assert_eq!(app.scenes.current().id, current);
-        assert!(
-            std::fs::read_to_string(dir.path().join("first.strudel"))
-                .unwrap()
-                .contains('z')
-        );
+        ] {
+            mouse(&mut app, kind, hits[1].right() - 1, y);
+        }
+        assert_eq!(app.scenes.index_of(first), Some(1));
     }
 
     #[test]
@@ -876,7 +832,8 @@ mod tests {
         let (x, y) = (body.x + body.width / 2, body.bottom() - 1);
         grab(&mut app, 0);
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
-        assert!(paint(&mut app).contains("Dock below"));
+        app.ui_settings.animation = false;
+        let preview = paint_buffer(&mut app);
         assert_eq!(app.panes.scenes(), [second]);
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
         assert_eq!(app.panes.scenes(), [second, first]);
@@ -886,6 +843,9 @@ mod tests {
         app.restore_panes();
         paint(&mut app);
         assert_eq!(app.panes.focused(), 1);
+        let bottom = app.regions.panes[1].editor;
+        assert!(text_in(&preview, bottom).contains("$:"));
+        assert!(!text_in(&preview, app.regions.panes[0].editor).contains("$:"));
         assert_eq!(
             app.regions.panes[1].area.y,
             app.regions.panes[0].area.bottom()
@@ -893,55 +853,94 @@ mod tests {
     }
 
     #[test]
-    fn dragged_tabs_and_pane_swaps_show_the_destination_colour() {
+    fn the_dragged_score_replaces_the_target_until_escape() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_over(dir.path());
-        let first = app.scenes.current().id;
         app.new_scene(false);
         app.scenes.current_mut().editor = crate::editor::Editor::new("// underlay\n").unwrap();
-        assert!(paint(&mut app).contains("underlay"));
-
-        let body = app.regions.pane_body;
-        let (x, y) = (body.x + body.width / 2, body.y + body.height / 2);
+        let before = paint_buffer(&mut app);
+        let area = app.regions.panes[0].editor;
+        let (x, y) = (area.x + area.width / 2, area.y + area.height / 2);
         grab(&mut app, 0);
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
-        let preview = app
-            .dock_preview(first, app.dock_target_at(x, y).unwrap())
-            .unwrap();
-        let buffer = paint_buffer(&mut app);
-        let colour = app.theme.pane_colour(preview.pane);
-        assert_eq!(buffer[(preview.area.x, preview.area.y)].fg, colour);
+        let preview = paint_buffer(&mut app);
+        let text = text_in(&preview, area);
+        assert!(text.contains("$:"));
+        assert!(!text.contains("underlay") && !text.contains("Dock here"));
+        assert_ne!(before[(x, y)].bg, preview[(x, y)].bg);
+        key(&mut app, KeyCode::Esc);
         assert_eq!(
-            buffer[(preview.area.x + 2, preview.area.y + 1)].bg,
-            crate::theme::wash(app.theme.surface, colour, 0.30)
+            text_in(&paint_buffer(&mut app), area),
+            text_in(&before, area)
         );
-        let text: String = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-        assert!(text.contains("Dock here"));
-        assert!(!text.contains("underlay"));
-        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+    }
 
-        app.select_scene(1);
-        app.open_pane();
-        paint(&mut app);
-        assert_eq!(app.panes.len(), 2);
-        app.begin_pane_swap();
-        let Some(PaneKeys::Swap { target, .. }) = app.pane_keys else {
-            panic!("swap preview opened");
+    #[test]
+    fn an_unchanged_edge_or_center_does_not_preview_or_rearrange_the_grid() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_over(dir.path());
+        four_panes(&mut app);
+        app.focus_pane(0);
+        let before = paint_buffer(&mut app);
+        let grid = app.panes.grid();
+        let left = app.regions.panes[0].area;
+        let right = app.regions.panes[1].area;
+        let y = left.y + left.height / 2;
+        let status = app.status.clone();
+        for x in [left.x + left.width / 2, left.x + 1, right.x + 1] {
+            grab(&mut app, 0);
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+            let frame = paint_buffer(&mut app);
+            for row in left.y..left.bottom() {
+                for col in left.x..right.right() {
+                    assert_eq!(frame[(col, row)], before[(col, row)]);
+                }
+            }
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+            assert_eq!(app.panes.grid(), grid);
+            assert_eq!(app.status, status);
+        }
+        app.toggle_pane_zoom();
+        let zoomed = paint_buffer(&mut app);
+        let order = app.panes.scenes();
+        app.begin_docking();
+        let frame = paint_buffer(&mut app);
+        assert_eq!(frame[(left.x + 8, y)], zoomed[(left.x + 8, y)]);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.panes.scenes(), order);
+    }
+
+    #[test]
+    fn keyboard_swaps_slide_the_score_and_retarget_without_a_jump() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_over(dir.path());
+        four_panes(&mut app);
+        app.ui_settings.animation = true;
+        app.focus_pane(0);
+        let score = |buffer: Buffer| {
+            let position = buffer
+                .content
+                .iter()
+                .position(|c| c.symbol() == "$")
+                .unwrap();
+            buffer.pos_of(position)
         };
-        let pane = app.panes.position(target).unwrap();
-        let area = app.unzoomed_panes().areas[pane];
-        let buffer = paint_buffer(&mut app);
-        assert_eq!(buffer[(area.x, area.y)].fg, app.theme.pane_colour(pane));
-        let text: String = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-        assert!(text.contains("Swap with pane"));
+        let (x, y) = score(paint_buffer(&mut app));
+        app.begin_pane_swap();
+        let now = Instant::now();
+        paint_at(&mut app, now);
+        let middle = now + SLIDE / 3;
+        let (across, row) = score(paint_at(&mut app, middle));
+        assert_eq!(row, y);
+        assert!(x < across && across < app.regions.panes[1].editor.x);
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(score(paint_at(&mut app, middle)), (across, row));
+        let end = score(paint_at(&mut app, middle + SLIDE));
+        assert_eq!(end.0, x);
+        assert!(end.1 > y);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.panes.focused(), 2);
+        assert_eq!(score(paint_at(&mut app, middle + SLIDE)), end);
     }
 
     #[test]
@@ -959,7 +958,9 @@ mod tests {
 
         app.dispatch_menu_action(crate::menu::MenuAction::SwapPane)
             .unwrap();
-        assert!(paint(&mut app).contains("d dock"));
+        app.ui_settings.animation = false;
+        let destination = app.regions.panes[1].editor;
+        assert!(text_in(&paint_buffer(&mut app), destination).contains("$:"));
         key(&mut app, KeyCode::Char('d'));
         assert!(matches!(
             app.pane_keys,
@@ -971,7 +972,7 @@ mod tests {
                 }
             }) if source == first && scene == second
         ));
-        assert!(paint(&mut app).contains("Dock right"));
+        assert!(text_in(&paint_buffer(&mut app), destination).contains("$:"));
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.panes.scenes(), [second, first]);
         assert_eq!(app.panes[app.panes.focused()].scene, first);
@@ -1053,7 +1054,8 @@ mod tests {
             title.y,
         );
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
-        assert!(paint(&mut app).contains("Swap panes"));
+        app.ui_settings.animation = false;
+        assert!(text_in(&paint_buffer(&mut app), target).contains("$:"));
         assert_eq!(app.panes.scenes(), before);
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
         assert_eq!(app.panes[3].scene, before[0]);
@@ -1076,7 +1078,7 @@ mod tests {
             title.y,
         );
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
-        assert!(paint(&mut app).contains("Swap panes"));
+        assert!(text_in(&paint_buffer(&mut app), target).contains("$:"));
         key(&mut app, KeyCode::Esc);
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
         assert_eq!(app.panes.scenes(), moved);
@@ -1100,11 +1102,14 @@ mod tests {
             title.y,
         );
         mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
-        assert!(paint(&mut app).contains("Dock left"));
+        app.ui_settings.animation = false;
+        let preview = paint_buffer(&mut app);
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
         assert_eq!(app.panes.len(), 4);
         assert!(app.panes.position(source).unwrap() < app.panes.position(other).unwrap());
         assert_eq!(app.panes[app.panes.focused()].scene, source);
+        paint(&mut app);
+        assert!(text_in(&preview, app.regions.panes[app.panes.focused()].editor).contains("$:"));
     }
 
     #[test]
@@ -1137,10 +1142,12 @@ mod tests {
         assert_eq!(app.scenes.index_of(second), Some(0));
         chord(&mut app, 'd');
         key(&mut app, KeyCode::Char('h'));
-        assert!(paint(&mut app).contains("Dock left"));
+        app.ui_settings.animation = false;
+        let preview = paint_buffer(&mut app);
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.panes.scenes(), [second, first]);
         paint(&mut app);
+        assert!(text_in(&preview, app.regions.panes[1].editor).contains("$:"));
         let width = app.regions.panes[0].area.width;
         chord(&mut app, 'r');
         key(&mut app, KeyCode::Char('l'));
@@ -1149,7 +1156,7 @@ mod tests {
         assert!(app.regions.panes[0].area.width > width);
         chord(&mut app, 'd');
         key(&mut app, KeyCode::Char(' '));
-        assert!(paint(&mut app).contains("Swap panes"));
+        assert!(text_in(&paint_buffer(&mut app), app.regions.panes[0].editor).contains("$:"));
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.panes.scenes(), [first, second]);
         assert_eq!(app.scenes.current().editor.source(), "");

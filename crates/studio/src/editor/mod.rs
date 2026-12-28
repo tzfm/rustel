@@ -594,7 +594,11 @@ impl Editor {
 
     /// The wrap index for the viewport's width, brought up to date.
     fn wrap_index(&self) -> Option<std::cell::Ref<'_, WrapIndex>> {
-        let width = self.viewport.wrap_width()?;
+        self.wrap_index_for(self.viewport)
+    }
+
+    fn wrap_index_for(&self, viewport: Viewport) -> Option<std::cell::Ref<'_, WrapIndex>> {
+        let width = viewport.wrap_width()?;
         {
             let cache = self.horizontal_layout.borrow();
             let mut index = self.wrap_index.borrow_mut();
@@ -711,10 +715,31 @@ impl Editor {
     }
 
     pub fn screen_map(&self, area: GridRect) -> Result<ScreenMap, EditorError> {
-        let wrap = self.wrap_index();
+        self.map_for_viewport(area, self.viewport)
+    }
+
+    /// Lay out a proposed split without scrolling the live editor to its caret.
+    pub(crate) fn preview_map(&self, area: GridRect, wrap: bool) -> Result<ScreenMap, EditorError> {
+        self.map_for_viewport(
+            area,
+            Viewport {
+                page_columns: usize::from(area.width).max(1),
+                page_rows: usize::from(area.height).max(1),
+                wrap,
+                ..self.viewport
+            },
+        )
+    }
+
+    fn map_for_viewport(
+        &self,
+        area: GridRect,
+        viewport: Viewport,
+    ) -> Result<ScreenMap, EditorError> {
+        let wrap = self.wrap_index_for(viewport);
         Ok(ScreenMap::build_wrapped(
             &self.document,
-            self.viewport,
+            viewport,
             self.virtual_rows.rows(),
             area,
             &mut self.horizontal_layout.borrow_mut(),

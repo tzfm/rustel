@@ -340,6 +340,7 @@ a text that the user can read nowhere else.
 
 | Motion | Owner | Timing |
 | --- | --- | --- |
+| tab and pane slide | `app/tabs.rs`, `view/scene_strip.rs` `slide_cell` | 130 ms |
 | toast | `App::toast`, `view/footer.rs` `render_toast` | 1.4 s |
 | focus landing flash | `app/focus.rs` | 300 ms |
 | evaluation flash | `app/evaluation_flash.rs`, `view/eval_effects.rs` | one pulse on success, two on failure |
@@ -587,15 +588,14 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 - A click selects a scene on release. A drag along the strip moves the tab.
   `TabSlide` moves the drawn chips while the drop targets stay fixed.
   Neither gesture plays a scene.
-- Hover shows `×` in the tab's trailing space. The chip and its neighbours
-  stay in place. Shared tabs stay open and have no close mark.
-- `app/tabs.rs` routes a tab or pane-title drag over the editor and
-  Ctrl+Alt+Enter, when the terminal sends it, to the same preview. The
-  proposed pane is cleared, washed in its theme pane colour, and outlined
-  with a centered action label. Pane swap uses the same target preview.
-  The hint line shows the keys. `app/panes/dock.rs`
-  computes the grid for both preview and release. Only the drop or Enter
-  applies it. Esc cancels. View > Arrange panes starts the swap preview.
+- The whole tab selects or drags the score, including the last cell.
+- `app/tabs.rs` handles tab and pane-title drags and keyboard moves.
+  `app/panes/dock.rs` computes the same layout for preview and drop.
+  If the layout would stay the same, no preview appears.
+- `app/render.rs` draws the scores in the proposed layout. The moving
+  score slides over its neighbours with a light wash of its pane colour.
+  The pointer still uses the original grid until release. Enter or a drop
+  applies the layout. Esc cancels. View > Arrange panes starts a swap.
   Its `d` key switches to the same docking preview without a Dock menu row.
 
 ### 4.6 Pane title
@@ -1573,9 +1573,9 @@ Errors and refusals:
   pointer. It does not move the keyboard.
 - A double press within 500 ms opens or selects all.
 - A drag on a fader or a rail moves it. Shift or Alt makes the move fine.
-- Hover over a tab, pane title or docked panel title to reveal its close
-  mark. The mark fades for two seconds after the pointer leaves.
-  `app/panel_close.rs` owns the hover and hit test. A tab or pane closes
+- Hover over a pane title or docked panel title to reveal its close mark.
+  The mark fades for two seconds after the pointer leaves.
+  `app/panel_close.rs` owns the hover and hit test. A pane or panel closes
   on release over the same mark. A tap without a hover selects as usual.
 - `app/mouse.rs` `press_left` and `scroll_wheel`, and
   `app/pointer_shape.rs` `pointer_shape_at`, test the surfaces in the order

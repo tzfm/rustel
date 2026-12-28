@@ -141,8 +141,25 @@ pub(super) fn visible_rows(map: &ScreenMap) -> (usize, usize) {
 /// pane, with a quiet handle where the page sits in the text. A press or
 /// a drag on it scrolls, as on the minimap.
 pub(super) struct Scrollbar<'a> {
-    pub(super) editor: &'a Editor,
+    pub(super) map: &'a ScreenMap,
     pub(super) theme: &'a Theme,
+}
+
+/// Measure before resizing. Growing the editor by a row on every frame
+/// would scroll it back to the caret even after the user scrolled away.
+pub(crate) fn split_horizontal_scrollbar(
+    editor: &Editor,
+    area: &mut Rect,
+    numbered: bool,
+    show: bool,
+) -> Option<(Rect, (usize, usize, usize))> {
+    if !show || area.height <= 1 {
+        return None;
+    }
+    let width = source_grid(editor, *area, numbered).width;
+    let extent = editor.horizontal_scroll_extent_for(usize::from(width))?;
+    area.height -= 1;
+    Some((Rect::new(area.x, area.bottom(), area.width, 1), extent))
 }
 
 pub(super) struct HorizontalScrollbar<'a> {
@@ -222,14 +239,17 @@ impl Widget for HorizontalScrollbar<'_> {
 }
 
 impl Scrollbar<'_> {
-    pub(super) fn needed(editor: &Editor) -> bool {
-        let (_, page, total) = editor.scroll_extent();
-        total > page
+    pub(super) fn needed(map: &ScreenMap) -> bool {
+        map.total_rows() > map.viewport().page_rows
     }
 
     /// The handle's first row and height on a bar `height` tall.
-    pub fn handle(editor: &Editor, height: u16) -> (u16, u16) {
-        let (top, page, total) = editor.scroll_extent();
+    pub fn handle(map: &ScreenMap, height: u16) -> (u16, u16) {
+        let (top, page, total) = (
+            map.viewport().top_row,
+            map.viewport().page_rows,
+            map.total_rows(),
+        );
         let height = usize::from(height);
         if height == 0 || total <= page {
             return (0, height as u16);
@@ -246,7 +266,7 @@ impl Widget for Scrollbar<'_> {
         if area.is_empty() {
             return;
         }
-        let (start, length) = Self::handle(self.editor, area.height);
+        let (start, length) = Self::handle(self.map, area.height);
         for row in 0..area.height {
             let on_handle = row >= start && row < start + length;
             if let Some(cell) = buffer.cell_mut((area.x, area.y + row)) {
@@ -1300,24 +1320,25 @@ mod tests {
         let text = (0..100).map(|n| format!("{n}\n")).collect::<String>();
         let mut editor = Editor::new(&text).expect("editor");
         editor.set_view_size(80, 20);
-        assert!(Scrollbar::needed(&editor), "overflow needs the bar");
+        let map = |editor: &Editor| editor.screen_map(GridRect::new(0, 0, 80, 20)).unwrap();
+        assert!(Scrollbar::needed(&map(&editor)), "overflow needs the bar");
         assert_eq!(
-            Scrollbar::handle(&editor, 20),
+            Scrollbar::handle(&map(&editor), 20),
             (0, 20 * 20 / 101),
             "a fifth of the text, at the top"
         );
         let mut viewport = editor.viewport();
         viewport.top_row = 100;
         editor.set_viewport(viewport);
-        let (start, length) = Scrollbar::handle(&editor, 20);
+        let (start, length) = Scrollbar::handle(&map(&editor), 20);
         assert_eq!(start + length, 20, "the last row, at the bottom");
         let short = Editor::new("one\ntwo\n").expect("editor");
         assert!(
-            !Scrollbar::needed(&short),
+            !Scrollbar::needed(&map(&short)),
             "content that fits does not show a bar"
         );
         assert_eq!(
-            Scrollbar::handle(&short, 20),
+            Scrollbar::handle(&map(&short), 20),
             (0, 20),
             "all of a short text: a full bar"
         );

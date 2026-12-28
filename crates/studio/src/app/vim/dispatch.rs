@@ -62,10 +62,13 @@ fn remote_sheet_key(app: &App, _key: &KeyEvent) -> bool {
 /// A learnt studio chord on a key the Vim layer would take wins, as the
 /// player asked. A pending Vim command keeps its key.
 pub(crate) fn learned_layer_shortcut(app: &App, key: &KeyEvent) -> bool {
-    key.kind == KeyEventKind::Press
-        && !app.editor().vim_has_pending_command()
-        && app.keybinds.override_action_for(key).is_some()
+    !app.editor().vim_has_pending_command()
         && app.keybinds.takes_vim_layer_key(key)
+        && match key.kind {
+            KeyEventKind::Press => app.keybinds.override_action_for(key).is_some(),
+            KeyEventKind::Repeat => app.pane_movement_binding(key).is_some(),
+            KeyEventKind::Release => false,
+        }
 }
 
 /// An unmapped direct pane chord goes to Studio after Vim mappings have

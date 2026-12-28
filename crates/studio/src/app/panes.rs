@@ -135,22 +135,6 @@ impl Panes {
         self.list.iter().position(|pane| pane.scene == scene)
     }
 
-    /// Exchange two slots while the caret and playing marker follow their scenes.
-    pub(super) fn swap(&mut self, from: usize, to: usize) {
-        self.list.swap(from, to);
-        fn moved(index: usize, from: usize, to: usize) -> usize {
-            if index == from {
-                to
-            } else if index == to {
-                from
-            } else {
-                index
-            }
-        }
-        self.focused = moved(self.focused, from, to);
-        self.playing = self.playing.map(|index| moved(index, from, to));
-    }
-
     pub(super) fn shows(&self, scene: SceneId) -> bool {
         self.position(scene).is_some()
     }
@@ -1415,22 +1399,10 @@ pub(super) fn reserve_horizontal_scrollbar(
     numbered: bool,
     show_scrollbars: bool,
 ) {
-    // Measure without resizing: temporarily adding a row on every frame
-    // reveals the caret again and undoes the user's mouse scroll.
-    let provisional = view::source_grid(editor, region.editor, numbered);
-    if show_scrollbars
-        && editor
-            .horizontal_scroll_extent_for(usize::from(provisional.width))
-            .is_some()
-        && region.editor.height > 1
+    if let Some((bar, _)) =
+        view::split_horizontal_scrollbar(editor, &mut region.editor, numbered, show_scrollbars)
     {
-        region.horizontal_scrollbar = Rect::new(
-            region.editor.x,
-            region.editor.bottom() - 1,
-            region.editor.width,
-            1,
-        );
-        region.editor.height -= 1;
+        region.horizontal_scrollbar = bar;
     }
     let grid = view::source_grid(editor, region.editor, numbered);
     editor.set_view_size(usize::from(grid.width), usize::from(grid.height));

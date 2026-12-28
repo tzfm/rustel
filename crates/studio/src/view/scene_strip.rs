@@ -50,6 +50,12 @@ pub struct TabSlide {
     pub grab_x: Option<u16>,
 }
 
+/// Tabs and panes ease out on the same terminal cell grid.
+pub(crate) fn slide_cell(start: u16, end: u16, progress: f32) -> u16 {
+    let t = 1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(2);
+    (f32::from(start) + t * (f32::from(end) - f32::from(start))).round() as u16
+}
+
 impl TabSlide {
     /// Move only this frame's rectangles. Paint the moving chip last.
     fn place(self, layout: &mut SceneStripLayout) -> Option<usize> {
@@ -63,10 +69,7 @@ impl TabSlide {
         layout.visible(self.to)?;
         let hits = &mut layout.hits;
 
-        let t = 1.0 - (1.0 - self.progress.clamp(0.0, 1.0)).powi(2);
-        let glide = |start: u16, end: u16| {
-            (f32::from(start) + t * (f32::from(end) - f32::from(start))).round() as u16
-        };
+        let glide = |start, end| slide_cell(start, end, self.progress);
         hits[held].x = if let Some(x) = self.grab_x {
             let left = hits.iter().find(|hit| !hit.is_empty())?.x;
             let right = hits.iter().rfind(|hit| !hit.is_empty())?.right();

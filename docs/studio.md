@@ -112,8 +112,9 @@ creates one. View > Full-size pane zooms the focused pane.
 Drag a tab along the strip to change its position. You can also use
 Scene > Move tab left or Move tab right. Prebakes stay at the end.
 
-Drag a tab or an existing pane's title over the editor. A pane-coloured
-preview shows where the score will go before you drop it.
+Drag a tab or a pane title over the editor. The scores move to show the
+new layout. The score you drag takes the colour of its destination.
+If the layout stays the same, no preview appears.
 Drop it at an edge to put it beside, above or below a score. The grid has
 up to two rows. Drop it in the center to show it in that pane. If both
 scores are visible, they swap places. Press Esc to cancel.
@@ -141,10 +142,9 @@ panes or workspaces. Use the View menu's resize and arrangement modes there.
 Those modes use plain arrows or `hjkl`. Use View > Add pane first if only
 one pane is visible.
 
-Hover over a tab, pane title or docked panel title to show `×`. It fades
-over two seconds when you move away. On a tab, click `×` to close the tab.
-On a pane title, it hides the pane and keeps the tab open. In a shared
-session you can hide a pane locally. Shared tabs stay open.
+Hover over a pane or docked panel title to show `×`. It fades over two
+seconds when you move away. Click it to hide the pane or panel. The tab
+stays open. In a shared session, only your layout changes.
 
 In a split view, press Ctrl+Shift+[ or Ctrl+Shift+] to change scenes in the
 focused pane. F6 and F7 also work. Each pane keeps its own caret and scroll
