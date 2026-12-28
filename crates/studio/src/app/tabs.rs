@@ -730,6 +730,103 @@ mod tests {
     }
 
     #[test]
+    fn hovering_a_tab_keeps_the_strip_still_and_closes_only_that_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_over(dir.path());
+        app.new_scene(false);
+        let before = paint_buffer(&mut app);
+        let hits = view::scene_strip_hits(app.regions.scenes, &app.scene_chips());
+        let first = hits[0];
+        let mark = (first.right() - 1, first.y);
+        assert_eq!(before[mark].symbol(), " ");
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            mouse(&mut app, kind, mark.0, mark.1);
+        }
+        assert_eq!(app.scenes.current_index(), 0, "a tap without hover selects");
+        key(&mut app, KeyCode::Char('z'));
+        app.select_scene(1);
+        let current = app.scenes.current().id;
+        let before = paint_buffer(&mut app);
+        let hits = view::scene_strip_hits(app.regions.scenes, &app.scene_chips());
+        let mark = (hits[0].right() - 1, hits[0].y);
+        mouse(&mut app, MouseEventKind::Moved, first.x, first.y);
+        let hovered = paint_buffer(&mut app);
+        assert_eq!(hovered[mark].symbol(), "×");
+        for x in first.x..hits[1].right() {
+            if x != mark.0 {
+                assert_eq!(before[(x, first.y)], hovered[(x, first.y)]);
+            }
+        }
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            mark.0,
+            mark.1,
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            mark.0,
+            mark.1,
+        );
+        assert_eq!(app.scenes.score_count(), 1);
+        assert_eq!(app.scenes.current().id, current);
+        assert!(
+            std::fs::read_to_string(dir.path().join("first.strudel"))
+                .unwrap()
+                .contains('z')
+        );
+    }
+
+    #[test]
+    fn a_lower_title_closes_only_its_pane_and_keeps_its_resize_grip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_over(dir.path());
+        four_panes(&mut app);
+        let current = app.scenes.current().id;
+        let scene = app.panes[2].scene;
+        let title = app.regions.panes[2].title;
+        mouse(&mut app, MouseEventKind::Moved, title.x, title.y);
+        let frame = paint_buffer(&mut app);
+        let x = (title.x..title.right())
+            .find(|&x| frame[(x, title.y)].symbol() == "×")
+            .unwrap();
+        assert_eq!(app.pointer_shape_at(x, title.y), "pointer");
+        assert_eq!(
+            app.pointer_shape_at(title.right() - 2, title.y),
+            "ns-resize"
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            title.y,
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            title.x,
+            title.y,
+        );
+        assert_eq!(app.panes.len(), 4, "releasing away cancels");
+        mouse(&mut app, MouseEventKind::Moved, x, title.y);
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            title.y,
+        );
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, title.y);
+        assert_eq!(app.panes.len(), 3);
+        assert!(!app.panes.shows(scene));
+        assert!(app.scenes.get(scene).is_some());
+        assert_eq!(app.scenes.current().id, current);
+    }
+
+    #[test]
     fn dragging_across_tabs_commits_only_on_drop_and_keeps_the_playing_scene() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_over(dir.path());

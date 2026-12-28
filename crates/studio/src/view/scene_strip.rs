@@ -886,7 +886,7 @@ mod tests {
             PaneTitle {
                 index: pane,
                 hidden: 0,
-                row_grip: false,
+                text_width: area.width,
                 row_grip_strength: 0.0,
                 name: "scene",
                 dirty: false,

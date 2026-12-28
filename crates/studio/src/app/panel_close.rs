@@ -1,28 +1,39 @@
-//! A close mark shared by the docked panels. Its title row owns the hover;
-//! each panel still owns the action that puts it away.
+//! Tabs, editor panes and docked panels share a title hover and close mark.
+//! Each surface still owns the action that puts it away.
 
 use super::*;
 
 const CLOSE_FADE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CloseItem {
+    Dock(PanelKind, Option<usize>),
+    Tab(SceneId),
+    Pane(SceneId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PanelCloseTarget {
-    kind: PanelKind,
-    viz: Option<usize>,
+    item: CloseItem,
     title: Rect,
     mark: (u16, u16),
     hit: Rect,
 }
 
 impl PanelCloseTarget {
-    fn new(kind: PanelKind, viz: Option<usize>, title: Rect, mark_x: u16) -> Option<Self> {
-        if title.is_empty() || title.width < 5 || !title.contains((mark_x, title.y).into()) {
+    fn new(item: CloseItem, title: Rect, mark_x: u16) -> Option<Self> {
+        if !title.contains((mark_x, title.y).into()) {
             return None;
         }
-        let hit_x = mark_x.saturating_sub(1).max(title.x);
+        // Only the last cell of a tab is padding. Its neighbour can be
+        // the last letter of a name or the unsaved mark.
+        let hit_x = match item {
+            CloseItem::Tab(_) => mark_x,
+            _ if title.width < 5 => return None,
+            _ => mark_x.saturating_sub(1).max(title.x),
+        };
         Some(Self {
-            kind,
-            viz,
+            item,
             title,
             mark: (mark_x, title.y),
             hit: Rect::new(hit_x, title.y, mark_x - hit_x + 1, 1),
@@ -30,7 +41,11 @@ impl PanelCloseTarget {
     }
 
     fn at_end(kind: PanelKind, viz: Option<usize>, title: Rect) -> Option<Self> {
-        Self::new(kind, viz, title, title.right().saturating_sub(1))
+        Self::new(
+            CloseItem::Dock(kind, viz),
+            title,
+            title.right().saturating_sub(1),
+        )
     }
 }
 
@@ -122,7 +137,11 @@ impl App {
                     return None;
                 }
                 let title = Rect::new(area.x + 2, area.y, area.width.saturating_sub(3), 1);
-                PanelCloseTarget::new(kind, None, title, area.right().saturating_sub(3))
+                PanelCloseTarget::new(
+                    CloseItem::Dock(kind, None),
+                    title,
+                    area.right().saturating_sub(3),
+                )
             }
             PanelKind::Knobs => {
                 self.knobs_panel.as_ref()?;
@@ -140,13 +159,55 @@ impl App {
                 }
                 let data = self.collab_panel_data()?;
                 let parts = super::super::collab_panel::parts(self.regions.collab, &data)?;
-                PanelCloseTarget::new(kind, None, parts.title, parts.close.x)
+                PanelCloseTarget::new(CloseItem::Dock(kind, None), parts.title, parts.close.x)
             }
             _ => None,
         }
     }
 
-    fn dock_close_at(&self, x: u16, y: u16) -> Option<PanelCloseTarget> {
+    fn score_close_at(&self, x: u16, y: u16) -> Option<PanelCloseTarget> {
+        if self.strip_mode != SceneStripMode::Idle
+            || self.pane_keys.is_some()
+            || !matches!(self.pointer, None | Some(Pointer::Close(_)))
+            || self.reference_panel.is_some() && within(self.regions.reference, x, y)
+            || self
+                .set_panel
+                .as_ref()
+                .is_some_and(|panel| panel.contains(self.regions.sidebar, self.frame, x, y))
+        {
+            return None;
+        }
+        if let Some((id, tab)) = self.scene_chip_at(x, y) {
+            if self.tab_slide.is_some()
+                || self
+                    .scene_capabilities(id)
+                    .allows(LocalOnly::CloseScene)
+                    .is_err()
+            {
+                return None;
+            }
+            return PanelCloseTarget::new(CloseItem::Tab(id), tab, tab.right() - 1);
+        }
+        if self.panes.len() < 2
+            || self.panes.len() != self.regions.pane_count
+            || self.pane_swap_slide.is_some()
+        {
+            return None;
+        }
+        let index = self.pane_at(x, y)?;
+        let pane = &self.regions.panes[index];
+        let width = self.regions.pane_title_text_width(pane);
+        if width == 0 || !within(pane.title, x, y) {
+            return None;
+        }
+        PanelCloseTarget::new(
+            CloseItem::Pane(self.panes[index].scene),
+            pane.title,
+            pane.title.x + width + 1,
+        )
+    }
+
+    fn close_at(&self, x: u16, y: u16) -> Option<PanelCloseTarget> {
         if !self.dock_close_available() {
             return None;
         }
@@ -178,11 +239,19 @@ impl App {
                 return Some(target);
             }
         }
-        None
+        self.score_close_at(x, y)
+    }
+
+    fn close_target_is_current(&self, target: PanelCloseTarget) -> bool {
+        self.dock_close_available()
+            && match target.item {
+                CloseItem::Dock(kind, viz) => self.dock_close_target(kind, viz),
+                _ => self.score_close_at(target.mark.0, target.mark.1),
+            } == Some(target)
     }
 
     pub(super) fn track_dock_close_hover(&mut self, x: u16, y: u16, now: Instant) {
-        let over = self.dock_close_at(x, y);
+        let over = self.close_at(x, y);
         if !self.ui_settings.animation && over.is_none() {
             self.dirty_frame |= self.panel_close_hover.take().is_some();
             return;
@@ -212,8 +281,7 @@ impl App {
         let Some(hover) = self.panel_close_hover else {
             return false;
         };
-        if !self.dock_close_available()
-            || self.dock_close_target(hover.target.kind, hover.target.viz) != Some(hover.target)
+        if !self.close_target_is_current(hover.target)
             || (!self.ui_settings.animation && hover.left_at.is_some())
             || hover.strength(now) <= 0.0
         {
@@ -225,17 +293,28 @@ impl App {
     }
 
     pub(super) fn click_dock_close(&mut self, x: u16, y: u16) -> bool {
-        let Some(target) = self.dock_close_at(x, y) else {
+        let Some(target) = self.close_at(x, y) else {
             return false;
         };
         if !target.hit.contains((x, y).into()) {
             return false;
         }
-        if let Some(index) = target.viz {
+        let CloseItem::Dock(kind, viz) = target.item else {
+            // A first tap with no preceding hover still selects or drags.
+            if !self
+                .panel_close_hover
+                .is_some_and(|hover| hover.left_at.is_none() && hover.target == target)
+            {
+                return false;
+            }
+            self.pointer = Some(Pointer::Close(target));
+            return true;
+        };
+        if let Some(index) = viz {
             self.viz_focus = index;
         }
         self.panel_close_hover = None;
-        match target.kind {
+        match kind {
             // These switches also keep the user's dock choice for restart.
             PanelKind::Set => self.toggle_set_panel(),
             PanelKind::Log => {
@@ -248,8 +327,25 @@ impl App {
         true
     }
 
+    pub(super) fn release_close(&mut self, target: PanelCloseTarget, x: u16, y: u16) {
+        self.panel_close_hover = None;
+        self.dirty_frame = true;
+        if !within(target.hit, x, y) || !self.close_target_is_current(target) {
+            return;
+        }
+        match target.item {
+            CloseItem::Tab(id) => self.close_tab(id),
+            CloseItem::Pane(id) => {
+                if let Some(index) = self.panes.position(id) {
+                    self.close_pane_at(index);
+                }
+            }
+            CloseItem::Dock(..) => {}
+        }
+    }
+
     pub(super) fn dock_close_hit(&self, x: u16, y: u16) -> bool {
-        self.dock_close_at(x, y)
+        self.close_at(x, y)
             .is_some_and(|target| target.hit.contains((x, y).into()))
     }
 
@@ -257,9 +353,7 @@ impl App {
         let Some(hover) = self.panel_close_hover else {
             return;
         };
-        if !self.dock_close_available()
-            || self.dock_close_target(hover.target.kind, hover.target.viz) != Some(hover.target)
-        {
+        if !self.close_target_is_current(hover.target) {
             return;
         }
         let strength = hover.strength(now);
@@ -267,7 +361,11 @@ impl App {
             return;
         }
         if let Some(cell) = buffer.cell_mut(hover.target.mark) {
-            let foreground = super::super::theme::mix(cell.bg, self.theme.muted, strength);
+            let ink = match hover.target.item {
+                CloseItem::Tab(_) => cell.fg,
+                _ => self.theme.muted,
+            };
+            let foreground = super::super::theme::mix(cell.bg, ink, strength);
             cell.set_symbol("×").set_fg(foreground);
         }
     }

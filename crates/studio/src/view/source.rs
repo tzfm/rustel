@@ -64,7 +64,7 @@ pub(super) struct PaneTitle<'a> {
     pub(super) index: usize,
     /// Panes off screen, said at the right edge as `+3 hidden`.
     pub(super) hidden: usize,
-    pub(super) row_grip: bool,
+    pub(super) text_width: u16,
     pub(super) row_grip_strength: f32,
     pub(super) name: &'a str,
     pub(super) dirty: bool,
@@ -109,22 +109,18 @@ impl Widget for PaneTitle<'_> {
             theme.pane_colour(self.index)
         };
         let style = pane_style(theme, colour, self.focused);
-        let mut width = area.width;
-        if self.row_grip && width >= 4 {
-            // Leave one space on each side of the two arrows.
-            width -= 4;
-            let strength = self.row_grip_strength.clamp(0.0, 1.0);
-            if strength > 0.0 {
-                let grip = Style::default().fg(mix(theme.surface, theme.muted, strength));
-                buffer.set_string(area.right() - 3, area.y, crate::terminal::symbol("▲"), grip);
-                buffer.set_string(area.right() - 2, area.y, crate::terminal::symbol("▼"), grip);
-            }
+        let strength = self.row_grip_strength.clamp(0.0, 1.0);
+        if strength > 0.0 && area.width >= 4 {
+            let grip = Style::default().fg(mix(theme.surface, theme.muted, strength));
+            buffer.set_string(area.right() - 3, area.y, crate::terminal::symbol("▲"), grip);
+            buffer.set_string(area.right() - 2, area.y, crate::terminal::symbol("▼"), grip);
         }
-        let (end, _) = buffer.set_stringn(area.x, area.y, text, usize::from(width), style);
+        let (end, _) =
+            buffer.set_stringn(area.x, area.y, text, usize::from(self.text_width), style);
         if self.hidden > 0 {
             let note = format!("+{} hidden ", self.hidden);
             let width = UnicodeWidthStr::width(note.as_str()) as u16;
-            let x = area.right().saturating_sub(width);
+            let x = (area.x + self.text_width).saturating_sub(width);
             if x > end {
                 buffer.set_string(x, area.y, note, Style::default().fg(theme.muted));
             }

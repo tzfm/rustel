@@ -551,12 +551,16 @@ impl App {
     /// Close the focused pane. Its scene stays in the set and keeps
     /// playing if it was; the pane after it takes the caret.
     pub(super) fn close_pane(&mut self) {
+        self.close_pane_at(self.panes.focused());
+    }
+
+    pub(super) fn close_pane_at(&mut self, index: usize) {
         if self.panes.len() < 2 {
             self.status = "one pane - nothing to close".into();
             self.dirty_frame = true;
             return;
         }
-        self.panes.remove(self.panes.focused());
+        self.panes.remove(index);
         self.focus_pane(self.panes.focused());
         self.save_manifest_soon();
         self.status = match self.panes.len() {
@@ -966,7 +970,12 @@ impl App {
         self.cancel_pane_keys();
         if matches!(
             self.pointer,
-            Some(Pointer::Tab(_) | Pointer::PaneTitle(_) | Pointer::PaneBorder(_))
+            Some(
+                Pointer::Tab(_)
+                    | Pointer::PaneTitle(_)
+                    | Pointer::PaneBorder(_)
+                    | Pointer::Close(_)
+            )
         ) {
             self.end_pointer_gesture();
         }

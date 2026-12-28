@@ -472,13 +472,20 @@ impl App {
     }
 
     pub(super) fn close_scene(&mut self) {
-        if let Some(scope) = self.current_prebake() {
-            return self.close_prebake(scope);
+        self.close_tab(self.scenes.current().id);
+    }
+
+    pub(super) fn close_tab(&mut self, id: SceneId) {
+        let Some(scene) = self.scenes.get(id) else {
+            return;
+        };
+        if let Some(scope) = scene.prebake() {
+            return self.close_prebake(id, scope);
         }
-        if self.scenes.current().is_replay() {
+        if scene.is_replay() {
             return self.close_replay();
         }
-        self.close_score(self.scenes.current().id, None);
+        self.close_score(id, None);
     }
 
     /// The close-scene chord: over the set panel it closes the selected
@@ -663,20 +670,25 @@ impl App {
         self.dirty_frame = true;
     }
 
-    pub(super) fn scene_chip_at(&self, x: u16, y: u16) -> Option<usize> {
-        let hit = view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
-            .iter()
-            .position(|hit| within(*hit, x, y))?;
+    pub(super) fn scene_chip_at(&self, x: u16, y: u16) -> Option<(SceneId, Rect)> {
+        if !within(self.regions.scenes, x, y) {
+            return None;
+        }
+        let (index, hit) = view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
+            .into_iter()
+            .enumerate()
+            .find(|(_, hit)| within(*hit, x, y))?;
         // Under a tape the strip holds the tape's chip alone; its scene
         // is wherever the set keeps it.
-        if self.replay_view.is_some() {
-            return self
-                .scenes
+        let scene = if self.replay_view.is_some() {
+            self.scenes
                 .scenes()
                 .iter()
-                .position(|scene| scene.is_replay());
-        }
-        Some(hit)
+                .find(|scene| scene.is_replay())?
+        } else {
+            self.scenes.scenes().get(index)?
+        };
+        Some((scene.id, hit))
     }
 
     /// What every path onto a scene ends with: the focused pane shows the

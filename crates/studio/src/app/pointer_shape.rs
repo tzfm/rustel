@@ -81,6 +81,7 @@ impl App {
             | Pointer::MixerText { .. }
             | Pointer::PromptField => Some(SHAPE_TEXT),
             Pointer::Panel => None,
+            Pointer::Close(_) => Some(SHAPE_POINTER),
         }
     }
 

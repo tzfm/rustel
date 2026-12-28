@@ -141,8 +141,10 @@ panes or workspaces. Use the View menu's resize and arrangement modes there.
 Those modes use plain arrows or `hjkl`. Use View > Add pane first if only
 one pane is visible.
 
-Move the pointer over a docked panel's title to show its close mark. The
-mark fades after two seconds away from the title. Click it to hide that panel.
+Hover over a tab, pane title or docked panel title to show `×`. It fades
+over two seconds when you move away. On a tab, click `×` to close the tab.
+On a pane title, it hides the pane and keeps the tab open. In a shared
+session you can hide a pane locally. Shared tabs stay open.
 
 In a split view, press Ctrl+Shift+[ or Ctrl+Shift+] to change scenes in the
 focused pane. F6 and F7 also work. Each pane keeps its own caret and scroll

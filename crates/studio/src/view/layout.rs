@@ -546,6 +546,13 @@ impl StudioRegions {
         }
     }
 
+    /// Leave the close mark and the row grip clear even when both are hidden.
+    pub(crate) fn pane_title_text_width(&self, pane: &PaneRegion) -> u16 {
+        pane.title
+            .width
+            .saturating_sub(self.row_resize_handle(pane).width + 2)
+    }
+
     /// The pane a point falls in, if any.
     pub fn pane_at(&self, x: u16, y: u16) -> Option<usize> {
         (0..self.pane_count).find(|&index| self.panes[index].contains(x, y))

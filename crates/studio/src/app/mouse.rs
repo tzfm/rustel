@@ -36,6 +36,7 @@ pub(super) enum Pointer {
     Editor,
     Tab(tabs::TabGrab),
     PaneTitle(tabs::PaneGrab),
+    Close(panel_close::PanelCloseTarget),
     Volume,
     /// Dragging a fader on the mixer panel's desk: the strip chosen at
     /// the press keeps the pointer, so a drag that wanders keeps driving
@@ -142,6 +143,7 @@ impl Pointer {
             Pointer::GeneratorControl { .. } => true,
             Pointer::Tab(_)
             | Pointer::PaneTitle(_)
+            | Pointer::Close(_)
             | Pointer::MixerFader { .. }
             | Pointer::Slider { .. }
             | Pointer::TimelineBar { .. }
@@ -205,6 +207,8 @@ impl App {
                 | MouseEventKind::Up(MouseButton::Left)
         ) {
             self.track_pane_divider_hover(x, y, Instant::now());
+        }
+        if matches!(mouse.kind, MouseEventKind::Moved) {
             self.track_dock_close_hover(x, y, Instant::now());
         }
         // A prompt is a popover: it owns the pointer until it is gone. A
@@ -599,7 +603,7 @@ impl App {
                 self.drag_slider(scene, call_from, track, x);
                 true
             }
-            Some(Pointer::Panel) => true,
+            Some(Pointer::Panel | Pointer::Close(_)) => true,
             Some(Pointer::ReferenceText { granularity }) => {
                 self.drag_reference_selection(x, y, granularity);
                 true
@@ -620,6 +624,11 @@ impl App {
     /// editor.
     fn release_pointer(&mut self, mouse: MouseEvent, x: u16, y: u16) -> bool {
         let released = self.pointer.take();
+        if let Some(Pointer::Close(target)) = released {
+            self.release_close(target, x, y);
+            self.follow_pointer_shape(x, y);
+            return true;
+        }
         if let Some(Pointer::Tab(grab)) = released {
             self.release_tab(grab, x, y);
             return true;

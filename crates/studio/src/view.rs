@@ -1194,7 +1194,7 @@ pub fn render(
                 PaneTitle {
                     index: pane.index,
                     hidden: if pane.focused { layout.hidden_panes } else { 0 },
-                    row_grip: !layout.row_border(region).is_empty(),
+                    text_width: layout.pane_title_text_width(region),
                     row_grip_strength: view.row_grips[pane.index],
                     name: &pane.name,
                     dirty: pane.dirty,

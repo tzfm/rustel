@@ -587,6 +587,8 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 - A click selects a scene on release. A drag along the strip moves the tab.
   `TabSlide` moves the drawn chips while the drop targets stay fixed.
   Neither gesture plays a scene.
+- Hover shows `×` in the tab's trailing space. The chip and its neighbours
+  stay in place. Shared tabs stay open and have no close mark.
 - `app/tabs.rs` routes a tab or pane-title drag over the editor and
   Ctrl+Alt+Enter, when the terminal sends it, to the same preview. The
   proposed pane is cleared, washed in its theme pane colour, and outlined
@@ -607,7 +609,8 @@ Owner: `view/source.rs` `PaneTitle`, with `pane_style` from
 
 The title and the scene chip use the same `pane_style`, so they always
 match. Prefix: `⚙ ` prebake, `▷ ` replay, `▶ ` playing. A click focuses the
-pane. Dragging its title docks it with the same preview as a tab. The
+pane. Its close mark hides the pane and leaves its tab open. Dragging
+its title docks it with the same preview as a tab. The
 rightmost four cells of a lower title resize the rows; hovering anywhere
 on that title reveals the grip. The three cells of a vertical divider
 resize adjacent columns. Both grips' arrows fade after the pointer leaves.
@@ -1570,9 +1573,10 @@ Errors and refusals:
   pointer. It does not move the keyboard.
 - A double press within 500 ms opens or selects all.
 - A drag on a fader or a rail moves it. Shift or Alt makes the move fine.
-- A docked panel shows its close mark only while its title is hovered. The
-  mark fades for two seconds after the pointer leaves. Clicking it uses the
-  panel's own close action. `app/panel_close.rs` owns the hover and hit test.
+- Hover over a tab, pane title or docked panel title to reveal its close
+  mark. The mark fades for two seconds after the pointer leaves.
+  `app/panel_close.rs` owns the hover and hit test. A tab or pane closes
+  on release over the same mark. A tap without a hover selects as usual.
 - `app/mouse.rs` `press_left` and `scroll_wheel`, and
   `app/pointer_shape.rs` `pointer_shape_at`, test the surfaces in the order
   they are painted. Add a new surface to all three.

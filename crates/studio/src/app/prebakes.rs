@@ -346,15 +346,13 @@ impl App {
     /// Close a prebake tab. Its text is kept, as a scene's is, and checked
     /// on the way out: one that does not check out is still kept, and says
     /// so, rather than waiting until the next studio to break.
-    pub(super) fn close_prebake(&mut self, scope: PrebakeScope) {
-        let scene = self.scenes.current();
-        let (dirty, text) = (scene.dirty, scene.editor.source());
-        if dirty {
+    pub(super) fn close_prebake(&mut self, id: SceneId, scope: PrebakeScope) {
+        if let Some(scene) = self.scenes.get(id).filter(|scene| scene.dirty) {
+            let text = scene.editor.source();
             self.persist_prebake(scope, &text);
             self.check_stored_prebake(scope);
         }
-        let id = self.scenes.current().id;
-        match self.scenes.close_current() {
+        match self.scenes.close(id) {
             Ok(_) => {
                 self.reconcile_panes();
                 self.strip_mode = SceneStripMode::Idle;
