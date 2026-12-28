@@ -78,6 +78,33 @@ impl App {
         })
     }
 
+    /// Give the remaining scores the vacated space without touching an editor,
+    /// the playing scene or the grid used for hit testing.
+    pub(in crate::app) fn layout_without(
+        &self,
+        source: SceneId,
+    ) -> Option<(Panes, view::StudioRegions)> {
+        let from = self.panes.position(source)?;
+        if self.panes.len() == 1 || self.panes.zoomed() {
+            return None;
+        }
+        let mut panes = Panes {
+            list: self.panes.iter().map(|p| Pane::on(p.scene)).collect(),
+            focused: self.panes.focused(),
+            playing: self.panes.playing(),
+            zoomed: false,
+            cap: self.panes.cap,
+            shares: self.panes.shares,
+            row_break: self.panes.row_break,
+        };
+        panes.remove(from);
+        let top = self.panes.grid().top_row(self.panes.len());
+        let top = top - usize::from(from < top);
+        panes.row_break = Some(if top == 0 { panes.len() } else { top });
+        let regions = self.regions_for(self.frame, panes.grid());
+        Some((panes, regions))
+    }
+
     pub(in crate::app) fn placement(
         &self,
         source: SceneId,
@@ -166,7 +193,8 @@ impl App {
         Ok(Some((panes, regions)))
     }
 
-    pub(in crate::app) fn dock_tab(&mut self, source: SceneId, target: DockTarget) {
+    pub(in crate::app) fn dock_tab(&mut self, source: SceneId, target: DockTarget) -> bool {
+        self.dirty_frame = true;
         match self.placement(source, target) {
             Ok(Some((panes, regions))) => {
                 self.slide_panes_to(&panes, &regions, std::time::Instant::now());
@@ -174,11 +202,14 @@ impl App {
                 self.status.clear();
                 self.focus_pane(self.panes.focused());
                 self.save_manifest_soon();
+                true
             }
-            Ok(None) => {}
-            Err(reason) => self.status = reason.into(),
+            Ok(None) => false,
+            Err(reason) => {
+                self.status = reason.into();
+                false
+            }
         }
-        self.dirty_frame = true;
     }
 }
 

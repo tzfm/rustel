@@ -298,7 +298,8 @@ Add a stand-in to `stand_in_char` when you add a decorative glyph.
 | `○` | an unchosen radio, a take notice | `o` |
 | `◉`, `●` | the logo dot: idle, beat | `o`, `·` |
 | `✓` | ready, a ticked menu row, valid | `+` |
-| `✗` | problems, an error | `x` |
+| `✗` | problems, an error outside the tab strip | `x` |
+| `!` | lint problems on a tab | `!` |
 | `⚠` | a warning, failed sounds | `!` |
 | `◐` | loading sounds | `o` |
 | `⚙` | prebake | `*` |
@@ -567,12 +568,12 @@ Owner: `view/scene_strip.rs` `SceneStrip`, `scene_strip_layout`,
 from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 
 ```text
- ‹2 ▶3 intro ♪c1/10 ● │ 4 drop ⟲ ✗ │»5 verse in 1.5 │⚙ prebake (global)  3›
+ ‹2 ▶3 intro ♪c1/10 ●   │ 4 drop ⟲ ! × │»5 verse in 1.5   │⚙ prebake (global)   3›
 ```
 
 - Chip text: marker, number, name, then badges. Markers: `▶` playing, `»`
   armed, `⚙` prebake, `▷` replay. Badges: `⟲` rewinds on play, `♪c1/10` the
-  learnt pad, `●` unsaved, `✗` lint problems, `in 1.5` cycles to launch.
+  learnt pad, `●` unsaved, `in 1.5` cycles to launch, `!` lint problems.
 - The current chip uses `pane_style`: `fill_text()` on the pane colour,
   BOLD. A chip shown in the other pane has a dim fill of its colour. A
   playing chip elsewhere is `ok`. Other chips are `muted`. Numbers are DIM.
@@ -588,10 +589,17 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 - A click selects a scene on release. A drag along the strip moves the tab.
   `TabSlide` moves the drawn chips while the drop targets stay fixed.
   Neither gesture plays a scene.
-- The whole tab selects or drags the score, including the last cell.
-- `app/tabs.rs` handles tab and pane-title drags and keyboard moves.
-  `app/panes/dock.rs` computes the same layout for preview and drop.
-  If the layout would stay the same, no preview appears.
+- Reserve three cells after the badges. Show ` × ` on hover if the tab
+  can close. The error mark `!` keeps its own cell and error colour.
+- `app/tabs/drag.rs` takes a tab or pane title out of the layout on drag.
+  Draw one chip at the pointer above all panels. Close the gap in the
+  strip and let adjacent panes share the space. Keep the score, focus
+  and playback intact. Ignore edits and shortcuts until release. Stop
+  and Esc still work.
+- `app/panes/dock.rs` computes the same layout for preview and drop.
+  Show a destination only for a change. Esc, a missed drop or a drop
+  back at the source slides the chip home and restores the original grid.
+  With animation off, restore it immediately.
 - `app/render.rs` draws the scores in the proposed layout. The moving
   score slides over its neighbours with a light wash of its pane colour.
   The pointer still uses the original grid until release. Enter or a drop
@@ -1573,9 +1581,9 @@ Errors and refusals:
   pointer. It does not move the keyboard.
 - A double press within 500 ms opens or selects all.
 - A drag on a fader or a rail moves it. Shift or Alt makes the move fine.
-- Hover over a pane title or docked panel title to reveal its close mark.
+- Hover over a tab, pane title or docked panel title to reveal its close mark.
   The mark fades for two seconds after the pointer leaves.
-  `app/panel_close.rs` owns the hover and hit test. A pane or panel closes
+  `app/panel_close.rs` owns the hover and hit test. A tab or pane closes
   on release over the same mark. A tap without a hover selects as usual.
 - `app/mouse.rs` `press_left` and `scroll_wheel`, and
   `app/pointer_shape.rs` `pointer_shape_at`, test the surfaces in the order

@@ -3,7 +3,7 @@
 
 use super::{
     App, Duration, Event, Focus, Instant, KeyCode, KeyEventKind, KeyModifiers, Panes, Pointer,
-    Rect, SceneId, SceneStripMode, panes::DockTarget, view, within,
+    Rect, SceneId, panes::DockTarget, view,
 };
 use view::Toward;
 
@@ -54,37 +54,8 @@ fn slide_progress(started: Instant, now: Instant) -> f32 {
     (now.saturating_duration_since(started).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct TabGrab {
-    source: SceneId,
-    press: u16,
-    offset: u16,
-    dragging: bool,
-    dock: Option<DockTarget>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PaneGrab {
-    source: SceneId,
-    press: (u16, u16),
-    dragging: bool,
-    dock: Option<DockTarget>,
-}
-
-impl PaneGrab {
-    pub(super) fn new(source: SceneId, x: u16, y: u16) -> Self {
-        Self {
-            source,
-            press: (x, y),
-            dragging: false,
-            dock: None,
-        }
-    }
-
-    fn moved(self, x: u16, y: u16) -> bool {
-        u32::from(self.press.0.abs_diff(x)) + u32::from(self.press.1.abs_diff(y)) >= 2
-    }
-}
+mod drag;
+pub(super) use drag::{TabGrab, TabReturn};
 
 #[derive(Clone, Copy)]
 pub(super) enum PaneKeys {
@@ -94,106 +65,6 @@ pub(super) enum PaneKeys {
 }
 
 impl App {
-    pub(super) fn press_tab(&mut self, x: u16, y: u16) {
-        if self.replay_view.is_some() {
-            return;
-        }
-        let Some((index, hit)) = self.scene_chip_at(x, y) else {
-            return;
-        };
-        if self.strip_mode != SceneStripMode::Idle {
-            self.select_scene(index);
-            return;
-        }
-        self.tab_slide = None;
-        // A click selects on release. Until then the old pane must stay
-        // available as the target of a split.
-        self.pointer = Some(Pointer::Tab(TabGrab {
-            source: self.scenes.scenes()[index].id,
-            press: x,
-            offset: x - hit.x,
-            dragging: false,
-            dock: None,
-        }));
-    }
-
-    fn tab_slot(&self, from: usize, x: u16) -> Option<usize> {
-        let count = self.scenes.score_count();
-        if from >= count {
-            return None;
-        }
-        view::scene_strip_layout(self.regions.scenes, &self.scene_chips())
-            .drop_index(from, x)
-            .map(|i| i.min(count - 1))
-    }
-
-    pub(super) fn drag_tab(&mut self, mut grab: TabGrab, x: u16, y: u16) {
-        let Some(from) = self.scenes.index_of(grab.source) else {
-            self.end_pointer_gesture();
-            return;
-        };
-        let on_strip = within(self.regions.scenes, x, y);
-        if !grab.dragging && on_strip && grab.press.abs_diff(x) < 2 {
-            return;
-        }
-        grab.dragging = true;
-        grab.dock = self.dock_target_at(x, y);
-        if on_strip && let Some(to) = self.tab_slot(from, x) {
-            self.slide_tab(from, to, Some(x.saturating_sub(grab.offset)));
-        } else {
-            self.tab_slide = None;
-        }
-        self.pointer = Some(Pointer::Tab(grab));
-        self.dirty_frame = true;
-    }
-
-    pub(super) fn release_tab(&mut self, grab: TabGrab, x: u16, y: u16) {
-        self.tab_slide = None;
-        self.dirty_frame = true;
-        let Some(from) = self.scenes.index_of(grab.source) else {
-            return;
-        };
-        if within(self.regions.scenes, x, y) {
-            if !grab.dragging && grab.press.abs_diff(x) < 2 {
-                self.select_scene(from);
-            } else if let Some(to) = self.tab_slot(from, x) {
-                self.reorder_tab(from, to);
-            }
-        } else if let Some(target) = self.dock_target_at(x, y) {
-            self.dock_tab(grab.source, target);
-        }
-    }
-
-    pub(super) fn drag_pane_title(&mut self, mut grab: PaneGrab, x: u16, y: u16) {
-        if !self.panes.shows(grab.source) {
-            self.end_pointer_gesture();
-            return;
-        }
-        if !grab.dragging && !grab.moved(x, y) {
-            return;
-        }
-        grab.dragging = true;
-        grab.dock = self
-            .dock_target_at(x, y)
-            .filter(|target| target.scene != grab.source);
-        self.pointer = Some(Pointer::PaneTitle(grab));
-        self.dirty_frame = true;
-    }
-
-    pub(super) fn release_pane_title(&mut self, grab: PaneGrab, x: u16, y: u16) {
-        if !grab.dragging && !grab.moved(x, y) {
-            return;
-        }
-        self.dirty_frame = true;
-        let Some(target) = self
-            .dock_target_at(x, y)
-            .filter(|target| target.scene != grab.source)
-        else {
-            return;
-        };
-        self.dock_tab(grab.source, target);
-    }
-
     pub(super) fn can_step_tab(&self, step: isize) -> bool {
         self.replay_view.is_none()
             && self.scenes.current().is_score()
@@ -250,6 +121,12 @@ impl App {
     }
 
     pub(super) fn tab_slide_frame(&self, now: Instant) -> Option<view::TabSlide> {
+        // Reverse from the exact position at release, including a half-moved neighbour.
+        if let Some(back) = &self.tab_return {
+            return back
+                .slide
+                .filter(|_| slide_progress(back.started, now) < 1.0);
+        }
         let (started, mut slide) = self.tab_slide?;
         slide.progress = if self.ui_settings.animation {
             slide_progress(started, now)
@@ -260,6 +137,14 @@ impl App {
     }
 
     pub(super) fn advance_tab_slide(&mut self, now: Instant) -> bool {
+        if let Some(back) = &self.tab_return {
+            if self.ui_settings.animation && slide_progress(back.started, now) < 1.0 {
+                return true;
+            }
+            self.tab_return = None;
+            self.dirty_frame = true;
+            return false;
+        }
         let Some(slide) = self.tab_slide_frame(now) else {
             return false;
         };
@@ -377,10 +262,6 @@ impl App {
                 if matches!(key.code, KeyCode::Modifier(_)) {
                     return false;
                 }
-                if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_))) {
-                    self.end_pointer_gesture();
-                    return key.code == KeyCode::Esc;
-                }
                 let Some(mode) = self.pane_keys else {
                     return false;
                 };
@@ -412,9 +293,10 @@ impl App {
             }
             Event::Resize(..) | Event::FocusLost | Event::Paste(_) => {
                 self.cancel_pane_keys();
-                if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_))) {
+                if matches!(self.pointer, Some(Pointer::Tab(_))) {
                     self.end_pointer_gesture();
                 }
+                self.tab_return = None;
                 false
             }
             _ => false,
@@ -516,26 +398,33 @@ impl App {
     }
 
     fn pane_target(&self) -> Option<(SceneId, DockTarget)> {
-        match (&self.pointer, self.pane_keys) {
-            (Some(Pointer::Tab(grab)), _) => Some((grab.source, grab.dock?)),
-            (Some(Pointer::PaneTitle(grab)), _) => Some((grab.source, grab.dock?)),
-            (_, Some(PaneKeys::Dock { source, target })) => Some((source, target)),
-            (_, Some(PaneKeys::Swap { source, target })) => Some((
+        if let Some(Pointer::Tab(grab)) = self.pointer {
+            let (x, y) = grab.at?;
+            return Some((grab.source, grab.target(self, x, y)?));
+        }
+        match self.pane_keys? {
+            PaneKeys::Dock { source, target } => Some((source, target)),
+            PaneKeys::Swap { source, target } => Some((
                 source,
                 DockTarget {
                     scene: target,
                     edge: None,
                 },
             )),
-            _ => None,
+            PaneKeys::Resize => None,
         }
     }
 
     /// The pointer keeps hitting the original grid. Only the drawing uses
     /// the proposed pane order, so crossing a moving edge cannot undo a drag.
     pub(super) fn pane_preview(&mut self, now: Instant) -> Option<(Panes, view::StudioRegions)> {
-        let (source, target) = self.pane_target()?;
-        let (panes, regions) = self.placement(source, target).ok()??;
+        let placement = self
+            .pane_target()
+            .and_then(|(source, target)| self.placement(source, target).ok().flatten());
+        let (panes, regions) = placement.or_else(|| {
+            let source = self.detached_scene()?;
+            self.layout_without(source)
+        })?;
         self.slide_panes_to(&panes, &regions, now);
         Some((panes, regions))
     }
@@ -559,6 +448,15 @@ impl App {
         {
             return;
         }
+        self.pane_slide = self.paths_to(panes, regions, now);
+    }
+
+    fn paths_to(
+        &self,
+        panes: &Panes,
+        regions: &view::StudioRegions,
+        now: Instant,
+    ) -> Option<PaneSlide> {
         let paths: Vec<_> = panes
             .iter()
             .enumerate()
@@ -586,10 +484,10 @@ impl App {
             })
             .collect();
         let moving = paths.iter().any(|path| path.from != path.to);
-        self.pane_slide = moving.then_some(PaneSlide {
+        moving.then_some(PaneSlide {
             started: Some(now),
             paths,
-        });
+        })
     }
 
     pub(super) fn slide_pane_regions(
@@ -705,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hovered_tab_can_be_selected_and_dragged_from_its_last_cell() {
+    fn the_padding_beside_a_close_mark_still_selects_and_drags_the_tab() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_over(dir.path());
         let first = app.scenes.current().id;
@@ -716,7 +614,11 @@ mod tests {
         mouse(&mut app, MouseEventKind::Moved, x, y);
         let hovered = paint_buffer(&mut app);
         for column in hits[0].x..hits[1].right() {
-            assert_eq!(before[(column, y)], hovered[(column, y)]);
+            if column == hits[0].right() - 2 {
+                assert_eq!(hovered[(column, y)].symbol(), "×");
+            } else {
+                assert_eq!(before[(column, y)], hovered[(column, y)]);
+            }
         }
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
@@ -868,15 +770,23 @@ mod tests {
         assert!(text.contains("$:"));
         assert!(!text.contains("underlay") && !text.contains("Dock here"));
         assert_ne!(before[(x, y)].bg, preview[(x, y)].bg);
+        assert!(!text_in(&preview, app.regions.scenes).contains("first"));
+        assert!(text_in(&preview, Rect::new(x, y, 16, 1)).contains("first"));
         key(&mut app, KeyCode::Esc);
+        let now = Instant::now();
+        let returning = paint_at(&mut app, now + SLIDE / 3);
+        let between = Rect::new(0, area.y, area.width, y - area.y);
+        assert!(text_in(&returning, between).contains("first"));
+        let restored = paint_at(&mut app, now + SLIDE);
+        assert_eq!(text_in(&restored, area), text_in(&before, area));
         assert_eq!(
-            text_in(&paint_buffer(&mut app), area),
-            text_in(&before, area)
+            text_in(&restored, app.regions.scenes),
+            text_in(&before, app.regions.scenes)
         );
     }
 
     #[test]
-    fn an_unchanged_edge_or_center_does_not_preview_or_rearrange_the_grid() {
+    fn a_drop_on_the_original_edge_or_center_restores_the_grid() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_over(dir.path());
         four_panes(&mut app);
@@ -891,12 +801,14 @@ mod tests {
             grab(&mut app, 0);
             mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
             let frame = paint_buffer(&mut app);
-            for row in left.y..left.bottom() {
-                for col in left.x..right.right() {
-                    assert_eq!(frame[(col, row)], before[(col, row)]);
-                }
-            }
+            assert!(text_in(&frame, Rect::new(x, y, 16, 1)).contains("first"));
+            assert!(!text_in(&frame, app.regions.scenes).contains("first"));
             mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+            let settled = Instant::now() + SLIDE;
+            app.advance_tab_slide(settled);
+            let restored = paint_at(&mut app, settled);
+            assert_eq!(text_in(&restored, left), text_in(&before, left));
+            assert_eq!(text_in(&restored, right), text_in(&before, right));
             assert_eq!(app.panes.grid(), grid);
             assert_eq!(app.status, status);
         }
@@ -908,6 +820,90 @@ mod tests {
         assert_eq!(frame[(left.x + 8, y)], zoomed[(left.x + 8, y)]);
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.panes.scenes(), order);
+    }
+
+    #[test]
+    fn a_drag_keeps_an_overflowing_strip_in_place_and_respects_reduced_motion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_over(dir.path());
+        app.ui_settings.animation = false;
+        for _ in 0..15 {
+            app.new_scene(false);
+        }
+        let before = paint_buffer(&mut app);
+        let strip = app.regions.scenes;
+        let layout = view::scene_strip_layout(strip, &app.scene_chips());
+        assert!(layout.before > 0);
+        let start = layout.before;
+        let name = app.scenes.scenes()[start + 1].name();
+        let origin = grab(&mut app, start);
+        let body = app.regions.pane_body;
+        let (x, y) = (body.width / 2, body.y + body.height / 2);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+        let during = paint_buffer(&mut app);
+        let first_slot = Rect::new(origin.x, origin.y, layout.hits[start + 1].width, 1);
+        assert!(text_in(&during, first_slot).contains(&name));
+        key(&mut app, KeyCode::Esc);
+        let restored = paint_buffer(&mut app);
+        assert_eq!(text_in(&restored, strip), text_in(&before, strip));
+        assert_eq!(text_in(&restored, body), text_in(&before, body));
+    }
+
+    #[test]
+    fn a_lifted_title_frees_its_slot_and_ignores_keys_until_an_invalid_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_over(dir.path());
+        app.open_pane();
+        app.scenes.current_mut().editor = crate::editor::Editor::new("// neighbour").unwrap();
+        app.focus_pane(0);
+        let before = paint_buffer(&mut app);
+        let home = app.regions.panes[0].title;
+        let body = app.regions.pane_body;
+        let strip = app.regions.scenes;
+        let source = app.editor().source();
+        let (x, y) = (body.width / 2, app.regions.footer.y);
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            home.x + 1,
+            home.y,
+        );
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+        let now = Instant::now();
+        paint_at(&mut app, now);
+        for event in [
+            Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+            Event::Key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL)),
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::F(10),
+                KeyModifiers::NONE,
+                KeyEventKind::Repeat,
+            )),
+            Event::Paste("abc".into()),
+        ] {
+            app.handle_terminal_event(event).unwrap();
+        }
+        let held = paint_at(&mut app, now + SLIDE);
+        assert!(!text_in(&held, strip).contains("first"));
+        assert!(text_in(&held, Rect::new(x - 1, y, 18, 1)).contains("first"));
+        // One editor has no pane title or separator. Its first line
+        // starts just under the tabs.
+        let left = Rect::new(body.x, strip.y + 1, body.width / 2, y - strip.y - 1);
+        assert!(text_in(&held, left).contains("neighbour"));
+        assert!(!text_in(&held, left).contains("$:"));
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        let back = Instant::now();
+        let returning = paint_at(&mut app, back + SLIDE / 3);
+        assert!(
+            text_in(
+                &returning,
+                Rect::new(0, home.y + 1, body.width, y - home.y - 1)
+            )
+            .contains("first")
+        );
+        let restored = paint_at(&mut app, back + SLIDE);
+        assert_eq!(text_in(&restored, body), text_in(&before, body));
+        assert_eq!(app.editor().source(), source);
     }
 
     #[test]

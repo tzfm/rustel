@@ -35,7 +35,6 @@ pub(super) enum TextSurface {
 pub(super) enum Pointer {
     Editor,
     Tab(tabs::TabGrab),
-    PaneTitle(tabs::PaneGrab),
     Close(panel_close::PanelCloseTarget),
     Volume,
     /// Dragging a fader on the mixer panel's desk: the strip chosen at
@@ -142,7 +141,6 @@ impl Pointer {
             #[cfg(feature = "hydra")]
             Pointer::GeneratorControl { .. } => true,
             Pointer::Tab(_)
-            | Pointer::PaneTitle(_)
             | Pointer::Close(_)
             | Pointer::MixerFader { .. }
             | Pointer::Slider { .. }
@@ -198,6 +196,7 @@ impl App {
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             self.cancel_pane_keys();
             self.end_pointer_gesture();
+            self.dirty_frame |= self.tab_return.take().is_some();
         }
         if matches!(
             mouse.kind,
@@ -205,7 +204,7 @@ impl App {
                 | MouseEventKind::Down(MouseButton::Left)
                 | MouseEventKind::Drag(MouseButton::Left)
                 | MouseEventKind::Up(MouseButton::Left)
-        ) && !matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_)))
+        ) && !matches!(self.pointer, Some(Pointer::Tab(_)))
         {
             self.track_pane_divider_hover(x, y, Instant::now());
         }
@@ -532,10 +531,6 @@ impl App {
                 self.drag_tab(grab, x, y);
                 true
             }
-            Some(Pointer::PaneTitle(grab)) => {
-                self.drag_pane_title(grab, x, y);
-                true
-            }
             Some(Pointer::Volume) => {
                 self.drag_volume(x, y);
                 true
@@ -632,10 +627,6 @@ impl App {
         }
         if let Some(Pointer::Tab(grab)) = released {
             self.release_tab(grab, x, y);
-            return true;
-        }
-        if let Some(Pointer::PaneTitle(grab)) = released {
-            self.release_pane_title(grab, x, y);
             self.follow_pointer_shape(x, y);
             return true;
         }
@@ -730,7 +721,7 @@ impl App {
     /// theme code. The wheel extends a live drag, so a drag whose release
     /// goes elsewhere or never comes must end here.
     pub(super) fn end_pointer_gesture(&mut self) {
-        if matches!(self.pointer, Some(Pointer::Tab(_) | Pointer::PaneTitle(_))) {
+        if matches!(self.pointer, Some(Pointer::Tab(_))) {
             self.tab_slide = None;
             self.dirty_frame = true;
         }

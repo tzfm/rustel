@@ -61,7 +61,6 @@ impl App {
                 Some(SHAPE_GRABBING)
             }
             Pointer::Tab(_)
-            | Pointer::PaneTitle(_)
             | Pointer::Volume
             | Pointer::PreviewVolume
             | Pointer::Minimap { .. }

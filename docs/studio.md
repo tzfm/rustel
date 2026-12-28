@@ -112,12 +112,15 @@ creates one. View > Full-size pane zooms the focused pane.
 Drag a tab along the strip to change its position. You can also use
 Scene > Move tab left or Move tab right. Prebakes stay at the end.
 
-Drag a tab or a pane title over the editor. The scores move to show the
-new layout. The score you drag takes the colour of its destination.
-If the layout stays the same, no preview appears.
+Drag a tab or a pane title over the editor. The tab follows the pointer.
+The other tabs and panes move to fill the gap. The scores show the new
+layout before you drop. Press Esc or release outside a target to slide
+the tab back. While you drag, Studio ignores typing and paste. You can
+still stop playback.
+
 Drop it at an edge to put it beside, above or below a score. The grid has
 up to two rows. Drop it in the center to show it in that pane. If both
-scores are visible, they swap places. Press Esc to cancel.
+scores are visible, they swap places.
 
 Press Ctrl+Alt+Enter to dock from the keyboard. Press Tab or Shift+Tab to
 pick a pane. Use the arrows or `hjkl` to pick an edge, or Space for the
@@ -142,9 +145,10 @@ panes or workspaces. Use the View menu's resize and arrangement modes there.
 Those modes use plain arrows or `hjkl`. Use View > Add pane first if only
 one pane is visible.
 
-Hover over a pane or docked panel title to show `×`. It fades over two
-seconds when you move away. Click it to hide the pane or panel. The tab
-stays open. In a shared session, only your layout changes.
+Hover over a tab to show `×`. Click it to close the tab. A coloured `!`
+marks a problem in the score. Shared tabs stay open. On a pane or panel
+title, `×` hides the pane or panel and keeps the tab open. It fades over
+two seconds when you move away.
 
 In a split view, press Ctrl+Shift+[ or Ctrl+Shift+] to change scenes in the
 focused pane. F6 and F7 also work. Each pane keeps its own caret and scroll

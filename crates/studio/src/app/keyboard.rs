@@ -648,6 +648,9 @@ impl App {
             self.caret_visible = true;
         }
         self.note_pointer_shape_event(&terminal_event);
+        if self.tab_drag_event(&terminal_event) {
+            return Ok(());
+        }
         self.follow_score_pointer(&terminal_event);
         self.follow_score_keys(&terminal_event);
         if self.pane_gesture_event(&terminal_event) {

@@ -86,7 +86,7 @@ pub use scene_strip::SceneStripLayout;
 pub use scene_strip::TabSlide;
 pub use scene_strip::scene_strip_hits;
 pub use scene_strip::scene_strip_layout;
-pub(crate) use scene_strip::slide_cell;
+pub(crate) use scene_strip::{LiftedTab, slide_cell};
 #[cfg(feature = "hydra")]
 pub(crate) use source::draw_slider_control;
 pub(crate) use source::gutter_width;
@@ -1140,6 +1140,16 @@ pub fn render(
     view: StudioView<'_>,
     chrome: StudioChrome<'_>,
 ) {
+    render_with_tab(frame, layout, view, chrome, None);
+}
+
+pub(crate) fn render_with_tab(
+    frame: &mut Frame<'_>,
+    layout: &StudioRegions,
+    view: StudioView<'_>,
+    chrome: StudioChrome<'_>,
+    lifted: Option<LiftedTab>,
+) {
     let area = frame.area();
     let theme = chrome.theme;
     let toast = chrome.toast;
@@ -1175,6 +1185,7 @@ pub fn render(
                 chips: view.scenes,
                 mode: view.strip_mode,
                 slide: view.tab_slide,
+                lifted,
                 split: view.panes.len() > 1,
                 capabilities: chrome.capabilities,
                 theme,
@@ -1317,7 +1328,14 @@ pub fn render(
                 region.scrollbar,
             );
         }
-        if view.pane_preview && pane.focused {
+        if view.pane_preview
+            && pane.focused
+            && lifted.is_none_or(|tab| {
+                view.scenes
+                    .get(tab.index)
+                    .is_some_and(|chip| chip.pane.is_some())
+            })
+        {
             let colour = theme.pane_colour(pane.index);
             let tint = crate::theme::wash(theme.background, colour, 0.14);
             for y in region.editor.y..region.editor.bottom() {

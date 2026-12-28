@@ -58,7 +58,7 @@ pub(crate) fn slide_cell(start: u16, end: u16, progress: f32) -> u16 {
 
 impl TabSlide {
     /// Move only this frame's rectangles. Paint the moving chip last.
-    fn place(self, layout: &mut SceneStripLayout) -> Option<usize> {
+    fn place(self, layout: &mut SceneStripLayout, returning: f32) -> Option<usize> {
         let held = if self.grab_x.is_some() {
             self.from
         } else {
@@ -99,7 +99,8 @@ impl TabSlide {
                     hit.x
                 }
             };
-            hit.x = glide(at(self.previous), at(self.to));
+            let displaced = glide(at(self.previous), at(self.to));
+            hit.x = slide_cell(displaced, hit.x, returning);
         }
         Some(held)
     }
@@ -110,6 +111,9 @@ const STRIP_MARKER: u16 = 3;
 
 /// One dim separator cell between adjacent chips.
 const STRIP_SEPARATOR: u16 = 1;
+
+/// Leave a cell on each side of the close mark, even while it is hidden.
+const TAB_TAIL: &str = "   ";
 
 /// How much of its own colour the fill behind a held tab takes.
 const HELD_FILL: f32 = 0.22;
@@ -132,7 +136,7 @@ pub(super) fn pane_style(theme: &Theme, colour: Color, focused: bool) -> Style {
 }
 
 /// Where each chip of the strip lands, computed the same way it is drawn.
-/// A chip is `▶1 name ♪c1/10 ●` with a space of padding either side.
+/// A chip is `▶1 name ♪c1/10 ●` followed by the close mark's padding.
 ///
 /// Sixteen scenes need over two hundred columns, so on any ordinary
 /// terminal the strip cannot show them all. It scrolls rather than
@@ -251,7 +255,7 @@ fn chip_text(index: usize, chip: &SceneChip, renaming: Option<&str>) -> String {
     } else {
         String::new()
     };
-    let errors = if chip.errors { " ✗" } else { "" };
+    let errors = if chip.errors { " !" } else { "" };
     let rewind = if chip.rewind {
         format!(" {}", crate::terminal::symbol("⟲"))
     } else {
@@ -273,7 +277,58 @@ fn chip_text(index: usize, chip: &SceneChip, renaming: Option<&str>) -> String {
     } else {
         String::new()
     };
-    format!("{marker}{number} {name}{badge}{rewind}{pad}{dirty}{errors}{armed} ")
+    format!("{marker}{number} {name}{badge}{rewind}{pad}{dirty}{armed}{errors}{TAB_TAIL}")
+}
+
+/// One chip follows the pointer above all panels. The release point stays
+/// fixed while the chip returns to the strip or the original pane title.
+#[derive(Clone, Copy)]
+pub(crate) struct LiftedTab {
+    pub index: usize,
+    pub pointer: (u16, u16),
+    pub offset: u16,
+    pub home: (u16, u16),
+    pub progress: f32,
+}
+
+impl LiftedTab {
+    pub(crate) fn paint(self, buffer: &mut Buffer, chips: &[SceneChip], theme: &Theme) {
+        let Some(chip) = chips.get(self.index) else {
+            return;
+        };
+        let area = buffer.area;
+        if area.is_empty() {
+            return;
+        }
+        let text = chip_text(self.index, chip, None);
+        let width = text.width().min(usize::from(area.width)) as u16;
+        // A title can be much wider than its tab. Keep the mouse over
+        // the name even if the press landed in the blank part of the title.
+        let offset = if self.offset < width {
+            self.offset
+        } else {
+            width / 2
+        };
+        let x = slide_cell(
+            self.pointer.0.saturating_sub(offset),
+            self.home.0,
+            self.progress,
+        )
+        .clamp(area.x, area.right() - width);
+        let y =
+            slide_cell(self.pointer.1, self.home.1, self.progress).clamp(area.y, area.bottom() - 1);
+        let colour = chip
+            .pane
+            .map_or(theme.accent, |pane| theme.pane_colour(pane));
+        let style = pane_style(theme, colour, true);
+        // Clear the lead cell if a wide glyph crosses the chip's left edge.
+        if x > area.x && buffer[(x - 1, y)].symbol().width() > 1 {
+            buffer[(x - 1, y)].set_symbol(" ");
+        }
+        let rect = Rect::new(x, y, width, 1);
+        clear_overlay(buffer, rect, style);
+        buffer.set_stringn(x, y, text, usize::from(width), style);
+    }
 }
 
 /// The scene strip: one chip per scene, the current one lit, the sounding
@@ -283,6 +338,7 @@ pub(super) struct SceneStrip<'a> {
     pub(super) chips: &'a [SceneChip],
     pub(super) mode: &'a SceneStripMode,
     pub(super) slide: Option<TabSlide>,
+    pub(super) lifted: Option<LiftedTab>,
     pub(super) split: bool,
     pub(super) capabilities: KeyboardCapabilities,
     pub(super) theme: &'a Theme,
@@ -315,7 +371,16 @@ impl Widget for SceneStrip<'_> {
         }
         let area = Rect::new(area.x, area.y, area.width, 1);
         let mut layout = scene_strip_layout(area, self.chips);
-        let moving = self.slide.and_then(|slide| slide.place(&mut layout));
+        let returning = self.lifted.map_or(0.0, |tab| tab.progress);
+        let mut moving = self
+            .slide
+            .and_then(|slide| slide.place(&mut layout, returning));
+        if let Some(tab) = self.lifted
+            && let Some(hit) = layout.hits.get_mut(tab.index)
+        {
+            *hit = Rect::default();
+            moving = None;
+        }
         let SceneStripLayout {
             hits,
             before,
@@ -398,14 +463,13 @@ impl Widget for SceneStrip<'_> {
             };
             // A rename draft may be wider than the chip the hits were
             // measured for; it simply runs on to the right.
-            let width = UnicodeWidthStr::width(text.as_str()) as u16;
-            buffer.set_stringn(
-                hit.x,
-                hit.y,
-                text,
-                usize::from(area.right().saturating_sub(hit.x).min(width)),
-                style,
-            );
+            let width = UnicodeWidthStr::width(text.as_str());
+            let room = usize::from(area.right().saturating_sub(hit.x));
+            buffer.set_stringn(hit.x, hit.y, text, room.min(width), style);
+            if chip.errors && width <= room {
+                let x = hit.x + (width - TAB_TAIL.len() - 1) as u16;
+                buffer[(x, hit.y)].set_style(pane_style(theme, theme.error, chip.current));
+            }
             // The number is dimmed so it reads apart from a name that ends
             // in one, as in `1 scene 1`. It follows the one-cell marker.
             if chip.prebake.is_none() && !chip.replay {
@@ -641,6 +705,7 @@ mod tests {
             chips: &chips,
             mode: &SceneStripMode::Idle,
             slide: None,
+            lifted: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -654,7 +719,10 @@ mod tests {
                 .collect::<String>()
         };
         assert_eq!(read(hits[0]).trim(), "▶1 intro ♪c1/10");
-        assert_eq!(read(hits[1]).trim(), "2 drop ● ✗");
+        assert_eq!(read(hits[1]).trim(), "2 drop ● !");
+        let problem = &buffer[(hits[1].right() - 4, area.y)];
+        assert_eq!(problem.symbol(), "!");
+        assert_eq!(problem.bg, theme.error);
         let dimmed = |x| {
             buffer
                 .cell((x, 1))
@@ -679,6 +747,7 @@ mod tests {
             chips: &chips,
             mode: &SceneStripMode::Renaming("dr".into()),
             slide: None,
+            lifted: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -710,6 +779,7 @@ mod tests {
             chips,
             mode: &SceneStripMode::Idle,
             slide,
+            lifted: None,
             split: true,
             capabilities: KeyboardCapabilities::enhanced(),
             theme,
@@ -764,7 +834,7 @@ mod tests {
                 ..slide
             })
         );
-        let x = layout.hits[1].right() - 2;
+        let x = layout.hits[1].right() - 4;
         let over_wide = draw(TabSlide {
             grab_x: Some(x),
             ..slide
@@ -793,7 +863,7 @@ mod tests {
             )
         };
         let start = text_of(&draw(0.0));
-        assert!(start.contains("2 B │ 1 long name"), "{start}");
+        assert!(start.contains("2 B   │ 1 long name"), "{start}");
         let middle = draw(0.5);
         assert!(text_of(&middle).contains("1 long name"));
         assert_ne!(middle, draw(0.0));
@@ -943,6 +1013,7 @@ mod tests {
                 chips: &chips,
                 mode: &SceneStripMode::Idle,
                 slide: None,
+                lifted: None,
                 split: false,
                 capabilities: KeyboardCapabilities::enhanced(),
                 theme: &theme,
@@ -1025,6 +1096,7 @@ mod tests {
             chips: &chips,
             mode: &SceneStripMode::Idle,
             slide: None,
+            lifted: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -1087,6 +1159,7 @@ mod tests {
             chips: &chips,
             mode: &SceneStripMode::Idle,
             slide: None,
+            lifted: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -1119,6 +1192,7 @@ mod tests {
             chips: &chips,
             mode: &SceneStripMode::Idle,
             slide: None,
+            lifted: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,
@@ -1172,6 +1246,7 @@ mod tests {
             chips: &chips,
             mode: &SceneStripMode::Idle,
             slide: None,
+            lifted: None,
             split: false,
             capabilities: KeyboardCapabilities::enhanced(),
             theme: &theme,

@@ -1,4 +1,4 @@
-//! Editor panes and docked panels share a title hover and close mark.
+//! Tabs, editor panes and docked panels share a hover and close mark.
 //! Each surface still owns the action that puts it away.
 
 use super::*;
@@ -8,6 +8,7 @@ const CLOSE_FADE: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CloseItem {
     Dock(PanelKind, Option<usize>),
+    Tab(SceneId),
     Pane(SceneId),
 }
 
@@ -60,7 +61,9 @@ impl PanelCloseHover {
 impl App {
     /// A sheet owns its cells even when a dock happens to lie beneath it.
     fn dock_close_available(&self) -> bool {
-        self.help.is_none()
+        self.tab_return.is_none()
+            && !matches!(self.pointer, Some(Pointer::Tab(_)))
+            && self.help.is_none()
             && self.menu.is_none()
             && self.panel.is_none()
             && self.jobs_panel.is_none()
@@ -158,11 +161,8 @@ impl App {
         }
     }
 
-    fn pane_close_at(&self, x: u16, y: u16) -> Option<PanelCloseTarget> {
-        if self.panes.len() < 2
-            || self.panes.len() != self.regions.pane_count
-            || self.pane_slide.is_some()
-            || self.strip_mode != SceneStripMode::Idle
+    fn score_close_at(&self, x: u16, y: u16) -> Option<PanelCloseTarget> {
+        if self.strip_mode != SceneStripMode::Idle
             || self.pane_keys.is_some()
             || !matches!(self.pointer, None | Some(Pointer::Close(_)))
             || self.reference_panel.is_some() && within(self.regions.reference, x, y)
@@ -170,6 +170,24 @@ impl App {
                 .set_panel
                 .as_ref()
                 .is_some_and(|panel| panel.contains(self.regions.sidebar, self.frame, x, y))
+        {
+            return None;
+        }
+        if let Some((index, tab)) = self.scene_chip_at(x, y) {
+            let id = self.scenes.scenes().get(index)?.id;
+            if self.tab_slide.is_some()
+                || self
+                    .scene_capabilities(id)
+                    .allows(LocalOnly::CloseScene)
+                    .is_err()
+            {
+                return None;
+            }
+            return PanelCloseTarget::new(CloseItem::Tab(id), tab, tab.right() - 2);
+        }
+        if self.panes.len() < 2
+            || self.panes.len() != self.regions.pane_count
+            || self.pane_slide.is_some()
         {
             return None;
         }
@@ -218,14 +236,16 @@ impl App {
                 return Some(target);
             }
         }
-        self.pane_close_at(x, y)
+        self.score_close_at(x, y)
     }
 
     fn close_target_is_current(&self, target: PanelCloseTarget) -> bool {
         self.dock_close_available()
             && match target.item {
                 CloseItem::Dock(kind, viz) => self.dock_close_target(kind, viz),
-                CloseItem::Pane(_) => self.pane_close_at(target.mark.0, target.mark.1),
+                CloseItem::Tab(_) | CloseItem::Pane(_) => {
+                    self.score_close_at(target.mark.0, target.mark.1)
+                }
             } == Some(target)
     }
 
@@ -309,12 +329,17 @@ impl App {
     pub(super) fn release_close(&mut self, target: PanelCloseTarget, x: u16, y: u16) {
         self.panel_close_hover = None;
         self.dirty_frame = true;
-        if let CloseItem::Pane(id) = target.item
-            && within(target.hit, x, y)
-            && self.close_target_is_current(target)
-            && let Some(index) = self.panes.position(id)
-        {
-            self.close_pane_at(index);
+        if !within(target.hit, x, y) || !self.close_target_is_current(target) {
+            return;
+        }
+        match target.item {
+            CloseItem::Tab(id) => self.close_tab(id),
+            CloseItem::Pane(id) => {
+                if let Some(index) = self.panes.position(id) {
+                    self.close_pane_at(index);
+                }
+            }
+            CloseItem::Dock(..) => {}
         }
     }
 
@@ -335,7 +360,11 @@ impl App {
             return;
         }
         if let Some(cell) = buffer.cell_mut(hover.target.mark) {
-            let foreground = super::super::theme::mix(cell.bg, self.theme.muted, strength);
+            let ink = match hover.target.item {
+                CloseItem::Tab(_) => cell.fg,
+                _ => self.theme.muted,
+            };
+            let foreground = super::super::theme::mix(cell.bg, ink, strength);
             cell.set_symbol("×").set_fg(foreground);
         }
     }
@@ -344,7 +373,42 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::support::app_over;
+    use crate::app::tests::support::{app_over, mouse, press};
+
+    #[test]
+    fn a_tap_selects_but_the_hover_mark_saves_and_closes_the_named_tab() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(directory.path());
+        app.new_scene(false);
+        app.features.pixel_mouse = false;
+        app.frame = Rect::new(0, 0, 120, 30);
+        app.regions = view::regions(app.frame, false, 1, false, false, None, None);
+        let first = |app: &App| view::scene_strip_hits(app.regions.scenes, &app.scene_chips())[0];
+        let click = |app: &mut App| {
+            let tab = first(app);
+            for kind in [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ] {
+                mouse(app, kind, tab.right() - 2, tab.y);
+            }
+        };
+        click(&mut app);
+        assert_eq!(app.scenes.current_index(), 0);
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
+        app.select_scene(1);
+        let current = app.scenes.current().id;
+        let tab = first(&app);
+        mouse(&mut app, MouseEventKind::Moved, tab.x, tab.y);
+        let mut buffer = Buffer::empty(app.frame);
+        app.paint_dock_close(&mut buffer, Instant::now());
+        assert_eq!(buffer[(tab.right() - 2, tab.y)].symbol(), "×");
+        click(&mut app);
+        assert_eq!(app.scenes.score_count(), 1);
+        assert_eq!(app.scenes.current().id, current);
+        let saved = std::fs::read_to_string(directory.path().join("first.strudel")).unwrap();
+        assert!(saved.contains('z'));
+    }
 
     #[test]
     fn a_docked_title_shows_its_close_mark_only_on_hover_and_click_closes_it() {

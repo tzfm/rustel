@@ -353,11 +353,7 @@ impl App {
                 self.focus_pane(pane);
             }
             self.disarm_slider();
-            self.pointer = Some(Pointer::PaneTitle(tabs::PaneGrab::new(
-                self.panes[pane].scene,
-                x,
-                y,
-            )));
+            self.grab_pane_title(pane, x, y);
             self.dirty_frame = true;
             return true;
         }
@@ -954,12 +950,7 @@ impl App {
         self.cancel_pane_keys();
         if matches!(
             self.pointer,
-            Some(
-                Pointer::Tab(_)
-                    | Pointer::PaneTitle(_)
-                    | Pointer::PaneBorder(_)
-                    | Pointer::Close(_)
-            )
+            Some(Pointer::Tab(_) | Pointer::PaneBorder(_) | Pointer::Close(_))
         ) {
             self.end_pointer_gesture();
         }

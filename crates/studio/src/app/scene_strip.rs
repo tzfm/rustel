@@ -472,13 +472,20 @@ impl App {
     }
 
     pub(super) fn close_scene(&mut self) {
-        if let Some(scope) = self.current_prebake() {
-            return self.close_prebake(scope);
+        self.close_tab(self.scenes.current().id);
+    }
+
+    pub(super) fn close_tab(&mut self, id: SceneId) {
+        let Some(scene) = self.scenes.get(id) else {
+            return;
+        };
+        if let Some(scope) = scene.prebake() {
+            return self.close_prebake(id, scope);
         }
-        if self.scenes.current().is_replay() {
+        if scene.is_replay() {
             return self.close_replay();
         }
-        self.close_score(self.scenes.current().id, None);
+        self.close_score(id, None);
     }
 
     /// The close-scene chord: over the set panel it closes the selected
@@ -667,10 +674,17 @@ impl App {
         if !within(self.regions.scenes, x, y) {
             return None;
         }
-        view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
+        let (index, hit) = view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
             .into_iter()
             .enumerate()
-            .find(|(_, hit)| within(*hit, x, y))
+            .find(|(_, hit)| within(*hit, x, y))?;
+        // Only the tape has a chip during replay. Its scene is at the end of the set.
+        let scene = if self.replay_view.is_some() {
+            self.scenes.current_index()
+        } else {
+            index
+        };
+        Some((scene, hit))
     }
 
     /// What every path onto a scene ends with: the focused pane shows the
@@ -701,7 +715,12 @@ impl App {
 
     pub(super) fn chips_for_panes(&self, preview: Option<&Panes>) -> Vec<SceneChip> {
         let panes = preview.unwrap_or(&self.panes);
-        let current = preview.map_or(self.scenes.current().id, |p| p[p.focused()].scene);
+        // A drag must keep the same visible slots as the hit test even
+        // when a different score temporarily fills the focused pane.
+        let current = match (&self.pointer, preview) {
+            (Some(Pointer::Tab(_)), _) | (_, None) => self.scenes.current().id,
+            (_, Some(panes)) => panes[panes.focused()].scene,
+        };
         let playing = self.is_playing();
         let multi_part = !self.playing_parts.is_empty();
         // Under a tape the strip is the tape's alone.

@@ -401,6 +401,7 @@ impl App {
         }
         let mut view = self.studio_view(panes, &inputs, visuals, &overlays);
         view.pane_preview = projecting;
+        view.tab_slide = self.tab_slide_frame(started);
         let snippet_box = self.snippet_box();
         // Real pixels when the terminal can show them; cell colours when it
         // cannot. Never both, or the picture would be drawn twice.
@@ -438,7 +439,8 @@ impl App {
         // the composed buffer inside the same scope, before the terminal can
         // swap it.
         let frame = out;
-        view::render(frame, &drawing, view, chrome);
+        let lifted = self.lifted_tab(started);
+        view::render_with_tab(frame, &drawing, view, chrome, lifted);
         let slider_glyphs = parts.slider_glyphs(frame.buffer_mut());
         // `render` draws from the view and the chrome alone, never from the
         // theme's visual, which is lent to the paint half once they are done.
@@ -502,6 +504,9 @@ impl App {
         }
         #[cfg(feature = "remote-control")]
         self.paint_remote_panel(frame);
+        if let Some(tab) = lifted {
+            tab.paint(frame.buffer_mut(), &inputs.chips, &self.theme);
+        }
         // Every widget shares control-character filtering and the terminal's
         // decorative-glyph fallback before the completed frame is emitted.
         super::super::terminal::sanitize_buffer(frame.buffer_mut());
@@ -975,6 +980,7 @@ impl App {
         let scene = self.scenes.current();
         StudioChrome {
             caret_visible: self.pane_keys.is_none()
+                && self.lifted_tab(started).is_none()
                 && (self.pinned_frame_inputs() || self.caret_visible),
             keybinds: &self.keybinds,
             registry: &self.registry,
@@ -1405,7 +1411,7 @@ impl App {
             panel: self.panel,
             scenes: &inputs.chips,
             strip_mode: &self.strip_mode,
-            tab_slide: self.tab_slide_frame(Instant::now()),
+            tab_slide: None,
             pane_preview: false,
             reference: self
                 .reference_panel
