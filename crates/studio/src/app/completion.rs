@@ -261,9 +261,6 @@ impl App {
     /// quoted, it is the word that opens the application, as in `s Akai`;
     /// and a mini-notation text is all the argument of `s`.
     pub(super) fn string_completion_at_caret(&self) -> Option<(String, String, Range<ByteOffset>)> {
-        if self.unsupported_collab_target().is_some() {
-            return None;
-        }
         let editor = self.editor();
         let caret = self.name_caret();
         let source = editor.source();
@@ -478,9 +475,6 @@ impl App {
     /// here; anything else falls through to the call's own reference
     /// entry, since a number or a mini-notation pattern is not a list.
     fn call_completion_panel(&mut self) -> Option<ReferencePanel> {
-        if self.unsupported_collab_target().is_some() {
-            return None;
-        }
         if self.string_completion_at_caret().is_some() {
             return None;
         }
@@ -949,9 +943,6 @@ impl App {
     /// half-typed name so the chosen function takes its place - and goes
     /// in as the call it is.
     pub(super) fn chain_completion_panel(&mut self) -> Option<ReferencePanel> {
-        if self.unsupported_collab_target().is_some() {
-            return None;
-        }
         let range = self.chain_position_at_caret()?;
         let typed = self.editor().document().slice(range.clone()).ok()?;
         let panel =
@@ -996,11 +987,6 @@ impl App {
 
     /// Ctrl+Space: the searchable list, or close it.
     pub(super) fn toggle_reference_browse(&mut self) {
-        if let Some(kind) = self.unsupported_collab_target() {
-            self.status = format!("{} is edit and sync only", view::collab_kind_label(kind));
-            self.dirty_frame = true;
-            return;
-        }
         // The first frame of the Samples tab must describe the library that
         // is still arriving, rather than briefly claiming there are no
         // sounds before the half-second readiness poll catches up.

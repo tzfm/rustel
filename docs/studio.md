@@ -1495,23 +1495,20 @@ In the session:
   the end of the caret's line instead, so it never covers code. Their
   selection shows in a light tint of the same colour. Your own name shows
   beside your caret, as on the Flok page.
+- When you join, Studio opens the room's panes in order. New panes appear
+  in the grid without taking your caret. On a small screen, use F10 to
+  reach the other panes. Moving a tab changes only your layout.
 - Undo and redo take back only your own edits, in the pane you are in.
 - Ctrl+S plays the pane for everyone in the session, as Ctrl+Enter does on
   the Flok page. When someone else plays a pane, Studio plays it too, if the
   text they played is in that pane or is a panic's `silence`. Every playable
   pane in a shared session plays together as one stack. Auto evaluate stays off
   in shared sessions so half-typed edits never broadcast.
-- A pane with a Flok target Studio does not play, such as Hydra, stays
-  editable and synced. Its tab and header name the Flok target. Studio does
-  not play, lint or offer Strudel completion for that pane. The Collab
-  panel's room compatibility setting applies to Strudel scores.
-- When you join, Studio opens the room's panes in order. New panes appear
-  in the grid without taking your caret. On a small screen, use F10 to
-  reach the other panes. Moving a tab changes only your layout.
-- View > Add pane can add a pane even when the current pane is empty.
-  Ctrl+N goes to an empty pane when there is one. Otherwise it adds a pane
+- A pane that holds something Studio does not play, such as Hydra, is still
+  a score of the set. Studio shows its text and does not play it.
+- Ctrl+N goes to an empty pane when there is one. Otherwise it adds a pane
   for everyone, in the language of the pane you are in. A session holds at
-  most 8 panes.
+  most 8 panes. View > Add pane also works when the current pane is empty.
 - Scene ▸ Delete scene removes the pane for everyone. It asks first when the
   pane has text. A Flok server removes only the last pane, as the Flok page
   does, and a session keeps at least one pane.
@@ -1569,8 +1566,8 @@ says why, and the score before it keeps playing.
 
 The Collab panel opens beside the scores when you host or join, and stays
 while the session is attached. The title row shows the server and the
-connection status. Its close mark appears when you hover the title. Below
-it sit the room compatibility label, the
+connection status. Hover the title to see the close button. The panel
+also shows the room’s compatibility setting, the
 clickable join link (click to open in your browser), quick actions (Copy
 link, Copy session name, Leave session), everyone in the session with the
 pane each one is in, and a live scrolling activity feed of joins, leaves,
@@ -1583,8 +1580,6 @@ requests for the session, and keeps the set open as a set of your own: its
 scores now play with your own permissions, so read them before you play them.
 Nothing plays until you play it. To join again, host or join once more, and
 Studio opens a new set.
-Unsupported panes keep their text and last local score language after you
-leave. Check the language before playing them.
 
 Settings ▸ collab manages your display name and the list of collaboration
 servers (0 to many entries, persisted in `studio.json`). The default entry is

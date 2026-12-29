@@ -332,9 +332,9 @@ impl Widget for CollabPanelView<'_> {
 
         let mut y = body.y;
 
-        // 1. Room compatibility + extra protocol details.
+        // 1. Dialect subset + extra protocol details.
         if y < bottom {
-            let mut meta = vec![format!("room compatibility: {}", self.data.dialect.label())];
+            let mut meta = vec![format!("subset: {}", self.data.dialect.label())];
             for (key, value) in &self.data.details {
                 meta.push(format!("{key} {value}"));
             }
@@ -678,7 +678,7 @@ mod tests {
         .render(area, &mut buf);
         let text = buffer_text(&buf);
         assert!(text.contains("Flok · connected"), "{text}");
-        assert!(text.contains("room compatibility: strudel"), "{text}");
+        assert!(text.contains("subset: strudel · pane 1"), "{text}");
         assert!(text.contains("https://flok.cc/s/rustel-jam"), "{text}");
         assert!(text.contains("Copy link"), "{text}");
         assert!(text.contains("Copy session name"), "{text}");

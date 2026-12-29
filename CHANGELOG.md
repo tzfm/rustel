@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Drag tabs and pane titles to place scores. Press Ctrl+F10 to arrange panes or use View > Resize pane. Flok panes show their language.
+- Drag tabs and pane titles to place scores. Press Ctrl+F10 to arrange panes or use View > Resize pane.
 
 ## v0.1.14
 

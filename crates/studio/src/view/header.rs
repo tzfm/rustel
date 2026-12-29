@@ -345,15 +345,7 @@ impl Widget for Header<'_, '_> {
                 language.extension()
             };
             if let Some(collab) = &self.chrome.collab_label {
-                let (target, note) = match &self.chrome.collab_target {
-                    Some((kind, true)) => (crate::view::collab_kind_label(kind), ""),
-                    Some((kind, false)) => (
-                        crate::view::collab_kind_label(kind),
-                        " · edit and sync only",
-                    ),
-                    None => (dialect.to_owned(), ""),
-                };
-                format!(" \u{b7} {collab} \u{b7} {target}{note}")
+                format!(" \u{b7} {collab} \u{b7} {dialect}")
             } else if self.chrome.web_compat {
                 format!(" \u{b7} web \u{b7} {dialect}")
             } else {
@@ -767,24 +759,6 @@ mod tests {
         let text = text_of(&buffer);
         assert!(text.contains("song"), "{text}");
         assert!(!text.contains("prebake") && !text.contains("/x/"), "{text}");
-    }
-
-    #[test]
-    fn the_header_names_an_unplayed_flok_language() {
-        let theme = theme();
-        let master = MasterState::new(Instant::now());
-        let mut chrome = chrome(&theme, &master, Path::new("pane 2.strudel"));
-        chrome.collab_label = Some("Flok · 2 people".into());
-        chrome.collab_target = Some(("hydra", false));
-        let area = Rect::new(0, 0, 200, 1);
-        let mut buffer = Buffer::empty(area);
-        Header { chrome: &chrome }.render(area, &mut buffer);
-        let text = text_of(&buffer);
-        assert!(
-            text.contains("pane 2 · Flok · 2 people · hydra · edit and sync only"),
-            "{text}"
-        );
-        assert!(!text.contains("· strudel"), "{text}");
     }
 
     /// The header names the scene under its set, the way the strip names

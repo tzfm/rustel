@@ -615,17 +615,6 @@ impl App {
         }
     }
 
-    /// The Flok target of a pane and whether Studio can play it.
-    pub(super) fn collab_target(&self, scene: SceneId) -> Option<(&str, bool)> {
-        let pane = self.collab.as_ref()?.pane_of(scene)?;
-        Some((&pane.kind, pane.language.is_some()))
-    }
-
-    pub(super) fn unsupported_collab_target(&self) -> Option<&str> {
-        self.collab_target(self.scenes.current().id)
-            .and_then(|(kind, playable)| (!playable).then_some(kind))
-    }
-
     /// Centralized capability policy for the active scene.
     pub(super) fn current_scene_capabilities(&self) -> SceneCapabilities {
         self.scene_capabilities(self.scenes.current().id)
@@ -866,10 +855,7 @@ impl App {
     /// (causing the top-right dialect pill to display `rustel` instead of `strudel`).
     pub(super) fn current_scene_uses_rustel_dialect(&self) -> bool {
         let scene = self.scenes.current();
-        if !scene.is_score()
-            || scene.language() != Language::Strudel
-            || self.unsupported_collab_target().is_some()
-        {
+        if !scene.is_score() || scene.language() != Language::Strudel {
             return false;
         }
         let revision = scene.editor.revision();
@@ -966,7 +952,7 @@ impl App {
     pub(super) fn set_panel_room(&self) -> Option<crate::set_panel::RoomDetails> {
         let id = self.set_panel.as_ref()?.selected_file()?.open?;
         let view = self.collab.as_ref()?;
-        let pane = view.pane_of(id)?;
+        view.pane_of(id)?;
         let session = &view.session;
         let mut summary = vec![view.server.clone()];
         summary.push(match session.status() {
@@ -974,10 +960,6 @@ impl App {
             CollabStatus::Connected => "connected".to_owned(),
             CollabStatus::Reconnecting(_) => "reconnecting…".to_owned(),
         });
-        summary.push(pane.kind.clone());
-        if pane.language.is_none() {
-            summary.push("edit and sync only".into());
-        }
         summary.extend(
             session
                 .details()
@@ -1006,20 +988,10 @@ impl App {
 
     /// Synchronize the open reference column, and the suggestions it
     /// lists, with the active scene's capabilities: the subset, and in a
-    /// shared session the `samples(...)` imports of Strudel panes, since a
+    /// shared session the `samples(...)` imports of every pane, since a
     /// sound any pane loads is one everyone has.
     pub(super) fn sync_reference_compat(&mut self) {
         if self.reference_panel.is_none() {
-            return;
-        }
-        if self.unsupported_collab_target().is_some() {
-            self.stop_preview();
-            self.set_reference_panel(None);
-            if self.focus == Focus::Panel(PanelKind::Reference) {
-                self.focus = Focus::Editor;
-            }
-            self.invalidate_maps();
-            self.dirty_frame = true;
             return;
         }
         let caps = self.current_scene_capabilities();
@@ -1041,14 +1013,13 @@ impl App {
         }
     }
 
-    /// The `samples(...)` imports of Strudel panes in the session.
+    /// The `samples(...)` imports of every pane of the session.
     fn session_imports(&self) -> Vec<rustel_runtime::sounds::SamplesImport> {
         let Some(view) = self.collab.as_ref() else {
             return Vec::new();
         };
         view.panes
             .iter()
-            .filter(|pane| pane.language == Some(Language::Strudel))
             .filter_map(|pane| self.scenes.get(pane.scene))
             .flat_map(|scene| rustel_runtime::sounds::samples_imports(&scene.editor.source()))
             .collect()
@@ -1339,7 +1310,6 @@ impl App {
             panes,
             ..
         } = view;
-        let has_unsupported = panes.iter().any(|pane| pane.language.is_none());
         for pane in &panes {
             self.withdraw_deferred_update(pane.scene);
             if let Some(scene) = self.scenes.get_mut(pane.scene)
@@ -1393,9 +1363,7 @@ impl App {
         self.sync_reference_compat();
         self.lint_pending = true;
         self.invalidate_maps();
-        self.status = if in_set && has_unsupported {
-            "left session · unsupported pane text now uses its local score language".into()
-        } else if in_set {
+        self.status = if in_set {
             format!("left the {server} session · its set stays, as yours")
         } else {
             format!("left the {server} session")
@@ -1877,20 +1845,6 @@ impl App {
             entry.heard = None;
             entry.played = None;
             entry.evaluated = false;
-        }
-        self.dirty_frame = true;
-        if language.is_none() {
-            self.lint.remove(&scene);
-            self.disarm_slider_for_scene(scene);
-            if self.live_sliders.remove(&scene).is_some() {
-                self.sync_scene_pins(scene);
-                self.rebuild_slider_spans();
-            }
-            if self.scenes.current().id == scene {
-                self.sync_reference_compat();
-            }
-        }
-        if stopped_playing {
             self.withdraw_launches_of(scene);
             self.queue_remove_part(scene);
             return;
@@ -1902,10 +1856,6 @@ impl App {
                 .is_some_and(|scene| scene.language() != language)
         {
             self.set_language_of(scene, language);
-        }
-        if language.is_some() && self.scenes.current().id == scene {
-            self.lint_pending = true;
-            self.submit_lint();
         }
     }
 
@@ -2458,7 +2408,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::Terminal;
@@ -2469,8 +2419,8 @@ mod tests {
     use ratatui::widgets::Widget;
     use rustel_transpiler::Language;
 
+    use crate::app::SetPrompt;
     use crate::app::tests::support::{app_over, press};
-    use crate::app::{LiveSliderSet, SetPrompt};
     use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Peer};
     use crate::editor::{ByteOffset, Edit, EditOrigin, HistoryMoment, Transaction};
     use crate::menu::MenuAction;
@@ -3082,121 +3032,6 @@ mod tests {
         evaluate(&mut app);
         assert!(!queued(&app));
         assert_eq!(app.status, "pane 2 holds hydra · Studio does not play it");
-    }
-
-    #[test]
-    fn mixed_flok_panes_show_their_targets_on_join_and_retarget() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        let room = attach(&mut app, dir.path(), CollabDialect::Strudel, vec![], false);
-        room.push(CollabEvent::Joined {
-            focus: Some("2".into()),
-        });
-        room.push(pane("1", Some(Language::Strudel), "s('bd')"));
-        room.push(pane("2", None, "osc().out()"));
-        app.pump_collab();
-        let hydra = scene_named(&app, "pane 2").expect("Hydra pane");
-        let slot = app.panes.position(hydra).expect("Hydra pane is visible");
-        app.focus_pane(slot);
-        assert_eq!(app.collab_target(hydra), Some(("hydra", false)));
-        assert!(!app.holds_strudel());
-        let original = app.editor().source();
-        app.format_current_selection();
-        assert_eq!(app.editor().source(), original);
-        let frame = paint_frame(&mut app, 130, 34);
-        assert!(frame.contains("pane 1 · strudel"), "{frame}");
-        assert!(frame.contains("pane 2 · hydra"), "{frame}");
-        assert!(frame.contains("edit and sync only"), "{frame}");
-
-        app.toggle_reference_browse();
-        assert!(app.reference_panel.is_none());
-        assert_eq!(app.status, "hydra is edit and sync only");
-        app.toggle_reference_at_caret();
-        assert!(app.reference_panel.is_none());
-        assert_eq!(app.status, "hydra is edit and sync only");
-
-        set_text(&mut app, hydra, "await loadCsound('x')");
-        assert!(!app.current_scene_uses_rustel_dialect());
-        set_text(&mut app, hydra, "samples('github:user/other')");
-        assert!(app.session_imports().is_empty());
-
-        app.focus_pane(0);
-        app.set_reference_panel(Some(ReferencePanel::browse(&app.reference)));
-        assert!(app.reference_panel.is_some());
-        app.focus_pane(slot);
-        assert!(app.reference_panel.is_none());
-
-        set_text(&mut app, hydra, "osc(2).out()");
-        app.pump_collab();
-        assert_eq!(
-            app.collab.as_ref().expect("room").session.text("2"),
-            Some("osc(2).out()")
-        );
-        app.inflight.clear();
-        app.pending_evaluation = None;
-        evaluate(&mut app);
-        assert!(!queued(&app));
-        assert!(room.published.borrow().is_empty());
-
-        room.push(CollabEvent::PaneRetargeted {
-            pane: "2".into(),
-            kind: "dummy".into(),
-            language: None,
-        });
-        app.pump_collab();
-        assert_eq!(app.collab_target(hydra), Some(("dummy", false)));
-        assert!(paint_frame(&mut app, 130, 34).contains("pane 2 · dummy"));
-
-        room.push(CollabEvent::PaneRetargeted {
-            pane: "2".into(),
-            kind: "strudel".into(),
-            language: Some(Language::Strudel),
-        });
-        app.pump_collab();
-        assert_eq!(app.collab_target(hydra), Some(("strudel", true)));
-        assert!(paint_frame(&mut app, 130, 34).contains("pane 2 · strudel"));
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !app.lint.contains_key(&hydra) && Instant::now() < deadline {
-            app.drain_lint();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(app.lint.contains_key(&hydra), "retargeted text is checked");
-    }
-
-    #[test]
-    fn unsupported_flok_target_drops_live_strudel_controls() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        let source = "$: s(\"bd\").velocity(slider(0.5, 0, 1))";
-        let room = joined(
-            &mut app,
-            dir.path(),
-            CollabDialect::Strudel,
-            vec![],
-            &[("1", source)],
-        );
-        let scene = scene_named(&app, "pane 1").expect("Strudel pane");
-        let revision = app.scenes.get(scene).expect("scene").editor.revision();
-        app.live_sliders.insert(
-            scene,
-            LiveSliderSet {
-                revision,
-                sliders: rustel_runtime::ui_events::literal_sliders(source),
-            },
-        );
-        assert!(!app.live_chips(scene).is_empty());
-        app.set_reference_panel(Some(ReferencePanel::browse(&app.reference)));
-        assert!(app.reference_panel.is_some());
-
-        room.push(CollabEvent::PaneRetargeted {
-            pane: "1".into(),
-            kind: "hydra".into(),
-            language: None,
-        });
-        app.pump_collab();
-        assert!(app.live_chips(scene).is_empty());
-        assert!(!app.live_sliders.contains_key(&scene));
-        assert!(app.reference_panel.is_none());
     }
 
     #[test]

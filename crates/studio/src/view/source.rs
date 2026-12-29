@@ -344,11 +344,7 @@ impl Widget for EditorPane<'_> {
                     &decorations,
                     self.decorations.sliders,
                     theme,
-                    if self.decorations.plain_text {
-                        vec![Token::Text; row.cells.len()]
-                    } else {
-                        row_tokens_for(self.editor.document(), row, self.language)
-                    },
+                    row_tokens_for(self.editor.document(), row, self.language),
                 ),
                 ScreenRow::Virtual(row) => {
                     let entry = virtual_groups.entry(row.id.as_ref()).or_insert((

@@ -163,16 +163,6 @@ impl App {
     /// the imports and the sounds follow the text as before.
     pub(super) fn submit_lint(&mut self) {
         self.lint_pending = false;
-        let scene_id = self.scenes.current().id;
-        if self
-            .collab_target(scene_id)
-            .is_some_and(|(_, playable)| !playable)
-        {
-            if self.lint.remove(&scene_id).is_some() {
-                self.dirty_frame = true;
-            }
-            return;
-        }
         let scene = self.scenes.current();
         // The mixer's strips follow the text on the same debounce as the
         // lint: an orbit typed is a strip, an orbit deleted is not.
@@ -248,15 +238,6 @@ impl App {
     /// directly, the way the drain does.
     pub(super) fn absorb_lint(&mut self, result: super::super::lint::LintResult) {
         if self.scenes.get(result.scene).is_none() {
-            return;
-        }
-        if self
-            .collab_target(result.scene)
-            .is_some_and(|(_, playable)| !playable)
-        {
-            if self.lint.remove(&result.scene).is_some() {
-                self.dirty_frame = true;
-            }
             return;
         }
         if result.input_channels != self.lint_input_channels() {

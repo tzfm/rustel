@@ -384,12 +384,6 @@ impl App {
     /// gone the same frame, not when the next lint pass notices. So is one
     /// whose call no longer reads as a slider of one number.
     pub(super) fn live_chips(&self, scene_id: SceneId) -> Vec<LiveChip> {
-        if self
-            .collab_target(scene_id)
-            .is_some_and(|(_, playable)| !playable)
-        {
-            return Vec::new();
-        }
         let Some(set) = self.live_sliders.get(&scene_id) else {
             return Vec::new();
         };
@@ -1237,12 +1231,6 @@ impl App {
     /// Re-populate live slider pills immediately on Undo/Redo and keep the
     /// audible engine's slider spans and values in step.
     pub(super) fn refresh_sliders_after_history(&mut self, scene_id: SceneId) {
-        if self
-            .collab_target(scene_id)
-            .is_some_and(|(_, playable)| !playable)
-        {
-            return;
-        }
         let Some(scene) = self.scenes.get(scene_id) else {
             return;
         };

@@ -759,12 +759,7 @@ impl App {
             .map(|scene| SceneChip {
                 prebake: scene.prebake(),
                 replay: scene.is_replay(),
-                name: self
-                    .collab_target(scene.id)
-                    .map(|(kind, _)| {
-                        format!("{} · {}", scene.name(), view::collab_kind_label(kind))
-                    })
-                    .unwrap_or_else(|| scene.name()),
+                name: scene.name(),
                 current: scene.id == current,
                 // The chip wears the colour of the pane that shows it. A click
                 // on one in the other pane moves the caret there.

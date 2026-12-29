@@ -1113,10 +1113,7 @@ impl App {
             .scenes
             .get(scene)
             .is_some_and(|scene| scene.language() == Language::Strudel);
-        let playable = self
-            .collab_target(scene)
-            .is_none_or(|(_, playable)| playable);
-        if strudel && plain && playable {
+        if strudel && plain {
             self.live_sliders.insert(
                 scene,
                 LiveSliderSet {
