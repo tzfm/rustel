@@ -23,6 +23,7 @@ struct NativeVisual {
 /// studio in one pass before any of them is put together.
 struct FrameInputs {
     status: String,
+    undocking: bool,
     vim_label: Option<String>,
     find_label: Option<String>,
     piano_notes: Option<String>,
@@ -438,7 +439,7 @@ impl App {
         // the composed buffer inside the same scope, before the terminal can
         // swap it.
         let frame = out;
-        let lifted = self.lifted_tab(started).filter(|_| !self.undocking_pane());
+        let lifted = self.lifted_tab(started).filter(|_| !inputs.undocking);
         view::render_with_tab(
             frame,
             &drawing,
@@ -775,10 +776,18 @@ impl App {
         started: Instant,
         preview: Option<&Panes>,
     ) -> (FrameInputs, VisualReadings) {
+        let undocking = preview.is_some() && self.undocking_pane();
         let status = if self.piano.open {
             self.piano_status()
-        } else if preview.is_some() && self.undocking_pane() {
-            "drop to hide pane · keep tab · Esc cancel".into()
+        } else if undocking {
+            let hint = "drop to hide pane · keep tab · Esc cancel";
+            // Leave room for the line and column beside the hint.
+            if usize::from(self.footer_hits().status.width) >= hint.chars().count() + 6 {
+                hint
+            } else {
+                "hide pane"
+            }
+            .into()
         } else if matches!(self.pane_keys, Some(tabs::PaneKeys::Swap { .. })) {
             "arrange · Tab or arrows target · Enter swap · d dock · Esc cancel".into()
         } else if matches!(self.pane_keys, Some(tabs::PaneKeys::Dock { .. })) {
@@ -938,7 +947,8 @@ impl App {
         (
             FrameInputs {
                 status,
-                vim_label: self.editor().vim_label(),
+                undocking,
+                vim_label: self.editor().vim_label().filter(|_| !undocking),
                 find_label: self.editor().find_footer_label(),
                 piano_notes,
                 error,

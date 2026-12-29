@@ -441,8 +441,12 @@ mod tests {
     }
 
     fn paint_at(app: &mut App, now: Instant) -> Buffer {
+        paint_width(app, now, 160)
+    }
+
+    fn paint_width(app: &mut App, now: Instant, width: u16) -> Buffer {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 40)).unwrap();
         terminal
             .draw(|frame| app.paint_into(frame, now).unwrap())
             .unwrap();
@@ -1262,5 +1266,17 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.panes.scenes(), [first, second]);
         assert_eq!(app.scenes.current().editor.source(), "");
+
+        let narrow = |app: &mut App| paint_width(app, Instant::now(), 64);
+        narrow(&mut app);
+        let title = app.regions.panes[1].title;
+        let tab = app.strip_layout().hits[0];
+        let left = MouseButton::Left;
+        mouse(&mut app, MouseEventKind::Down(left), title.x + 1, title.y);
+        mouse(&mut app, MouseEventKind::Drag(left), tab.x, tab.y);
+        assert!(text_in(&narrow(&mut app), app.regions.footer).contains("hide pane"));
+        key(&mut app, KeyCode::Esc);
+        mouse(&mut app, MouseEventKind::Up(left), tab.x, tab.y);
+        assert!(text_in(&narrow(&mut app), app.regions.footer).contains("VIM NORMAL"));
     }
 }
