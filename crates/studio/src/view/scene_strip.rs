@@ -142,9 +142,10 @@ fn chip_text(index: usize, chip: &SceneChip, renaming: Option<&str>) -> String {
             (marker.to_owned(), (index + 1).to_string())
         }
     };
-    let name = match renaming {
-        Some(draft) => format!("{draft}{}", crate::terminal::symbol("▏")),
-        None => chip.name.clone(),
+    let name = match (renaming, &chip.collab) {
+        (Some(draft), _) => format!("{draft}{}", crate::terminal::symbol("▏")),
+        (None, Some(collab)) => format!("{} · {}", chip.name, collab.target),
+        (None, None) => chip.name.clone(),
     };
     let pad = chip
         .pad
@@ -903,6 +904,7 @@ mod tests {
         let chips = vec![
             SceneChip {
                 collab: Some(crate::view::CollabChip {
+                    target: "strudel".into(),
                     people: 2,
                     connected: true,
                 }),
@@ -929,7 +931,10 @@ mod tests {
 
         let hits = scene_strip_hits(area, &chips);
         let text = text_of(&buffer);
-        assert!(text.contains("◆2"), "expected the room badge in {text}");
+        assert!(
+            text.contains("jam · strudel ◆2"),
+            "expected target and room badge in {text}"
+        );
         assert!(text.contains("WEB"), "expected WEB badge in {text}");
         assert_eq!(
             buffer.cell((hits[0].x, 0)).expect("collab tab cell").bg,

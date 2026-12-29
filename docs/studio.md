@@ -1443,8 +1443,10 @@ In the session:
   text they played is in that pane or is a panic's `silence`. Every playable
   pane in a shared session plays together as one stack. Auto evaluate stays off
   in shared sessions so half-typed edits never broadcast.
-- A pane that holds something Studio does not play, such as Hydra, is still
-  a score of the set. Studio shows its text and does not play it.
+- A pane with a Flok target Studio does not play, such as Hydra, stays
+  editable and synced. Its tab and header name the Flok target. Studio does
+  not play, lint or offer Strudel completion for that pane. The Collab
+  panel's room compatibility setting applies to Strudel scores.
 - Ctrl+N goes to an empty pane when there is one. Otherwise it adds a pane
   for everyone, in the language of the pane you are in. A session holds at
   most 8 panes.
@@ -1518,6 +1520,8 @@ requests for the session, and keeps the set open as a set of your own: its
 scores now play with your own permissions, so read them before you play them.
 Nothing plays until you play it. To join again, host or join once more, and
 Studio opens a new set.
+Unsupported panes keep their text and last local score language after you
+leave. Check the language before playing them.
 
 Settings ▸ collab manages your display name and the list of collaboration
 servers (0 to many entries, persisted in `studio.json`). The default entry is
