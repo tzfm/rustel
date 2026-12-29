@@ -361,7 +361,19 @@ impl App {
         let (rotation_flashing, rotation_flash_expired) =
             advance_focus_rotation_flash(&mut self.focus_rotation_flash, now);
         self.dirty_frame |= rotation_flash_expired;
-        (flashing || rotation_flashing, now)
+        let sliding = self.advance_tab_slide(now);
+        let pane_fading = self.advance_pane_landing(now);
+        let divider_fading = self.advance_pane_divider_hover(now);
+        let close_fading = self.advance_dock_close_hover(now);
+        (
+            flashing
+                || rotation_flashing
+                || sliding
+                || pane_fading
+                || divider_fading
+                || close_fading,
+            now,
+        )
     }
 
     /// The window closed, the tab hung up, the connection dropped.
@@ -497,6 +509,16 @@ impl App {
             #[cfg(feature = "remote-control")]
             if self.remote.is_some() {
                 self.poll_remote()?;
+            }
+            // A missed SIGWINCH leaves an idle screen at its old size.
+            // Ratatui already checks the terminal on every draw.
+            #[cfg(unix)]
+            if !animating
+                && !self.dirty_frame
+                && let Ok(size) = terminal.terminal_mut().size()
+                && size != self.frame.as_size()
+            {
+                self.handle_terminal_event(Event::Resize(size.width, size.height))?;
             }
             if frame_is_due(
                 animating,

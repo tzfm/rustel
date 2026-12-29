@@ -136,8 +136,10 @@ pub enum MenuAction {
     OpenPane,
     /// The focused pane fills the panes' room, or every pane comes back.
     ZoomPane,
-    /// Give every pane the same room.
-    EqualPanes,
+    SwapPane,
+    ResizePane,
+    MoveTabLeft,
+    MoveTabRight,
     SwitchPanel,
     Log,
     Jobs,
@@ -1125,6 +1127,47 @@ impl MenuState {
         let Some((depth, index)) = self.item_at(menus, bar, screen, x, y) else {
             return MenuKey::Ignored;
         };
+        self.point_to(menus, depth, index)
+    }
+
+    /// Scroll the list under the pointer, including over a section heading.
+    pub(crate) fn wheel(
+        &mut self,
+        menus: &[Menu],
+        bar: Rect,
+        screen: Rect,
+        (x, y): (u16, u16),
+        down: bool,
+    ) -> MenuKey {
+        let rects = dropdown_rects(menus, self, bar, screen);
+        let Some(depth) = rects.iter().rposition(|r| r.contains((x, y).into())) else {
+            return MenuKey::Ignored;
+        };
+        let rect = rects[depth];
+        let shown = visible_rows(rect);
+        let items = self.items_at(menus, depth).unwrap_or_default();
+        let old = self.scroll_at(depth);
+        let step = shown.min(3);
+        let first = if down {
+            old.saturating_add(step)
+        } else {
+            old.saturating_sub(step)
+        }
+        .min(items.len().saturating_sub(shown));
+        if first == old {
+            return MenuKey::Consumed;
+        }
+        let under = first + usize::from(y.saturating_sub(rect.y + 1));
+        let nearest = (first..(first + shown).min(items.len()))
+            .filter(|&i| items[i].selectable())
+            .min_by_key(|&i| i.abs_diff(under));
+        self.path[depth].scroll = first;
+        nearest.map_or(MenuKey::Consumed, |index| {
+            self.point_to(menus, depth, index)
+        })
+    }
+
+    fn point_to(&mut self, menus: &[Menu], depth: usize, index: usize) -> MenuKey {
         if index == usize::MAX || (depth + 1 == self.path.len() && self.path[depth].index == index)
         {
             return MenuKey::Consumed;
@@ -1350,6 +1393,8 @@ pub struct MenuContext<'a> {
     pub can_add_scene: bool,
     pub on_prebake: bool,
     pub can_step_scene: bool,
+    pub can_move_tab_left: bool,
+    pub can_move_tab_right: bool,
     pub can_learn_pad: bool,
     pub has_pad: bool,
     pub has_last_file: bool,
@@ -1606,6 +1651,20 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 .enabled(cx.can_step_scene),
             MenuItem::action(MenuAction::NextScene, "Next scene", 'x', next)
                 .enabled(cx.can_step_scene),
+            MenuItem::action(
+                MenuAction::MoveTabLeft,
+                "Move tab left",
+                'b',
+                hint(BindAction::MoveTabLeft),
+            )
+            .enabled(cx.can_move_tab_left),
+            MenuItem::action(
+                MenuAction::MoveTabRight,
+                "Move tab right",
+                'g',
+                hint(BindAction::MoveTabRight),
+            )
+            .enabled(cx.can_move_tab_right),
             MenuItem::separator(),
             MenuItem::action(
                 MenuAction::LearnPad,
@@ -1838,11 +1897,64 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             ),
             MenuItem::action(
                 MenuAction::PianoMode,
-                "Piano mode",
-                'a',
+                "Piano keyboard",
+                'y',
                 hint(BindAction::PianoMode),
             ),
-            MenuItem::separator(),
+            MenuItem::heading("Panes"),
+            MenuItem::action(
+                MenuAction::OpenPane,
+                "Add pane",
+                'a',
+                if !cx.split && hint(BindAction::OpenPane).is_empty() {
+                    hint(BindAction::Split)
+                } else {
+                    hint(BindAction::OpenPane)
+                },
+            ),
+            MenuItem::action(
+                MenuAction::SwapPane,
+                "Arrange panes",
+                'g',
+                hint(BindAction::SwapPane),
+            )
+            .enabled(cx.split),
+            MenuItem::action(
+                MenuAction::HopPane,
+                "Next pane",
+                'x',
+                hint(BindAction::HopPane),
+            )
+            .enabled(cx.split),
+            MenuItem::action(
+                MenuAction::ResizePane,
+                "Resize pane",
+                'i',
+                hint(BindAction::ResizePane),
+            )
+            .enabled(cx.split),
+            MenuItem::new(
+                MenuItemKind::Toggle {
+                    id: MenuAction::ZoomPane,
+                    on: cx.zoomed,
+                },
+                "Full-size pane",
+                'f',
+                hint(BindAction::ZoomPane),
+            )
+            .enabled(cx.split),
+            MenuItem::action(
+                MenuAction::Split,
+                "Close this pane",
+                'h',
+                if cx.split {
+                    hint(BindAction::Split)
+                } else {
+                    String::new()
+                },
+            )
+            .enabled(cx.split),
+            MenuItem::heading("Panels"),
             MenuItem::toggle(
                 MenuAction::SetPanel,
                 cx.set_panel,
@@ -1873,73 +1985,6 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 hint(BindAction::VisualsTwo),
             ),
             MenuItem::toggle(
-                MenuAction::Visualizers,
-                cx.visualizers,
-                "Inline visualizers",
-                'e',
-                hint(BindAction::Visualizers),
-            ),
-            MenuItem::action(
-                MenuAction::Split,
-                if cx.split {
-                    "Close this pane"
-                } else {
-                    "Split the editor"
-                },
-                't',
-                hint(BindAction::Split),
-            ),
-            MenuItem::action(
-                MenuAction::HopPane,
-                "Switch pane",
-                'i',
-                hint(BindAction::HopPane),
-            )
-            .enabled(cx.split),
-            MenuItem::action(
-                MenuAction::OpenPane,
-                "Another pane",
-                'h',
-                hint(BindAction::OpenPane),
-            ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::ZoomPane,
-                    on: cx.zoomed,
-                },
-                "Full-size pane",
-                'f',
-                hint(BindAction::ZoomPane),
-            )
-            .enabled(cx.split),
-            MenuItem::action(
-                MenuAction::EqualPanes,
-                "Equal panes",
-                'q',
-                hint(BindAction::EqualPanes),
-            )
-            .enabled(cx.split),
-            MenuItem::action(
-                MenuAction::SwitchPanel,
-                "Switch panel",
-                'c',
-                hint(BindAction::FocusPanels),
-            ),
-            MenuItem::toggle(
-                MenuAction::LineNumbers,
-                cx.line_numbers,
-                "Line numbers",
-                'n',
-                "",
-            ),
-            MenuItem::toggle(
-                MenuAction::Wrap,
-                cx.wrap,
-                "Word wrap",
-                'w',
-                hint(BindAction::Wrap),
-            ),
-            MenuItem::toggle(
                 MenuAction::Log,
                 cx.log,
                 "Log",
@@ -1968,6 +2013,34 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 hint(BindAction::Knobs),
             ),
             MenuItem::toggle(MenuAction::Outline, cx.outline, "Score outline", 'o', ""),
+            MenuItem::action(
+                MenuAction::SwitchPanel,
+                "Switch panel",
+                'c',
+                hint(BindAction::FocusPanels),
+            ),
+            MenuItem::heading("Editor"),
+            MenuItem::toggle(
+                MenuAction::LineNumbers,
+                cx.line_numbers,
+                "Line numbers",
+                'n',
+                "",
+            ),
+            MenuItem::toggle(
+                MenuAction::Wrap,
+                cx.wrap,
+                "Word wrap",
+                'w',
+                hint(BindAction::Wrap),
+            ),
+            MenuItem::toggle(
+                MenuAction::Visualizers,
+                cx.visualizers,
+                "Inline visualizers",
+                'e',
+                hint(BindAction::Visualizers),
+            ),
             MenuItem::toggle(
                 MenuAction::Zen,
                 cx.zen,
@@ -2078,6 +2151,8 @@ mod tests {
             can_add_scene: true,
             on_prebake: false,
             can_step_scene: true,
+            can_move_tab_left: true,
+            can_move_tab_right: true,
             can_learn_pad: true,
             has_pad: true,
             has_last_file: true,
@@ -2351,7 +2426,10 @@ mod tests {
             (BindAction::HopPane, MenuAction::HopPane),
             (BindAction::OpenPane, MenuAction::OpenPane),
             (BindAction::ZoomPane, MenuAction::ZoomPane),
-            (BindAction::EqualPanes, MenuAction::EqualPanes),
+            (BindAction::ResizePane, MenuAction::ResizePane),
+            (BindAction::SwapPane, MenuAction::SwapPane),
+            (BindAction::MoveTabLeft, MenuAction::MoveTabLeft),
+            (BindAction::MoveTabRight, MenuAction::MoveTabRight),
             (BindAction::FocusPanels, MenuAction::SwitchPanel),
             (BindAction::Log, MenuAction::Log),
             (BindAction::Mixer, MenuAction::Mixer),
@@ -2552,6 +2630,24 @@ mod tests {
                 MenuEvent::Close(CloseReason::Committed),
             ]
         );
+    }
+
+    #[test]
+    fn the_wheel_reaches_the_last_view_command_in_a_short_terminal() {
+        let menus = menus(&context());
+        let view = menus.iter().position(|m| m.title == "View").unwrap();
+        let bar = Rect::new(0, 0, 80, 1);
+        let screen = Rect::new(0, 0, 80, 24);
+        let mut state = MenuState::dropped_on(&menus, view);
+        let rect = dropdown_rects(&menus, &state, bar, screen)[0];
+        let (x, y) = (rect.x + 2, rect.bottom() - 2);
+        for _ in 0..3 {
+            state.wheel(&menus, bar, screen, (x, y), true);
+        }
+        let MenuKey::Events(events) = state.click(&menus, bar, screen, x, y) else {
+            panic!("last command is out of reach");
+        };
+        assert!(events.contains(&MenuEvent::Activate(MenuAction::Zen)));
     }
 
     /// Thirty themes will not fit a panel, so the list has to scroll and the

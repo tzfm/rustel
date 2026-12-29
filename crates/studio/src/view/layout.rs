@@ -50,6 +50,9 @@ const EVEN_TOP: u16 = 500;
 const RESIZE_MIN_COLUMNS: u16 = 12;
 const RESIZE_MIN_ROWS: u16 = 3;
 
+/// The vertical rule and one cell to grab on either side.
+const PANE_DIVIDER_WIDTH: u16 = 3;
+
 /// How the panes share their room: each pane's weight in its row, and the
 /// top row's share of the height in thousandths. Equal weights are an even
 /// grid.
@@ -121,8 +124,9 @@ impl PaneShares {
         // Keep both weights in 1..=u32::MAX when two large weights sum past u32::MAX.
         let low = total.saturating_sub(u64::from(u32::MAX)).max(1);
         let high = u64::from(u32::MAX).min(total - 1);
-        let weight = ((total * u64::from(left_columns) + u64::from(span) / 2) / u64::from(span))
-            .clamp(low, high) as u32;
+        // Layout rounds the edge up. Round its inverse down so moving
+        // back and forth restores the same column.
+        let weight = (total * u64::from(left_columns) / u64::from(span)).clamp(low, high) as u32;
         let moved = self.widths[left] != weight;
         self.widths[right] = (total - u64::from(weight)) as u32;
         self.widths[left] = weight;
@@ -152,6 +156,8 @@ pub struct PaneGrid {
     /// Panes in the grid, in order: the top row left to right, then the
     /// bottom row.
     pub count: usize,
+    /// A docked grid may put the row break after any pane, including the last.
+    pub row_break: Option<usize>,
     /// The pane with the caret. It is always on screen.
     pub focused: usize,
     /// The focused pane takes the whole room and the others wait.
@@ -164,6 +170,7 @@ impl PaneGrid {
     pub fn even(count: usize) -> Self {
         Self {
             count,
+            row_break: None,
             focused: 0,
             zoomed: false,
             shares: PaneShares::EVEN,
@@ -172,7 +179,13 @@ impl PaneGrid {
 
     /// Panes in the top row of a grid of `count`: two panes stand side by
     /// side, more stand in two rows with the larger half on top.
-    fn top_row(count: usize) -> usize {
+    pub(crate) fn top_row(&self, count: usize) -> usize {
+        if let Some(at) = self.row_break
+            && count == self.count
+            && (1..=count).contains(&at)
+        {
+            return at;
+        }
         if count <= 2 { count } else { count.div_ceil(2) }
     }
 
@@ -182,7 +195,9 @@ impl PaneGrid {
         if self.zoomed {
             1
         } else {
-            Self::top_row(self.count.clamp(1, MAX_PANES)).min(2) as u16
+            let count = self.count.clamp(1, MAX_PANES);
+            let top = self.top_row(count);
+            top.max(count - top).min(2) as u16
         }
     }
 }
@@ -276,8 +291,9 @@ pub fn pane_areas(body: Rect, grid: PaneGrid) -> PaneAreas {
         return laid;
     }
     let fits = |shown: usize| {
-        PaneGrid::top_row(shown) as u16 * PANE_MIN_WIDTH <= body.width
-            && (shown <= 2 || body.height >= 2 * PANE_MIN_HEIGHT)
+        let top = grid.top_row(shown);
+        top.max(shown - top) as u16 * PANE_MIN_WIDTH <= body.width
+            && (shown == top || body.height >= 2 * PANE_MIN_HEIGHT)
     };
     let shown = (1..=count).rev().find(|&shown| fits(shown)).unwrap_or(1);
     let first = (focused / shown * shown).min(count - shown);
@@ -286,7 +302,7 @@ pub fn pane_areas(body: Rect, grid: PaneGrid) -> PaneAreas {
     } else {
         PaneShares::EVEN
     };
-    let top = PaneGrid::top_row(shown);
+    let top = grid.top_row(shown);
     let top_height = if shown > top {
         let min_row = RESIZE_MIN_ROWS.min(body.height / 2);
         let raw = ((u32::from(body.height) * u32::from(shares.top) + 500) / 1000) as u16;
@@ -397,12 +413,95 @@ pub struct PaneRegion {
     /// The replay timeline over the text, when the pane shows a tape;
     /// empty otherwise. `editor` already excludes it.
     pub timeline: Rect,
-    /// A one-cell scrollbar at the pane's right edge, there when the
-    /// minimap is off; empty otherwise. `editor` already excludes it.
+    /// The vertical track. A neighbouring pane or dock shares its rule
+    /// with this scrollbar. Only a free edge takes a cell from the editor.
     pub scrollbar: Rect,
 }
 
 impl PaneRegion {
+    /// The first pane in each row starts flush with the body. Each other
+    /// pane leaves its divider clear of text and timelines.
+    fn in_body(area: Rect, body: Rect) -> Self {
+        let mut editor = area;
+        if area.x > body.x && area.width > PANE_DIVIDER_WIDTH {
+            editor.x += PANE_DIVIDER_WIDTH;
+            editor.width -= PANE_DIVIDER_WIDTH;
+        }
+        Self {
+            area,
+            editor,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn for_area(
+        area: Rect,
+        body: Rect,
+        frame_right: u16,
+        pane_count: usize,
+        minimap: bool,
+        zen: bool,
+    ) -> Self {
+        let mut pane = Self::in_body(area, body);
+        if zen {
+            return pane;
+        }
+        let room = pane.editor;
+        if room.is_empty() {
+            return pane;
+        }
+        // The lower title is also the row grip. Keep it within reach
+        // after a drag all the way down to the minimum height.
+        let title_height = u16::from(pane_count > 1 && (room.height >= 4 || room.y > body.y));
+        let source = Rect::new(
+            room.x,
+            room.y.saturating_add(title_height),
+            room.width,
+            room.height.saturating_sub(title_height),
+        );
+        let minimap_width = if pane.area.width >= MINIMAP_MIN_EDITOR_WIDTH && minimap {
+            (pane.area.width / 10).clamp(6, 14)
+        } else {
+            0
+        };
+        let scrollbar = !minimap && area.width >= SCROLLBAR_MIN_EDITOR_WIDTH;
+        let reserved = u16::from(scrollbar && source.right() == frame_right);
+        pane.title = Rect::new(room.x, room.y, room.width, title_height);
+        pane.editor = Rect::new(
+            source.x,
+            source.y,
+            source
+                .width
+                .saturating_sub(minimap_width)
+                .saturating_sub(reserved),
+            source.height,
+        );
+        pane.minimap = Rect::new(
+            source.right().saturating_sub(minimap_width),
+            source.y,
+            minimap_width,
+            source.height,
+        );
+        let track =
+            if scrollbar && body.right().saturating_sub(source.right()) >= PANE_DIVIDER_WIDTH {
+                source.right() + PANE_DIVIDER_WIDTH / 2
+            } else {
+                source.right().saturating_sub(reserved)
+            };
+        pane.scrollbar = Rect::new(track, source.y, u16::from(scrollbar), source.height);
+        pane
+    }
+
+    /// The same full-height strip serves drawing and pointer hits.
+    pub(crate) fn divider(&self) -> Rect {
+        Rect::new(
+            self.area.x,
+            self.area.y,
+            self.editor.x.saturating_sub(self.area.x),
+            self.area.height,
+        )
+    }
+
     pub fn contains(&self, x: u16, y: u16) -> bool {
         [
             self.title,
@@ -480,6 +579,38 @@ pub struct StudioRegions {
 }
 
 impl StudioRegions {
+    /// A partial grid does not show the shares a drag would change.
+    pub(crate) fn can_resize_panes(&self) -> bool {
+        self.pane_count > 1 && self.hidden_panes == 0
+    }
+
+    /// Hovering a lower title reveals its height grip.
+    pub(crate) fn row_border(&self, pane: &PaneRegion) -> Rect {
+        if self.can_resize_panes() && pane.area.y > self.pane_body.y {
+            pane.title
+        } else {
+            Rect::default()
+        }
+    }
+
+    /// The right end of a lower title starts a row resize. The rest can
+    /// move its pane, while hovering anywhere on the title reveals this grip.
+    pub(crate) fn row_resize_handle(&self, pane: &PaneRegion) -> Rect {
+        let title = self.row_border(pane);
+        if title.width < 4 {
+            Rect::default()
+        } else {
+            Rect::new(title.right() - 4, title.y, 4, 1)
+        }
+    }
+
+    /// Leave the close mark and the row grip clear even when both are hidden.
+    pub(crate) fn pane_title_text_width(&self, pane: &PaneRegion) -> u16 {
+        pane.title
+            .width
+            .saturating_sub(self.row_resize_handle(pane).width + 2)
+    }
+
     /// The pane a point falls in, if any.
     pub fn pane_at(&self, x: u16, y: u16) -> Option<usize> {
         (0..self.pane_count).find(|&index| self.panes[index].contains(x, y))
@@ -826,15 +957,12 @@ fn layout_regions(
         // Zen adds no titles.
         let laid = pane_areas(area, grid);
         let mut regions = StudioRegions {
+            panes: laid.areas.map(|room| PaneRegion::in_body(room, area)),
             pane_count,
             pane_body: area,
             hidden_panes: laid.hidden,
             ..StudioRegions::default()
         };
-        for (pane, room) in regions.panes.iter_mut().zip(laid.areas) {
-            pane.area = room;
-            pane.editor = room;
-        }
         // The reference is still a tool the score can summon in zen. Keep
         // the editor at full size and paint the browser over its right edge,
         // just as the narrow normal layout does, so Ctrl+D never focuses an
@@ -1165,49 +1293,9 @@ fn layout_regions(
     }
 
     let laid = pane_areas(body, grid);
-    let mut panes = [PaneRegion::default(); MAX_PANES];
-    for (pane, room) in panes.iter_mut().zip(laid.areas) {
-        if room.is_empty() {
-            continue;
-        }
-        let title_height = u16::from(pane_count > 1 && room.height >= 4);
-        let source = Rect::new(
-            room.x,
-            room.y.saturating_add(title_height),
-            room.width,
-            room.height.saturating_sub(title_height),
-        );
-        let minimap_width = if source.width >= MINIMAP_MIN_EDITOR_WIDTH && minimap {
-            (source.width / 10).clamp(6, 14)
-        } else {
-            0
-        };
-        // With the minimap off a one-cell scrollbar keeps the right edge.
-        let scrollbar_width = u16::from(!minimap && source.width >= SCROLLBAR_MIN_EDITOR_WIDTH);
-        pane.area = room;
-        pane.title = Rect::new(room.x, room.y, room.width, title_height);
-        pane.editor = Rect::new(
-            source.x,
-            source.y,
-            source
-                .width
-                .saturating_sub(minimap_width)
-                .saturating_sub(scrollbar_width),
-            source.height,
-        );
-        pane.minimap = Rect::new(
-            source.right().saturating_sub(minimap_width),
-            source.y,
-            minimap_width,
-            source.height,
-        );
-        pane.scrollbar = Rect::new(
-            source.right().saturating_sub(scrollbar_width),
-            source.y,
-            scrollbar_width,
-            source.height,
-        );
-    }
+    let panes = laid.areas.map(|room| {
+        PaneRegion::for_area(room, body, area.right(), pane_count, minimap, chrome.zen)
+    });
     StudioRegions {
         menu,
         header,
@@ -1386,6 +1474,16 @@ mod tests {
             laid.areas[4..8].iter().map(|area| area.width).sum::<u16>(),
             small.width
         );
+    }
+
+    #[test]
+    fn a_border_returns_to_its_column_after_opposite_steps() {
+        let mut grid = PaneGrid::even(2);
+        let body = Rect::new(0, 0, 156, 40);
+        for width in [74, 78, 82, 78] {
+            grid.shares.move_column_border(0, 1, body.width, width);
+            assert_eq!(pane_areas(body, grid).areas[0].width, width);
+        }
     }
 
     #[test]

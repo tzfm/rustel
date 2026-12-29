@@ -827,7 +827,7 @@ mod tests {
                     let Some(first) = queued.borrow_mut().pop_front() else {
                         break;
                     };
-                    if app.accepts_raw_paste() && is_plain_text_key_event(&first) {
+                    if app.accepts_raw_paste_burst() && is_plain_text_key_event(&first) {
                         for event in read_raw_paste_chunk(
                             first,
                             &mut continuation,
@@ -848,6 +848,22 @@ mod tests {
                     }
                 }
             }
+        }
+
+        #[test]
+        fn a_quick_resize_and_enter_move_the_border_without_pasting_into_the_score() {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = app_over(directory.path());
+            app.open_pane();
+            app.focus_pane(0);
+            app.regions.pane_body = Rect::new(0, 0, 160, 40);
+            let before = app.editor().source();
+            let width = app.unzoomed_panes().areas[0].width;
+            app.begin_pane_resize();
+            raw_windows_paste(&mut app, "ll\n", 16, 32);
+            assert!(app.unzoomed_panes().areas[0].width > width);
+            assert_eq!(app.editor().source(), before);
+            assert!(app.pane_keys.is_none());
         }
 
         #[test]

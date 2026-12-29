@@ -14,6 +14,7 @@ use super::*;
 pub(super) const SHAPE_DEFAULT: &str = "default";
 pub(super) const SHAPE_POINTER: &str = "pointer";
 pub(super) const SHAPE_TEXT: &str = "text";
+pub(super) const SHAPE_GRAB: &str = "grab";
 pub(super) const SHAPE_GRABBING: &str = "grabbing";
 const SHAPE_EW_RESIZE: &str = "ew-resize";
 const SHAPE_NS_RESIZE: &str = "ns-resize";
@@ -29,7 +30,7 @@ pub(super) fn pointer_shape_name(terminal: &str, shape: &'static str) -> &'stati
         match shape {
             SHAPE_POINTER => "hand2",
             SHAPE_TEXT => "xterm",
-            SHAPE_GRABBING => "fleur",
+            SHAPE_GRAB | SHAPE_GRABBING => "fleur",
             SHAPE_EW_RESIZE => "sb_h_double_arrow",
             SHAPE_NS_RESIZE => "sb_v_double_arrow",
             _ => "arrow",
@@ -59,7 +60,8 @@ impl App {
             Pointer::GeneratorControl { .. } | Pointer::SnippetCodeScroll { .. } => {
                 Some(SHAPE_GRABBING)
             }
-            Pointer::Volume
+            Pointer::Tab(_)
+            | Pointer::Volume
             | Pointer::PreviewVolume
             | Pointer::Minimap { .. }
             | Pointer::Scrollbar
@@ -78,6 +80,7 @@ impl App {
             | Pointer::MixerText { .. }
             | Pointer::PromptField => Some(SHAPE_TEXT),
             Pointer::Panel => None,
+            Pointer::Close(_) => Some(SHAPE_POINTER),
         }
     }
 
@@ -89,6 +92,9 @@ impl App {
         let panel = self.reference_panel.as_ref()?;
         if !within(self.regions.reference, x, y) {
             return None;
+        }
+        if self.vertical_scrollbar_at(x, y).is_some() {
+            return Some(POINTER);
         }
         use super::super::reference::{ReferenceMode, Tab};
         let inner = super::super::reference::inner_area(self.regions.reference);
@@ -246,6 +252,9 @@ impl App {
                 return DEFAULT;
             }
         }
+        if self.dock_close_hit(x, y) {
+            return POINTER;
+        }
         // The reference over the sheets when it was raised after them.
         if self.reference_on_top()
             && let Some(shape) = self.reference_pointer_shape(x, y)
@@ -314,6 +323,9 @@ impl App {
         if let Some(shape) = self.reference_pointer_shape(x, y) {
             return shape;
         }
+        if self.vertical_scrollbar_at(x, y).is_some() {
+            return POINTER;
+        }
         // Below the reference and every sheet: the docked panels.
         if let Some(index) = self.viz_dock_at(x, y) {
             if self.viz_widget_at(index, x, y).is_some() {
@@ -361,7 +373,10 @@ impl App {
             }
             return DEFAULT;
         }
-        if self.scene_chip_at(x, y).is_some() || self.orbit_chip_at(x, y).is_some() {
+        if self.scene_chip_at(x, y).is_some()
+            || self.tab_counter_at(x, y).is_some()
+            || self.orbit_chip_at(x, y).is_some()
+        {
             return POINTER;
         }
         // The footer: the chips and the fader act on a press; the status
@@ -395,11 +410,11 @@ impl App {
         }
         if let Some(index) = self.pane_at(x, y) {
             let pane = &self.regions.panes[index];
-            if within(pane.minimap, x, y)
-                || self.vertical_scrollbar_at(index, x, y)
-                || within(pane.title, x, y)
-            {
+            if within(pane.minimap, x, y) {
                 return POINTER;
+            }
+            if within(pane.title, x, y) {
+                return SHAPE_GRAB;
             }
             if within(pane.timeline, x, y) {
                 return DEFAULT;

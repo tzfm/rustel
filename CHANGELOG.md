@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Drag tabs and pane titles to place scores. Press Ctrl+F10 to arrange panes or use View > Resize pane.
+
 ## v0.1.14
 
 - Host or join a Flok session from Scene > Collab. Ctrl+S plays your pane for everyone. Up to eight panes play together. Each computer runs its own clock.

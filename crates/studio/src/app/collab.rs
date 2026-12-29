@@ -1724,6 +1724,9 @@ impl App {
         if view.index_of(&pane).is_some() {
             return;
         }
+        let at = view
+            .panes
+            .partition_point(|entry| view.protocol.pane_order(&entry.pane, &pane).is_le());
         let name = format!("pane {pane}");
         // A pane Studio does not play still keeps its text in a file.
         let file_language = language.unwrap_or_default();
@@ -1732,7 +1735,7 @@ impl App {
                 let (folder, hosting) = (folder.clone(), *hosting);
                 self.open_collab_set(&folder, &name, text, file_language, hosting)
             }
-            Stage::InSet => self.add_pane_scene(&name, text, file_language),
+            Stage::InSet => self.add_pane_scene(&name, text, file_language, at),
         };
         let Some(scene) = scene else {
             return;
@@ -1746,16 +1749,19 @@ impl App {
         let Some(view) = self.collab.as_mut() else {
             return;
         };
-        view.panes.push(PaneScene {
-            pane,
-            scene,
-            kind,
-            language,
-            pushed: Some(pushed),
-            heard: None,
-            played: None,
-            evaluated: false,
-        });
+        view.panes.insert(
+            at,
+            PaneScene {
+                pane,
+                scene,
+                kind,
+                language,
+                pushed: Some(pushed),
+                heard: None,
+                played: None,
+                evaluated: false,
+            },
+        );
         if std::mem::take(&mut view.adding)
             && let Some(index) = self.scenes.index_of(scene)
         {
@@ -1822,24 +1828,34 @@ impl App {
         Some(self.scenes.current().id)
     }
 
-    /// A pane after the first: a scene after the last pane's, written to
-    /// the set's folder. The scene on screen stays on screen.
-    fn add_pane_scene(&mut self, name: &str, text: &str, language: Language) -> Option<SceneId> {
+    /// A new pane joins the layout without taking the local caret.
+    fn add_pane_scene(
+        &mut self,
+        name: &str,
+        text: &str,
+        language: Language,
+        at: usize,
+    ) -> Option<SceneId> {
+        // Insert before the next neighbour in each view. Leave the local
+        // tab order alone and keep panes the player closed off screen.
+        let following = &self.collab.as_ref()?.panes[at..];
+        let tab = following
+            .first()
+            .and_then(|entry| self.scenes.index_of(entry.scene))
+            .unwrap_or_else(|| self.scenes.score_count());
+        let slot = following
+            .iter()
+            .find_map(|entry| self.panes.position(entry.scene))
+            .unwrap_or(self.panes.len());
         let current = self.scenes.current().id;
-        let last = self
-            .collab
-            .as_ref()
-            .and_then(|view| view.panes.last())
-            .and_then(|pane| self.scenes.index_of(pane.scene));
-        if let Some(last) = last {
-            self.scenes.select(last);
-        }
-        let created = self.scenes.create_named(name, text, language);
-        if let Some(index) = self.scenes.index_of(current) {
-            self.scenes.select(index);
-        }
-        match created {
+        match self.scenes.create_named(name, text, language) {
             Ok(id) => {
+                self.scenes.move_tab(self.scenes.current_index(), tab);
+                if let Some(index) = self.scenes.index_of(current) {
+                    self.scenes.select(index);
+                }
+                self.end_pointer_gesture();
+                self.panes.insert(slot, id);
                 self.reconcile_panes();
                 self.persist_manifest();
                 Some(id)
@@ -1934,6 +1950,13 @@ impl App {
         match self.scenes.delete_scene(scene) {
             Ok(_) => {
                 self.forget_scene(scene);
+                if let Some(slot) = self.panes.position(scene) {
+                    self.panes.remove(slot);
+                    let focused = self.panes[self.panes.focused()].scene;
+                    if let Some(index) = self.scenes.index_of(focused) {
+                        self.scenes.select(index);
+                    }
+                }
                 self.reconcile_panes();
                 self.land_on_current_scene();
                 self.persist_manifest();
@@ -2274,6 +2297,14 @@ impl App {
             self.dirty_frame = true;
             return;
         }
+        self.add_shared_pane();
+    }
+
+    /// Add pane explicitly asks for another pane, even in a blank room.
+    pub(super) fn add_shared_pane(&mut self) {
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
         let most = view.protocol.max_panes();
         if view.panes.len() >= most {
             self.status = format!("{most} panes, the most a session holds");
@@ -2861,6 +2892,68 @@ mod tests {
     }
 
     #[test]
+    fn joined_and_live_panes_share_the_editor_without_taking_the_caret() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = attach(&mut app, dir.path(), CollabDialect::Strudel, vec![], false);
+        room.push(CollabEvent::Joined {
+            focus: Some("10".into()),
+        });
+        room.push(pane("1", Some(Language::Strudel), "// left"));
+        room.push(pane("10", Some(Language::Strudel), "// right"));
+        app.pump_collab();
+        let left = scene_named(&app, "pane 1").expect("left");
+        let right = scene_named(&app, "pane 10").expect("right");
+        assert_eq!(app.panes.scenes(), [left, right]);
+        assert_eq!(app.scenes.current().id, right);
+        app.panes.mark_playing();
+
+        room.push(pane("2", Some(Language::Strudel), "// middle"));
+        app.pump_collab();
+        let middle = scene_named(&app, "pane 2").expect("middle");
+        assert_eq!(scene_names(&app), ["pane 1", "pane 2", "pane 10"]);
+        assert_eq!(app.panes.scenes(), [left, middle, right]);
+        assert_eq!(app.panes.playing(), Some(2));
+        assert_eq!(app.scenes.current().id, right);
+        let frame = paint_frame(&mut app, 160, 40);
+        for source in ["// left", "// middle", "// right"] {
+            assert!(frame.contains(source), "{source} missing from {frame}");
+        }
+        assert!(paint_frame(&mut app, 48, 18).contains("// right"));
+
+        // When the tab order differs, focus goes to the adjacent pane.
+        assert!(app.scenes.move_tab(2, 0));
+        select(&mut app, "pane 2");
+        room.push(CollabEvent::PaneRemoved { pane: "2".into() });
+        app.pump_collab();
+        assert_eq!(app.panes.scenes(), [left, right]);
+        assert_eq!(app.panes.playing(), Some(1));
+        assert_eq!(app.scenes.current().id, right);
+    }
+
+    #[test]
+    fn a_remote_pane_preserves_local_tab_order_and_closed_panes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", ""), ("2", "")],
+        );
+        app.close_pane();
+        assert!(app.scenes.move_tab(1, 0));
+        room.push(pane("3", Some(Language::Strudel), ""));
+        app.pump_collab();
+        assert_eq!(scene_names(&app), ["pane 2", "pane 1", "pane 3"]);
+        let second = scene_named(&app, "pane 2").expect("second");
+        let third = scene_named(&app, "pane 3").expect("third");
+        assert_eq!(app.panes.scenes(), [second, third]);
+        assert_eq!(app.scenes.current().id, second);
+    }
+
+    #[test]
     fn remote_edits_do_not_drag_the_local_caret() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
@@ -2916,6 +3009,7 @@ mod tests {
         }
         let names: Vec<String> = (1..=8).map(|number| format!("pane {number}")).collect();
         assert_eq!(scene_names(&app), names);
+        assert_eq!(app.panes.len(), 8);
         let current = app.scenes.current().id;
         set_text(&mut app, current, "$: s(\"cp\")");
         app.new_scene(false);
@@ -3824,8 +3918,15 @@ mod tests {
         app.open_pane();
         app.pump_collab();
         assert_eq!(scene_names(&app), vec!["pane 1", "pane 2"]);
+        assert_eq!(app.panes.len(), 2);
         let view = app.collab.as_ref().expect("still in collab");
         assert_eq!(view.panes.len(), 2);
+
+        // Unlike New scene, Add pane does not stop at the empty second pane.
+        app.open_pane();
+        app.pump_collab();
+        assert_eq!(app.panes.len(), 3);
+        assert_eq!(app.scenes.current().name(), "pane 3");
     }
 
     #[test]

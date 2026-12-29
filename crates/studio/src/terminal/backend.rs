@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::queue;
 use crossterm::style::Colored;
+use crossterm::terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, IntoCrossterm, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
@@ -116,6 +117,11 @@ impl<W: Write> Backend for StudioBackend<W> {
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        // Ratatui clears the viewport before composing a resize. Flushing
+        // here would show a blank screen until the new cells arrive.
+        if matches!(clear_type, ClearType::All) {
+            return queue!(self.inner, terminal::Clear(terminal::ClearType::All));
+        }
         self.inner.clear_region(clear_type)
     }
 
@@ -154,6 +160,25 @@ mod tests {
     use crate::terminal::cursor_trace::Capture;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
+
+    #[cfg(unix)]
+    #[test]
+    fn resize_clears_arrive_with_the_replacement_cells() {
+        let capture = Capture::default();
+        let mut backend = StudioBackend::new(io::BufWriter::new(capture.clone()));
+        // Ratatui clears twice when the terminal narrows.
+        backend.clear_region(ClearType::All).unwrap();
+        backend.clear_region(ClearType::All).unwrap();
+        assert!(capture.take().is_empty());
+
+        backend.draw([(0, 0, &Cell::new("x"))].into_iter()).unwrap();
+        Backend::flush(&mut backend).unwrap();
+        let sent = String::from_utf8(capture.take()).unwrap();
+        assert!(sent.starts_with("\x1b[2J") && sent.contains('x'));
+
+        backend.clear().unwrap();
+        assert_eq!(capture.take(), b"\x1b[2J");
+    }
 
     /// Windows Terminal reads an underline colour only in the colon form.
     /// With semicolons, `58;2;255;107;107` makes the background white.

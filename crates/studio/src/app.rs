@@ -192,6 +192,7 @@ mod midi_import;
 mod mixer;
 mod mouse;
 mod outline;
+mod panel_close;
 mod panes;
 mod permissions;
 mod persistence;
@@ -225,6 +226,7 @@ mod slider_precision;
 mod smart_action;
 mod stage_pixels;
 mod string_roles;
+mod tabs;
 mod theme_sheets;
 mod transport;
 #[cfg(feature = "video")]
@@ -1355,6 +1357,7 @@ struct App {
     /// enough for its caret line to show its marks.
     marks_muted: Option<SceneId>,
     capabilities: KeyboardCapabilities,
+    alt_held: [bool; 2],
     piano: piano_mode::PianoMode,
     /// The revision of the audible scene the installed layout was evaluated
     /// at, and the text of that revision.
@@ -1557,6 +1560,16 @@ struct App {
     devices: DeviceScanner,
     panel: Option<DevicePanel>,
     strip_mode: SceneStripMode,
+    /// First visible tab while browsing the strip independently of the score.
+    strip_first: Option<usize>,
+    pane_keys: Option<tabs::PaneKeys>,
+    vertical_swap: Option<(SceneId, SceneId)>,
+    tab_slide: Option<(Instant, view::TabSlide)>,
+    tab_return: Option<tabs::TabReturn>,
+    pane_landing: Option<(SceneId, Instant)>,
+    pane_divider_hover: Option<panes::DividerHover>,
+    pane_row_hover: Option<panes::DividerHover>,
+    panel_close_hover: Option<panel_close::PanelCloseHover>,
     pads: PadListener,
     /// When the turn that last drained the pads began. The pad-arrival
     /// deadline counts from here (see [`event_loop::pad_wait_cap`]), not
@@ -2044,6 +2057,7 @@ impl App {
             readiness_due: None,
             marks_muted: None,
             capabilities: KeyboardCapabilities::legacy(),
+            alt_held: [false; 2],
             piano: piano_mode::PianoMode::default(),
             visual_revision,
             visual_replay_block: None,
@@ -2138,6 +2152,15 @@ impl App {
             devices: DeviceScanner::default(),
             panel: None,
             strip_mode: SceneStripMode::Idle,
+            strip_first: None,
+            pane_keys: None,
+            vertical_swap: None,
+            tab_slide: None,
+            tab_return: None,
+            pane_landing: None,
+            pane_divider_hover: None,
+            pane_row_hover: None,
+            panel_close_hover: None,
             pads: PadListener::default(),
             pads_drained_at: now,
             launch_pads_sent: None,
@@ -2297,11 +2320,10 @@ impl App {
             && self.slider_precision.is_none()
             && self.replay_edit.is_none()
             && self.smart_action.is_none()
-            // While a dropdown is open, its mnemonics are unmodified letters.
-            // A quick run of them looks like a paste, and batching would
-            // insert them into the document as text instead of choosing a
-            // menu item.
+            // Menu mnemonics and pane commands use plain letters. Batching
+            // a quick sequence such as l then Enter would paste it into the score.
             && self.menu.is_none()
+            && self.pane_keys.is_none()
             && matches!(self.strip_mode, SceneStripMode::Idle)
             && self.focus == Focus::Editor
     }
@@ -2544,6 +2566,7 @@ impl App {
     }
 
     fn note_scene_visit(&mut self, scene: SceneId) {
+        self.strip_first = None;
         self.scene_visits.retain(|visited| *visited != scene);
         self.scene_visits.insert(0, scene);
     }

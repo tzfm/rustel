@@ -24,15 +24,48 @@ pub(crate) fn gutter_width(editor: &Editor, numbered: bool) -> u16 {
     digits.saturating_add(2).clamp(4, 8)
 }
 
-/// The name row over a pane in a grid: which scene it shows, whether it
-/// is the sounding one, and whether the caret is here. Titles focus their
-/// pane, and that is all they do: no click plays a scene. A pad does, and so
-/// does an update.
+/// The center rule stays visible on terminals that cannot change the pointer.
+/// Hover lights the arrows, which fade after the pointer leaves.
+/// A partial grid keeps the rule but has no movable borders.
+pub(super) fn draw_pane_divider(
+    buffer: &mut Buffer,
+    layout: &StudioRegions,
+    pane: &PaneRegion,
+    theme: &Theme,
+    strength: f32,
+) {
+    let area = pane.divider();
+    if area.is_empty() {
+        return;
+    }
+    let strength = strength.clamp(0.0, 1.0);
+    let rule = mix(
+        mix(theme.rule, theme.background, 0.2),
+        theme.muted,
+        strength * 0.35,
+    );
+    let middle = area.x + area.width / 2;
+    for y in area.y..area.bottom() {
+        if let Some(cell) = buffer.cell_mut((middle, y)) {
+            cell.set_symbol("│").set_fg(rule);
+        }
+    }
+    if layout.can_resize_panes() && strength > 0.0 {
+        let y = area.y + area.height / 2;
+        let style = Style::default().fg(mix(theme.background, theme.muted, strength));
+        buffer.set_string(area.x, y, crate::terminal::symbol("‹"), style);
+        buffer.set_string(area.right() - 1, y, crate::terminal::symbol("›"), style);
+    }
+}
+
+/// A title names and focuses a pane. Its body docks; the lower end grip resizes rows.
 pub(super) struct PaneTitle<'a> {
     /// Which pane this is: it sets the colour, the same whoever has the caret.
     pub(super) index: usize,
     /// Panes off screen, said at the right edge as `+3 hidden`.
     pub(super) hidden: usize,
+    pub(super) text_width: u16,
+    pub(super) row_grip_strength: f32,
     pub(super) name: &'a str,
     pub(super) dirty: bool,
     pub(super) playing: bool,
@@ -76,11 +109,18 @@ impl Widget for PaneTitle<'_> {
             theme.pane_colour(self.index)
         };
         let style = pane_style(theme, colour, self.focused);
-        let (end, _) = buffer.set_stringn(area.x, area.y, text, usize::from(area.width), style);
+        let strength = self.row_grip_strength.clamp(0.0, 1.0);
+        if strength > 0.0 && area.width >= 4 {
+            let grip = Style::default().fg(mix(theme.surface, theme.muted, strength));
+            buffer.set_string(area.right() - 3, area.y, crate::terminal::symbol("▲"), grip);
+            buffer.set_string(area.right() - 2, area.y, crate::terminal::symbol("▼"), grip);
+        }
+        let (end, _) =
+            buffer.set_stringn(area.x, area.y, text, usize::from(self.text_width), style);
         if self.hidden > 0 {
             let note = format!("+{} hidden ", self.hidden);
             let width = UnicodeWidthStr::width(note.as_str()) as u16;
-            let x = area.right().saturating_sub(width);
+            let x = (area.x + self.text_width).saturating_sub(width);
             if x > end {
                 buffer.set_string(x, area.y, note, Style::default().fg(theme.muted));
             }
@@ -101,8 +141,25 @@ pub(super) fn visible_rows(map: &ScreenMap) -> (usize, usize) {
 /// pane, with a quiet handle where the page sits in the text. A press or
 /// a drag on it scrolls, as on the minimap.
 pub(super) struct Scrollbar<'a> {
-    pub(super) editor: &'a Editor,
+    pub(super) map: &'a ScreenMap,
     pub(super) theme: &'a Theme,
+}
+
+/// Measure before resizing. Growing the editor by a row on every frame
+/// would scroll it back to the caret even after the user scrolled away.
+pub(crate) fn split_horizontal_scrollbar(
+    editor: &Editor,
+    area: &mut Rect,
+    numbered: bool,
+    show: bool,
+) -> Option<(Rect, (usize, usize, usize))> {
+    if !show || area.height <= 1 {
+        return None;
+    }
+    let width = source_grid(editor, *area, numbered).width;
+    let extent = editor.horizontal_scroll_extent_for(usize::from(width))?;
+    area.height -= 1;
+    Some((Rect::new(area.x, area.bottom(), area.width, 1), extent))
 }
 
 pub(super) struct HorizontalScrollbar<'a> {
@@ -182,14 +239,17 @@ impl Widget for HorizontalScrollbar<'_> {
 }
 
 impl Scrollbar<'_> {
-    pub(super) fn needed(editor: &Editor) -> bool {
-        let (_, page, total) = editor.scroll_extent();
-        total > page
+    pub(super) fn needed(map: &ScreenMap) -> bool {
+        map.total_rows() > map.viewport().page_rows
     }
 
     /// The handle's first row and height on a bar `height` tall.
-    pub fn handle(editor: &Editor, height: u16) -> (u16, u16) {
-        let (top, page, total) = editor.scroll_extent();
+    pub fn handle(map: &ScreenMap, height: u16) -> (u16, u16) {
+        let (top, page, total) = (
+            map.viewport().top_row,
+            map.viewport().page_rows,
+            map.total_rows(),
+        );
         let height = usize::from(height);
         if height == 0 || total <= page {
             return (0, height as u16);
@@ -206,7 +266,7 @@ impl Widget for Scrollbar<'_> {
         if area.is_empty() {
             return;
         }
-        let (start, length) = Self::handle(self.editor, area.height);
+        let (start, length) = Self::handle(self.map, area.height);
         for row in 0..area.height {
             let on_handle = row >= start && row < start + length;
             if let Some(cell) = buffer.cell_mut((area.x, area.y + row)) {
@@ -1260,24 +1320,25 @@ mod tests {
         let text = (0..100).map(|n| format!("{n}\n")).collect::<String>();
         let mut editor = Editor::new(&text).expect("editor");
         editor.set_view_size(80, 20);
-        assert!(Scrollbar::needed(&editor), "overflow needs the bar");
+        let map = |editor: &Editor| editor.screen_map(GridRect::new(0, 0, 80, 20)).unwrap();
+        assert!(Scrollbar::needed(&map(&editor)), "overflow needs the bar");
         assert_eq!(
-            Scrollbar::handle(&editor, 20),
+            Scrollbar::handle(&map(&editor), 20),
             (0, 20 * 20 / 101),
             "a fifth of the text, at the top"
         );
         let mut viewport = editor.viewport();
         viewport.top_row = 100;
         editor.set_viewport(viewport);
-        let (start, length) = Scrollbar::handle(&editor, 20);
+        let (start, length) = Scrollbar::handle(&map(&editor), 20);
         assert_eq!(start + length, 20, "the last row, at the bottom");
         let short = Editor::new("one\ntwo\n").expect("editor");
         assert!(
-            !Scrollbar::needed(&short),
+            !Scrollbar::needed(&map(&short)),
             "content that fits does not show a bar"
         );
         assert_eq!(
-            Scrollbar::handle(&short, 20),
+            Scrollbar::handle(&map(&short), 20),
             (0, 20),
             "all of a short text: a full bar"
         );

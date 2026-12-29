@@ -1254,6 +1254,15 @@ impl App {
             && self.settings_sheet.is_some()
             && !matches!(key.code, KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab)
         {
+            if !matches!(key.code, KeyCode::Modifier(_))
+                && key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::META | KeyModifiers::HYPER)
+            {
+                self.status = "use Ctrl or Shift to learn a shortcut".into();
+                self.dirty_frame = true;
+                return true;
+            }
             // Enter is the take's own key: while the learn is asking -
             // the chord in hand is another action's - Enter confirms the
             // take, exactly as the ask said it would. While the learn is

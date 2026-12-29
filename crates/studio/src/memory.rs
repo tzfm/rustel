@@ -811,7 +811,7 @@ pub fn close_at(area: Rect, x: u16, y: u16) -> bool {
 }
 
 /// The docked breakdown: a bordered band like the docked log's, its title
-/// and close mark on the top row and its rows in columns, the values of
+/// and hover close mark on the top row and its rows in columns, the values of
 /// each column in one column of their own so the parts can be read against
 /// the figure they add up to.
 pub struct MemoryView<'a> {
@@ -835,8 +835,7 @@ impl Widget for MemoryView<'_> {
         super::view::draw_sheet(buffer, area, theme);
         let muted = Style::default().fg(theme.muted);
         let plain = Style::default().fg(theme.foreground);
-        // The title as the log's is set, and the close mark at the other
-        // end of the same row, clear of the corner.
+        // The title leaves the far end of the row for the hover close mark.
         buffer.set_stringn(
             area.x + 2,
             area.y,
@@ -844,7 +843,6 @@ impl Widget for MemoryView<'_> {
             usize::from(area.width.saturating_sub(7)),
             muted.add_modifier(Modifier::BOLD),
         );
-        buffer.set_stringn(area.right().saturating_sub(4), area.y, " × ", 3, muted);
         if self.focused {
             let hint = if self.closes_on_esc {
                 " e top/bottom · -/+ height · Esc closes "

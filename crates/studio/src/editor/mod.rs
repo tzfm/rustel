@@ -594,7 +594,11 @@ impl Editor {
 
     /// The wrap index for the viewport's width, brought up to date.
     fn wrap_index(&self) -> Option<std::cell::Ref<'_, WrapIndex>> {
-        let width = self.viewport.wrap_width()?;
+        self.wrap_index_for(self.viewport)
+    }
+
+    fn wrap_index_for(&self, viewport: Viewport) -> Option<std::cell::Ref<'_, WrapIndex>> {
+        let width = viewport.wrap_width()?;
         {
             let cache = self.horizontal_layout.borrow();
             let mut index = self.wrap_index.borrow_mut();
@@ -630,6 +634,27 @@ impl Editor {
         let primary_column = self.ensure_primary_visible();
         if grew_horizontally {
             self.restore_horizontal_context(primary_column);
+        }
+    }
+
+    /// Keep a visible caret in view, but don't pull a scrolled pane back
+    /// to its caret when a divider moves on either side of it.
+    pub(crate) fn resize_pane(&mut self, area: GridRect) {
+        let columns = usize::from(area.width).max(1);
+        let rows = usize::from(area.height).max(1);
+        let view = self.viewport;
+        if (columns, rows) == (view.page_columns, view.page_rows) {
+            return;
+        }
+        let (row, column) = self.position_of_offset(self.primary_selection().head);
+        let in_page = (view.top_row..view.top_row.saturating_add(view.page_rows)).contains(&row);
+        let in_line = view.wrap
+            || (view.left_column..view.left_column.saturating_add(view.page_columns))
+                .contains(&column);
+        if in_page && in_line {
+            self.set_view_size(columns, rows);
+        } else {
+            self.dock_in(area, view.wrap);
         }
     }
 
@@ -711,10 +736,59 @@ impl Editor {
     }
 
     pub fn screen_map(&self, area: GridRect) -> Result<ScreenMap, EditorError> {
-        let wrap = self.wrap_index();
+        self.map_for_viewport(area, self.viewport)
+    }
+
+    /// A score carries its scroll position into the proposed pane, even
+    /// when the caret is off screen. Preview and drop use the same bounds.
+    fn docked_viewport(&self, area: GridRect, wrap: bool) -> Viewport {
+        let mut view = Viewport {
+            page_columns: usize::from(area.width).max(1),
+            page_rows: usize::from(area.height).max(1),
+            left_column: if wrap { 0 } else { self.viewport.left_column },
+            wrap,
+            ..self.viewport
+        };
+        if view.top_row > 0 && view.wrap_width() != self.viewport.wrap_width() {
+            // Reflow can change the number of rows above the first visible
+            // line. Keep its continuation, or the row inside a widget below it.
+            let (line, segment) = self.text_position_at_screen_row(view.top_row, true);
+            let start = self.global_row_for_line(line);
+            let below = view.top_row - start - segment;
+            let widgets_above = start
+                - self
+                    .wrap_index()
+                    .map_or(line, |index| index.rows_before(line));
+            let index = self.wrap_index_for(view);
+            let before = index.as_ref().map_or(line, |index| index.rows_before(line));
+            let last = index.as_ref().map_or(0, |index| index.rows_of(line) - 1);
+            let offset = if below > 0 {
+                last + below
+            } else {
+                segment.min(last)
+            };
+            view.top_row = widgets_above + before + offset;
+        }
+        self.clamped_viewport(view)
+    }
+
+    pub(crate) fn preview_map(&self, area: GridRect, wrap: bool) -> Result<ScreenMap, EditorError> {
+        self.map_for_viewport(area, self.docked_viewport(area, wrap))
+    }
+
+    pub(crate) fn dock_in(&mut self, area: GridRect, wrap: bool) {
+        self.viewport = self.docked_viewport(area, wrap);
+    }
+
+    fn map_for_viewport(
+        &self,
+        area: GridRect,
+        viewport: Viewport,
+    ) -> Result<ScreenMap, EditorError> {
+        let wrap = self.wrap_index_for(viewport);
         Ok(ScreenMap::build_wrapped(
             &self.document,
-            self.viewport,
+            viewport,
             self.virtual_rows.rows(),
             area,
             &mut self.horizontal_layout.borrow_mut(),
@@ -1792,21 +1866,7 @@ impl Editor {
     }
 
     fn ensure_primary_visible(&mut self) -> usize {
-        let head = self.selections.primary().head;
-        let line = self.document.line_of(head).unwrap_or(0);
-        let column = display_column_of_offset_cached(
-            &self.document,
-            line,
-            head,
-            self.viewport.tab_width,
-            &mut self.horizontal_layout.borrow_mut(),
-        );
-        // Wrapped, the caret's row is one of its line's, and nothing
-        // scrolls sideways.
-        let segment = self
-            .wrap_index()
-            .map_or(0, |wrap| wrap.segment_of(line, column));
-        let global = self.global_row_for_line(line).saturating_add(segment);
+        let (global, column) = self.position_of_offset(self.primary_selection().head);
         let page = self.viewport.page_rows.max(1);
         if global < self.viewport.top_row {
             self.viewport.top_row = global;
@@ -1858,6 +1918,11 @@ impl Editor {
     /// Screen row of a document offset, wrapped rows and inline widgets
     /// included.
     pub(crate) fn screen_row_of_offset(&self, offset: ByteOffset) -> usize {
+        self.position_of_offset(offset).0
+    }
+
+    /// Rendered row and unwrapped display column.
+    fn position_of_offset(&self, offset: ByteOffset) -> (usize, usize) {
         let line = self.document.line_of(offset).unwrap_or(0);
         let column = display_column_of_offset_cached(
             &self.document,
@@ -1869,7 +1934,10 @@ impl Editor {
         let segment = self
             .wrap_index()
             .map_or(0, |wrap| wrap.segment_of(line, column));
-        self.global_row_for_line(line).saturating_add(segment)
+        (
+            self.global_row_for_line(line).saturating_add(segment),
+            column,
+        )
     }
 
     /// Start of the line the page begins in.
@@ -1899,8 +1967,12 @@ impl Editor {
 
     /// Number of screen rows the document occupies, inline widgets included.
     fn total_rows(&self) -> usize {
+        self.total_rows_for(self.viewport)
+    }
+
+    fn total_rows_for(&self, viewport: Viewport) -> usize {
         let text_rows = self
-            .wrap_index()
+            .wrap_index_for(viewport)
             .map_or(self.document.line_count(), |wrap| wrap.total_rows());
         text_rows.saturating_add(
             self.virtual_rows
@@ -1926,13 +1998,20 @@ impl Editor {
     }
 
     fn clamp_viewport(&mut self) {
-        self.viewport.top_row = self.viewport.top_row.min(self.maximum_top_row());
-        if !self.viewport.wrap && self.viewport.left_column > 0 {
+        self.viewport = self.clamped_viewport(self.viewport);
+    }
+
+    fn clamped_viewport(&self, mut viewport: Viewport) -> Viewport {
+        viewport.top_row = viewport
+            .top_row
+            .min(self.total_rows_for(viewport).saturating_sub(1));
+        if !viewport.wrap && viewport.left_column > 0 {
             let maximum = self
-                .horizontal_scroll_extent()
+                .horizontal_scroll_extent_for(viewport.page_columns)
                 .map_or(0, |(_, page, total)| total.saturating_sub(page));
-            self.viewport.left_column = self.viewport.left_column.min(maximum);
+            viewport.left_column = viewport.left_column.min(maximum);
         }
+        viewport
     }
 
     /// Forget a mouse drag without extending it. A drag ends on its own
@@ -2702,6 +2781,70 @@ mod tests {
             12,
             "undo updates the extent"
         );
+    }
+
+    #[test]
+    fn resizing_a_scrolled_pane_keeps_the_same_line_through_reflow() {
+        let source = format!("{}\n{}\nlast", "a".repeat(90), "b".repeat(60));
+        let mut editor = Editor::new(&source).unwrap();
+        editor.set_view_size(12, 3);
+        editor.set_wrap(true);
+        editor
+            .set_virtual_rows(
+                editor.revision(),
+                vec![
+                    VirtualRowSpec::new("first", ByteOffset(0), 2),
+                    VirtualRowSpec::new("second", ByteOffset(91), 3),
+                ],
+            )
+            .unwrap();
+        let line = editor.screen_row_of_line(1);
+        editor.set_viewport(Viewport {
+            top_row: line + 1,
+            ..editor.viewport()
+        });
+        for width in [16, 22, 12] {
+            editor.resize_pane(GridRect::new(0, 0, width, 5));
+            assert_eq!(editor.viewport().top_row, editor.screen_row_of_line(1) + 1);
+        }
+        assert_eq!(editor.viewport().top_row, line + 1);
+
+        // The second row of the second widget stays put as its line reflows.
+        editor.set_viewport(Viewport {
+            top_row: editor.screen_row_of_line(2) - 2,
+            ..editor.viewport()
+        });
+        editor.resize_pane(GridRect::new(0, 0, 45, 3));
+        assert_eq!(editor.viewport().top_row, editor.screen_row_of_line(2) - 2);
+        editor.reveal_selection();
+        assert_eq!(editor.viewport().top_row, 0);
+    }
+
+    #[test]
+    fn resizing_a_pane_keeps_manual_horizontal_scroll_until_the_score_fits() {
+        let mut editor = Editor::new(&"x".repeat(40)).unwrap();
+        editor.set_viewport(Viewport {
+            page_columns: 10,
+            left_column: 12,
+            ..editor.viewport()
+        });
+        for (width, left) in [(8, 12), (24, 12), (35, 6), (45, 0)] {
+            editor.resize_pane(GridRect::new(0, 0, width, 2));
+            assert_eq!(editor.viewport().left_column, left);
+        }
+    }
+
+    #[test]
+    fn resizing_a_pane_keeps_a_visible_caret_on_screen() {
+        let mut editor = Editor::new("one\ntwo\nthree").unwrap();
+        editor
+            .set_selection(Selection::caret(ByteOffset(13)))
+            .unwrap();
+        editor.resize_pane(GridRect::new(0, 0, 4, 2));
+        assert_eq!(editor.viewport().top_row, 1);
+        assert_eq!(editor.viewport().left_column, 2);
+        editor.resize_pane(GridRect::new(0, 0, 8, 3));
+        assert_eq!(editor.viewport().left_column, 0);
     }
 
     #[test]

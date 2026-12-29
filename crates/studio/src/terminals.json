@@ -1,10 +1,10 @@
 {
-  "version": 5,
+  "version": 6,
   "_comment": [
     "Known terminal defaults, verified from the linked upstream documentation and keymap sources.",
     "Matching is case-insensitive, at a terminal-name boundary. Multiplexer identities retain outer terminal conflicts.",
     "Terminal-specific rendering capabilities live beside shortcut conflicts; protocol-detected capabilities remain runtime facts.",
-    "Only Ctrl/Shift chords representable by KeyCombo are listed. Platform-specific rows use Rust target OS names.",
+    "steals lists Ctrl/Shift chords representable by KeyCombo. direct_steals lists physical Ctrl+Alt pane chords. Platform-specific rows use Rust target OS names.",
     "These are conservative conflict profiles, not a probe of customized terminal or desktop bindings.",
     "legacy_input lists decoder/encoding limitations and received-key translations, not terminal-owned shortcuts; these do not apply to native console or negotiated enhanced input.",
     "VTE alone does not identify its hosting application; its profile conservatively covers GNOME defaults.",
@@ -17,6 +17,9 @@
       "capabilities": {"truecolor": true},
       "source": "https://github.com/microsoft/terminal/blob/main/src/cascadia/TerminalSettingsModel/defaults.json",
       "unbind": "Settings > Actions: remove or reassign the terminal shortcut.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "focuses the previous terminal pane"}
+      ],
       "steals": [
         {"chord": "ctrl+shift+up", "does": "scrolls terminal history"},
         {"chord": "ctrl+shift+down", "does": "scrolls terminal history"},
@@ -206,8 +209,12 @@
     {
       "terminal": "Hyper",
       "capabilities": {"truecolor": true},
-      "source": "https://github.com/vercel/hyper/tree/canary/app/keymaps",
+      "source": "https://github.com/vercel/hyper/blob/canary/app/keymaps/linux.json ; https://github.com/vercel/hyper/tree/canary/app/keymaps",
       "unbind": "~/.hyper.js: keymaps.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "switches to the previous terminal tab", "platforms": ["linux"]},
+        {"chord": "ctrl+alt+right", "does": "switches to the next terminal tab", "platforms": ["linux"]}
+      ],
       "steals": [
         {"chord": "ctrl+tab", "does": "switches terminal tab"},
         {"chord": "ctrl+shift+tab", "does": "switches terminal tab"},
@@ -259,8 +266,15 @@
     {
       "terminal": "Tabby",
       "capabilities": {"truecolor": true},
-      "source": "https://github.com/Eugeny/tabby/tree/master/tabby-core/src (configDefaults.*.yaml)",
+      "source": "https://github.com/Eugeny/tabby/blob/master/tabby-core/src/configDefaults.windows.yaml ; https://github.com/Eugeny/tabby/blob/master/tabby-core/src/configDefaults.linux.yaml",
       "unbind": "Settings > Hotkeys.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "focuses a terminal pane", "platforms": ["windows", "linux"]},
+        {"chord": "ctrl+alt+right", "does": "focuses a terminal pane", "platforms": ["windows", "linux"]},
+        {"chord": "ctrl+alt+up", "does": "focuses a terminal pane", "platforms": ["windows", "linux"]},
+        {"chord": "ctrl+alt+down", "does": "focuses a terminal pane", "platforms": ["windows", "linux"]},
+        {"chord": "ctrl+alt+enter", "does": "maximizes the terminal pane", "platforms": ["windows", "linux"]}
+      ],
       "steals": [
         {"chord": "ctrl+space", "does": "shows or hides the Tabby window (global)"},
         {"chord": "ctrl+tab", "does": "switches terminal tab"},
@@ -303,9 +317,15 @@
     },
     {
       "terminal": "WezTerm",
-      "capabilities": {"truecolor": true, "fine_glyphs": true, "windows_pixel_input_since": 20220319},
-      "source": "https://wezterm.org/config/default-keys.html",
+      "capabilities": {"truecolor": true, "fine_glyphs": true, "windows_pixel_input_since": 20220319, "modify_other_keys_since": 20221119},
+      "source": "https://github.com/wezterm/wezterm/blob/main/docs/config/default-keys.md ; https://wezterm.org/config/key-encoding.html#xterm-modifyotherkeys",
       "unbind": "config.keys: assign wezterm.action.DisableDefaultAssignment.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+shift+left", "does": "resizes the terminal pane"},
+        {"chord": "ctrl+alt+shift+right", "does": "resizes the terminal pane"},
+        {"chord": "ctrl+alt+shift+up", "does": "resizes the terminal pane"},
+        {"chord": "ctrl+alt+shift+down", "does": "resizes the terminal pane"}
+      ],
       "steals": [
         {"chord": "ctrl+shift+up", "does": "selects terminal pane"},
         {"chord": "ctrl+shift+down", "does": "selects terminal pane"},
@@ -432,6 +452,12 @@
       "capabilities": {"truecolor": true, "fine_glyphs": true, "pointer_modifier_reset": true},
       "source": "https://github.com/ghostty-org/ghostty/blob/main/src/config/Config.zig",
       "unbind": "Ghostty config: keybind = <chord>=unbind",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "focuses a terminal split", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+right", "does": "focuses a terminal split", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+up", "does": "focuses a terminal split", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+down", "does": "focuses a terminal split", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]}
+      ],
       "steals": [
         {"chord": "ctrl+tab", "does": "switches terminal tab"},
         {"chord": "ctrl+shift+tab", "does": "switches terminal tab"},
@@ -491,8 +517,18 @@
     {
       "terminal": "contour",
       "capabilities": {"truecolor": true, "fine_glyphs": true},
-      "source": "https://github.com/contour-terminal/contour/blob/master/src/contour/config/Config.hpp",
+      "source": "https://github.com/contour-terminal/contour/blob/master/src/contour/config/DefaultBindings.cpp",
       "unbind": "Configure Contour's key mappings.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "focuses a terminal pane", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+right", "does": "focuses a terminal pane", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+up", "does": "focuses a terminal pane", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+down", "does": "focuses a terminal pane", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+shift+left", "does": "swaps terminal panes", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+shift+right", "does": "swaps terminal panes", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+shift+up", "does": "swaps terminal panes", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+shift+down", "does": "swaps terminal panes", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]}
+      ],
       "steals": [
         {"chord": "shift+up", "does": "scrolls terminal history"},
         {"chord": "shift+down", "does": "scrolls terminal history"},
@@ -870,6 +906,10 @@
       "capabilities": {"truecolor": true, "fine_glyphs": true},
       "source": "https://docs.kde.org/stable_kf6/en/konsole/konsole/commandreference.html ; https://github.com/KDE/konsole/blob/master/src/MainWindow.cpp ; https://github.com/KDE/konsole/blob/master/src/ViewManager.cpp",
       "unbind": "Settings > Configure Keyboard Shortcuts: remove or reassign the terminal shortcut.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "moves the terminal tab left"},
+        {"chord": "ctrl+alt+right", "does": "moves the terminal tab right"}
+      ],
       "steals": [
         {"chord": "ctrl+shift+n", "does": "opens terminal"},
         {"chord": "ctrl+shift+t", "does": "opens terminal"},
@@ -955,8 +995,15 @@
     {
       "terminal": "rio",
       "capabilities": {"truecolor": true},
-      "source": "https://github.com/raphamorim/rio/blob/main/frontends/rioterm/src/bindings/mod.rs",
+      "source": "https://github.com/raphamorim/rio/blob/main/frontends/rioterm/src/bindings/mod.rs ; https://rioterm.com/docs/features/split-panels ; https://github.com/raphamorim/rio/blob/v0.5.28/frontends/rioterm/src/screen/mod.rs#L1915-L1941",
       "unbind": "config.toml: [bindings] keys with action = \"ReceiveChar\".",
+      "direct_steals": [
+        {"chord": "ctrl+alt+enter", "does": "can report Ctrl+Enter without Option", "platforms": ["macos"]},
+        {"chord": "ctrl+alt+shift+left", "does": "moves the terminal split divider", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+shift+right", "does": "moves the terminal split divider", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+shift+up", "does": "moves the terminal split divider", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]},
+        {"chord": "ctrl+alt+shift+down", "does": "moves the terminal split divider", "platforms": ["linux", "windows", "freebsd", "openbsd", "netbsd", "dragonfly"]}
+      ],
       "steals": [
         {"chord": "ctrl+shift+o", "does": "shows URL hints"},
         {"chord": "ctrl+tab", "does": "switches terminal tab"},
@@ -1018,6 +1065,12 @@
       },
       "source": "https://github.com/KDE/yakuake/blob/master/app/mainwindow.cpp ; https://github.com/KDE/yakuake/blob/master/app/terminal.cpp ; https://github.com/KDE/konsole/blob/master/src/session/SessionController.cpp",
       "unbind": "Yakuake > Configure Shortcuts: remove or reassign the shortcut, including Open/Retract Yakuake.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "grows the terminal pane"},
+        {"chord": "ctrl+alt+right", "does": "grows the terminal pane"},
+        {"chord": "ctrl+alt+up", "does": "grows the terminal pane"},
+        {"chord": "ctrl+alt+down", "does": "grows the terminal pane"}
+      ],
       "steals": [
         {
           "chord": "f12",
@@ -1165,6 +1218,23 @@
         {"chord": "ctrl+right", "does": "macOS switches Space"},
         {"chord": "ctrl+space", "does": "macOS switches input source"}
       ]
+    },
+    {
+      "platform": "linux",
+      "desktop": "gnome",
+      "source": "https://github.com/GNOME/gsettings-desktop-schemas/blob/master/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in",
+      "unbind": "Settings > Keyboard > Keyboard Shortcuts > Navigation, or use gsettings to change the workspace bindings.",
+      "direct_steals": [
+        {"chord": "ctrl+alt+left", "does": "GNOME switches workspace"},
+        {"chord": "ctrl+alt+right", "does": "GNOME switches workspace"},
+        {"chord": "ctrl+alt+up", "does": "GNOME switches workspace"},
+        {"chord": "ctrl+alt+down", "does": "GNOME switches workspace"},
+        {"chord": "ctrl+alt+shift+left", "does": "GNOME moves the window to another workspace"},
+        {"chord": "ctrl+alt+shift+right", "does": "GNOME moves the window to another workspace"},
+        {"chord": "ctrl+alt+shift+up", "does": "GNOME moves the window to another workspace"},
+        {"chord": "ctrl+alt+shift+down", "does": "GNOME moves the window to another workspace"}
+      ],
+      "steals": []
     },
     {
       "platform": "linux",

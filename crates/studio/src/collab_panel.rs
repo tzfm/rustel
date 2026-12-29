@@ -300,7 +300,8 @@ impl Widget for CollabPanelView<'_> {
             buffer.set_stringn(p.rule.x, y, "│", 1, rule_style);
         }
 
-        // Title row: protocol + connection status + clickable close control.
+        // Title row: protocol and connection status. The dock hover paints
+        // the close mark in the room left at the end of this row.
         let (dot_color, status_text) = match self.data.status {
             CollabStatus::Connected => (theme.ok, "connected"),
             CollabStatus::Connecting => (theme.warn, "connecting…"),
@@ -321,13 +322,6 @@ impl Widget for CollabPanelView<'_> {
             &header,
             usize::from(p.title.width.saturating_sub(3)),
             title_style,
-        );
-        buffer.set_stringn(
-            p.close.x,
-            p.close.y,
-            "×",
-            1,
-            Style::default().fg(theme.muted),
         );
 
         let body = p.body;

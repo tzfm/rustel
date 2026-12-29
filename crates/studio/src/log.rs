@@ -1073,7 +1073,7 @@ impl Widget for LogPanelView<'_> {
             list.x,
             panel.y,
             &title,
-            usize::from(list.width),
+            usize::from(list.width.saturating_sub(if self.docked { 2 } else { 0 })),
             Style::default()
                 .fg(theme.muted)
                 .add_modifier(Modifier::BOLD),

@@ -99,7 +99,7 @@ Regions from top to bottom, outside zen mode:
 | beat line | `view/beat_line.rs` `BeatLine` | `settings::BeatLineStyle` | the header shows, the setting is not `off`, and the frame has 8 rows or more |
 | scene strip | `view/scene_strip.rs` `SceneStrip` | `app/scene_strip.rs` | the frame has 9 rows or more |
 | strip rule | `view/scene_strip.rs` | layout only | two or more panes, no band at the top, 11 rows or more |
-| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | two or more panes and a pane height of 4 rows or more |
+| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | split, 4 rows or more, or 3 for the lower resize grip |
 | editor pane | `view/source.rs` `EditorPane` | `editor::Editor` per scene | always |
 | minimap | `minimap::MinimapView` | `Scene.minimap` | the minimap setting is on and the pane is 64 columns or wider |
 | scrollbar | `view/source.rs` `Scrollbar` | `app/panes.rs` | the minimap is off and the pane is 20 columns or wider |
@@ -298,7 +298,8 @@ Add a stand-in to `stand_in_char` when you add a decorative glyph.
 | `○` | an unchosen radio, a take notice | `o` |
 | `◉`, `●` | the logo dot: idle, beat | `o`, `·` |
 | `✓` | ready, a ticked menu row, valid | `+` |
-| `✗` | problems, an error | `x` |
+| `✗` | problems, an error outside the tab strip | `x` |
+| `!` | lint problems on a tab | `!` |
 | `⚠` | a warning, failed sounds | `!` |
 | `◐` | loading sounds | `o` |
 | `⚙` | prebake | `*` |
@@ -340,6 +341,7 @@ a text that the user can read nowhere else.
 
 | Motion | Owner | Timing |
 | --- | --- | --- |
+| tab slide and pane highlight fade | `app/tabs.rs`, `view/scene_strip.rs`, `view.rs` | 130 ms |
 | toast | `App::toast`, `view/footer.rs` `render_toast` | 1.4 s |
 | focus landing flash | `app/focus.rs` | 300 ms |
 | evaluation flash | `app/evaluation_flash.rs`, `view/eval_effects.rs` | one pulse on success, two on failure |
@@ -566,17 +568,18 @@ Owner: `view/scene_strip.rs` `SceneStrip`, `scene_strip_layout`,
 from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 
 ```text
- ‹2 ▶3 intro ♪c1/10 ● │ 4 drop ⟲ ✗ │»5 verse in 1.5 │⚙ prebake (global)  3›
+ ‹2 ▶3 intro ♪c1/10 ●   │ 4 drop ⟲ ! × │»5 verse in 1.5   │⚙ prebake (global)   3›
 ```
 
 - Chip text: marker, number, name, then badges. Markers: `▶` playing, `»`
   armed, `⚙` prebake, `▷` replay. Badges: `⟲` rewinds on play, `♪c1/10` the
-  learnt pad, `●` unsaved, `✗` lint problems, `in 1.5` cycles to launch.
+  learnt pad, `●` unsaved, `in 1.5` cycles to launch, `!` lint problems.
 - The current chip uses `pane_style`: `fill_text()` on the pane colour,
   BOLD. A chip shown in the other pane has a dim fill of its colour. A
   playing chip elsewhere is `ok`. Other chips are `muted`. Numbers are DIM.
-- Chips are never cut. The strip scrolls to keep the current chip in view
-  and shows `‹N` and `N›` counters.
+- Chips are never cut. Wheel over the strip or click `‹N` or `N›` to
+  browse hidden tabs without moving the score. The strip follows the
+  current chip again when you select a scene or resize the window.
 - Rename mode: the current chip shows the draft and `▏`. The right side
   shows `Enter renames · Esc cancels` in `warn`.
 - Learn mode: the right side shows `hit a pad on your controller · Esc
@@ -584,7 +587,26 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 - Keys: `^R` renames, `^L` learns a pad, `^[` and `^]` (or `F6` and `F7`)
   step, `Alt+1` to `Alt+9` select a numbered score. In rename mode, typing
   replaces the name, `Enter` keeps it and `Esc` cancels.
-- Mouse: a press on a chip selects the scene. It never plays it.
+- A click selects a scene on release. A drag along the strip moves the tab.
+  `TabSlide` moves the drawn chips while the drop targets stay fixed.
+  Neither gesture plays a scene.
+- Reserve three cells after the badges. Show ` × ` on hover if the tab
+  can close. The error mark `!` keeps its own cell and error colour.
+- `app/tabs/drag.rs` takes a tab or pane title out of the layout on drag.
+  Draw one chip at the pointer above all panels. Close the gap in the
+  strip and let adjacent panes share the space. Keep the score, focus
+  and playback intact. Ignore edits and shortcuts until release. Stop
+  and Esc still work.
+- `app/panes/dock.rs` computes the same layout for preview and drop.
+  Show a destination only for a change. Esc, a missed drop or a drop
+  back at the source slides the chip home and restores the original grid.
+  With animation off, restore it immediately.
+- `app/render.rs` draws each score and title in its proposed pane.
+  A light wash of the pane colour marks the destination. It fades after
+  Enter or a drop applies the layout. The pointer uses the original grid
+  until release. Esc cancels. Ctrl+F10 or View > Arrange panes
+  starts a swap. The footer shows the active gesture and its keys.
+  Its `d` key switches to the same docking preview without a Dock menu row.
 
 ### 4.6 Pane title
 
@@ -597,7 +619,20 @@ Owner: `view/source.rs` `PaneTitle`, with `pane_style` from
 
 The title and the scene chip use the same `pane_style`, so they always
 match. Prefix: `⚙ ` prebake, `▷ ` replay, `▶ ` playing. A click focuses the
-pane.
+pane. Its close mark hides the pane and leaves its tab open. Dragging
+its title docks it with the same preview as a tab. Over the tab strip,
+restore the tab in its original slot and preview the remaining panes.
+Release to keep that layout or press Esc to cancel. The
+rightmost four cells of a lower title resize the rows; hovering anywhere
+on that title reveals the grip. A vertical divider shares its line with
+the scrollbar of the score to its left. When a handle is visible, the
+line scrolls that score and the cells on either side resize the panes.
+Otherwise all three cells resize. A docked column shares its left rule
+with the score's scrollbar too. Both grips' arrows fade after the pointer leaves.
+The vertical rule stays visible. View > Resize pane keeps the arrows
+visible and uses arrows or `hjkl` to move the borders. A resize keeps a
+visible caret on screen. If the caret is off screen, each pane keeps its
+own scroll position through the resize.
 
 ### 4.7 Editor pane
 
@@ -1555,6 +1590,10 @@ Errors and refusals:
   pointer. It does not move the keyboard.
 - A double press within 500 ms opens or selects all.
 - A drag on a fader or a rail moves it. Shift or Alt makes the move fine.
+- Hover over a tab, pane title or docked panel title to reveal its close mark.
+  The mark fades for two seconds after the pointer leaves.
+  `app/panel_close.rs` owns the hover and hit test. A tab or pane closes
+  on release over the same mark. A tap without a hover selects as usual.
 - `app/mouse.rs` `press_left` and `scroll_wheel`, and
   `app/pointer_shape.rs` `pointer_shape_at`, test the surfaces in the order
   they are painted. Add a new surface to all three.

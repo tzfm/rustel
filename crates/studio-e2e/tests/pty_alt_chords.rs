@@ -748,6 +748,48 @@ fn a_ctrl_shift_digit_selects_the_strip_score_over_the_protocol() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn wezterm_keeps_control_on_the_dock_chord() {
+    let binary = rustel_binary().expect("build the binary first");
+    let home = tempfile::tempdir().expect("temporary set");
+    std::fs::write(home.path().join("live.strudel"), "s(\"sine\").gain(0)").unwrap();
+    let mut terminal = Terminal::open_reported_as(
+        &binary,
+        24,
+        80,
+        home.path(),
+        Some("WezTerm 20240203-110809-5046fc22"),
+    );
+    let budget = Duration::from_secs(10);
+    assert!(terminal.wait_for(" ready", Duration::from_secs(30)));
+    assert!(terminal.text().contains("\x1b[>4;1m"));
+    terminal.write(b"\x0e"); // Ctrl+N opens a second tab.
+    assert!(terminal.wait_for_screen("scene 2 - ", budget));
+    terminal.write(b"\x1b[27;7;13~"); // Ctrl+Alt+Enter with modifyOtherKeys.
+    assert!(
+        terminal.wait_for_screen("dock · Tab", budget),
+        "{}",
+        terminal.diagnostics()
+    );
+    assert!(terminal.wait_for_screen("STOPPED", budget));
+    terminal.write(b"\x1b");
+    assert!(terminal.wait_for_screen("scene 2 - ", budget));
+    terminal.write(b"\x11\x11");
+    let deadline = Instant::now() + budget;
+    while !terminal.text().contains("\x1b[?1049l") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = terminal.text();
+    assert!(
+        output
+            .split_once("\x1b[?1049l")
+            .expect("left Studio")
+            .0
+            .contains("\x1b[>4;0m")
+    );
+}
+
 /// A negotiated keyboard delivers the Alt digit the way kitty and Ghostty
 /// do once the studio asks for the protocol: the Option press and release
 /// bracket the digit, which arrives as CSI u with the base key's codepoint

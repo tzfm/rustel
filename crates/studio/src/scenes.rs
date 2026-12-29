@@ -549,6 +549,9 @@ pub struct SetManifest {
     /// cannot say which of them you were in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused_pane: Option<usize>,
+    /// Number of panes in the first row after docking a tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_row_break: Option<usize>,
     /// The set's own setup JavaScript, verbatim. Absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prebake: Option<String>,
@@ -845,6 +848,7 @@ pub struct SceneSet {
     /// a remembered id would then point at somebody else's scene.
     panes: Vec<String>,
     focused_pane: usize,
+    pane_row_break: Option<usize>,
     /// What became of an unreadable set file. Kept, not taken: a file that
     /// could be neither read nor moved goes on refusing writes for as long
     /// as the set is open.
@@ -870,6 +874,7 @@ impl SceneSet {
             input_gains_tenths_db: std::collections::BTreeMap::new(),
             panes: Vec::new(),
             focused_pane: 0,
+            pane_row_break: None,
             kept_manifest: KeptManifest::default(),
             kept_manifest_said: false,
             widgets: Vec::new(),
@@ -1175,6 +1180,9 @@ impl SceneSet {
             });
         if laid_out {
             self.panes = manifest.panes.clone();
+            self.pane_row_break = manifest
+                .pane_row_break
+                .filter(|at| (1..=self.panes.len()).contains(at));
             self.focused_pane = manifest.focused_pane.unwrap_or(0).min(self.panes.len() - 1);
         }
         // Nothing named: the set opens on the tab it was left on.
@@ -1497,6 +1505,20 @@ impl SceneSet {
         self.select(next)
     }
 
+    /// Move a score with its editor and pad. Prebakes stay pinned after the scores.
+    pub(crate) fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from.max(to) >= self.score_count() {
+            return false;
+        }
+        let current = self.current().id;
+        let tab = self.scenes.remove(from);
+        self.scenes.insert(to, tab);
+        self.current = self
+            .index_of(current)
+            .expect("moving a tab keeps every scene");
+        true
+    }
+
     /// A new scene with `source` in `language`, written to disk, placed
     /// after the current one and selected. Its file name is the first
     /// `scene N` that no open scene and no file in the folder uses, since a
@@ -1728,7 +1750,12 @@ impl SceneSet {
     /// One pane is not a layout - it is what every set opens as - so it
     /// is remembered as nothing at all, and a pane on a prebake tab or a
     /// tape names no file and is not remembered either.
-    pub fn set_panes(&mut self, panes: &[SceneId], focused: usize) -> bool {
+    pub fn set_panes(
+        &mut self,
+        panes: &[SceneId],
+        focused: usize,
+        row_break: Option<usize>,
+    ) -> bool {
         let names: Vec<String> = panes
             .iter()
             .filter_map(|id| self.get(*id))
@@ -1741,7 +1768,10 @@ impl SceneSet {
             Vec::new()
         };
         let focused = focused.min(names.len().saturating_sub(1));
-        let changed = names != self.panes || focused != self.focused_pane;
+        let row_break = row_break.filter(|at| (1..=names.len()).contains(at));
+        let changed =
+            names != self.panes || focused != self.focused_pane || row_break != self.pane_row_break;
+        self.pane_row_break = row_break;
         self.panes = names;
         self.focused_pane = focused;
         changed
@@ -1749,7 +1779,7 @@ impl SceneSet {
 
     /// The layout to open with: the scene for each pane, and which pane
     /// has the caret. Empty for a set that was left in one pane.
-    pub fn pane_layout(&self) -> (Vec<SceneId>, usize) {
+    pub fn pane_layout(&self) -> (Vec<SceneId>, usize, Option<usize>) {
         let ids: Vec<SceneId> = self
             .panes
             .iter()
@@ -1761,10 +1791,10 @@ impl SceneSet {
             })
             .collect();
         if ids.len() != self.panes.len() || ids.len() < 2 {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, None);
         }
         let focused = self.focused_pane.min(ids.len() - 1);
-        (ids, focused)
+        (ids, focused, self.pane_row_break)
     }
 
     /// Give every scene an id from `from` on, so a set opened in place of
@@ -2053,6 +2083,7 @@ impl SceneSet {
                 .map(Scene::file_name),
             panes: self.panes.clone(),
             focused_pane: (!self.panes.is_empty()).then_some(self.focused_pane),
+            pane_row_break: self.pane_row_break,
             prebake: (!self.local_prebake.is_empty()).then(|| self.local_prebake.clone()),
             limiter: self.limiter.stored(),
             master_gain_tenths_db: self.master_gain_tenths_db,

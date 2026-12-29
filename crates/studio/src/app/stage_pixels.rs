@@ -167,11 +167,15 @@ impl App {
 
     /// Floating sheets and inline pictures are explicit exclusions even on
     /// themes that give them the same background as the editor.
-    pub(super) fn stage_exclusions(&self, maps: &[Option<ScreenMap>]) -> Vec<Rect> {
+    pub(super) fn stage_exclusions(
+        &self,
+        regions: &StudioRegions,
+        maps: &[Option<ScreenMap>],
+    ) -> Vec<Rect> {
         let mut covered = Vec::new();
         for (index, map) in maps.iter().enumerate() {
             let Some(map) = map else { continue };
-            let area = self.regions.panes[index].editor;
+            let area = regions.panes[index].editor;
             for row in map.rows() {
                 if let super::super::editor::ScreenRow::Virtual(row) = row {
                     covered.push(Rect::new(area.x, row.screen_y, area.width, 1));
@@ -184,7 +188,7 @@ impl App {
                 covered.push(geometry.area);
             }
         }
-        if self.regions.sidebar.is_empty()
+        if regions.sidebar.is_empty()
             && let Some((area, _)) = self
                 .set_panel
                 .as_ref()
@@ -221,7 +225,11 @@ impl App {
     /// whole editor area of the pane showing the audible scene. They go
     /// under the score as the stage (`paint_stage`): over Hydra, under the
     /// text, at the editor's opacity. Their inline twins take rows instead.
-    pub(super) fn stage_pictures(&self) -> Vec<(Rect, Buffer)> {
+    pub(super) fn stage_pictures(
+        &self,
+        panes: &Panes,
+        regions: &StudioRegions,
+    ) -> Vec<(Rect, Buffer)> {
         if !super::super::settings::animation() {
             return Vec::new();
         }
@@ -229,13 +237,10 @@ impl App {
             return Vec::new();
         };
         let mut pictures = Vec::new();
-        for (index, pane) in self.panes.iter().enumerate() {
+        for (pane, region) in panes.iter().zip(&regions.panes) {
             if Some(pane.scene) != self.audible_scene {
                 continue;
             }
-            let Some(region) = self.regions.panes.get(index) else {
-                continue;
-            };
             let area = region.editor;
             if area.width == 0 || area.height == 0 {
                 continue;
@@ -504,7 +509,8 @@ mod tests {
                     sides: Vec::new(),
                 }
             ));
-            let (buffers, images) = graphics::capture_images(|| app.stage_pictures());
+            let (buffers, images) =
+                graphics::capture_images(|| app.stage_pictures(&app.panes, &app.regions));
             assert_eq!(
                 buffers.len(),
                 1,
@@ -574,7 +580,7 @@ mod tests {
                 ..VizPanel::default()
             });
             let maps = [Some(map)];
-            let covered = app.stage_exclusions(&maps);
+            let covered = app.stage_exclusions(&app.regions, &maps);
             for row in maps.iter().flatten().flat_map(|map| map.rows()) {
                 if let crate::editor::ScreenRow::Virtual(row) = row {
                     assert!(covered.contains(&Rect::new(area.x, row.screen_y, area.width, 1)));
@@ -614,6 +620,14 @@ mod tests {
                 )
             );
             assert!(covered.contains(&VizPanel::add_sheet_geometry(app.frame).unwrap().0));
+
+            app.open_pane();
+            app.regions = app.regions_for(app.frame, app.panes.grid());
+            app.begin_pane_swap();
+            let (preview, regions) = app.pane_preview().expect("swap preview");
+            let (_, images) = graphics::capture_images(|| app.stage_pictures(&preview, &regions));
+            assert_eq!(images[0].area, regions.panes[1].editor);
+            assert_ne!(images[0].area, app.regions.panes[0].editor);
         }
 
         /// A stage painter with nothing to draw yet leaves its picture blank: no
@@ -635,7 +649,7 @@ mod tests {
             app.audible_scene = Some(app.scenes.current().id);
             app.visual
                 .install_layout(visual_layout("s(\"bd\").scope().pianoroll()", 1).unwrap());
-            let pictures = app.stage_pictures();
+            let pictures = app.stage_pictures(&app.panes, &app.regions);
             assert_eq!(pictures.len(), 2, "both painters are on the stage");
             for (_, picture) in pictures {
                 let written: String = picture

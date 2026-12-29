@@ -7,6 +7,9 @@
 
 use super::*;
 
+mod dock;
+pub(super) use dock::DockTarget;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct HorizontalScrollbarGrab {
     offset: usize,
@@ -43,6 +46,8 @@ const PANE_STEP_ROWS: u16 = 2;
 /// that gains or loses a pane starts even and unzoomed.
 pub(super) struct Panes {
     list: Vec<Pane>,
+    /// A docked layout can have a different number of panes in each row.
+    row_break: Option<usize>,
     focused: usize,
     playing: Option<usize>,
     shares: view::PaneShares,
@@ -56,6 +61,7 @@ impl Panes {
     pub(super) fn single(scene: SceneId) -> Self {
         Self {
             list: vec![Pane::on(scene)],
+            row_break: None,
             focused: 0,
             playing: None,
             shares: view::PaneShares::EVEN,
@@ -68,6 +74,7 @@ impl Panes {
     pub(super) fn grid(&self) -> view::PaneGrid {
         view::PaneGrid {
             count: self.list.len(),
+            row_break: self.row_break,
             focused: self.focused,
             zoomed: self.zoomed,
             shares: self.shares,
@@ -81,6 +88,7 @@ impl Panes {
 
     /// A grid that gained or lost a pane starts even and unzoomed.
     fn reshaped(&mut self) {
+        self.row_break = None;
         self.shares = view::PaneShares::EVEN;
         self.zoomed = false;
     }
@@ -142,9 +150,26 @@ impl Panes {
     }
 
     fn push(&mut self, scene: SceneId) -> usize {
-        self.list.push(Pane::on(scene));
+        self.insert(self.len(), scene);
+        self.len() - 1
+    }
+
+    /// A new neighbour does not take the caret or the playing marker.
+    pub(super) fn insert(&mut self, index: usize, scene: SceneId) {
+        if self.len() >= self.cap || self.shows(scene) {
+            return;
+        }
+        let index = index.min(self.len());
+        self.list.insert(index, Pane::on(scene));
+        if self.focused >= index {
+            self.focused += 1;
+        }
+        if let Some(playing) = &mut self.playing
+            && *playing >= index
+        {
+            *playing += 1;
+        }
         self.reshaped();
-        self.list.len() - 1
     }
 
     /// Back to the first pane alone. Its scene stays.
@@ -160,7 +185,7 @@ impl Panes {
     /// Close pane `index`, never the last one. The caret and the playing
     /// pane move with the panes after it; a closed focused pane hands the
     /// caret to the pane that takes its place.
-    fn remove(&mut self, index: usize) {
+    pub(super) fn remove(&mut self, index: usize) {
         if self.list.len() < 2 || index >= self.list.len() {
             return;
         }
@@ -198,14 +223,36 @@ impl Panes {
 /// span as it was.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PaneBorder {
-    /// Between two neighbours of a row, along the first column of `right`.
+    /// Between neighbours. Keep the grabbed column under the pointer.
     Column {
         left: usize,
         right: usize,
         span: Rect,
+        grab: u16,
     },
     /// Between the two rows, along the titles of the bottom row.
     Row { span: Rect },
+}
+
+/// The arrows follow one divider while the pointer rests there, then dim
+/// over two seconds after it leaves. The divider rule remains visible.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct DividerHover {
+    pane: usize,
+    area: Rect,
+    left_at: Option<Instant>,
+}
+
+const DIVIDER_FADE: Duration = Duration::from_secs(2);
+
+impl DividerHover {
+    fn strength(self, now: Instant) -> f32 {
+        self.left_at.map_or(1.0, |left_at| {
+            1.0 - (now.saturating_duration_since(left_at).as_secs_f32()
+                / DIVIDER_FADE.as_secs_f32())
+            .min(1.0)
+        })
+    }
 }
 
 impl std::ops::Index<usize> for Panes {
@@ -294,32 +341,27 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// A press on a pane's title, which only focuses the pane. Returns true
+    /// A press on a pane's title focuses it and can start a dock drag. Returns true
     /// when it took the press.
     pub(super) fn click_pane_title(&mut self, x: u16, y: u16) -> bool {
         if let Some(pane) = self.pane_at(x, y)
             && within(self.regions.panes[pane].title, x, y)
         {
-            // A title focuses its pane and nothing else. Claim it
-            // before an unfocused pane forwards its first click to
+            // Claim it before an unfocused pane forwards its first click to
             // the editor, where Shift extends a selection.
             if pane != self.panes.focused() {
                 self.focus_pane(pane);
             }
             self.disarm_slider();
-            self.pointer = Some(Pointer::Panel);
+            self.grab_pane_title(pane, x, y);
             self.dirty_frame = true;
             return true;
         }
         false
     }
 
-    /// A press on a pane that does not hold the caret gives it the caret,
-    /// and - off its sliders, its timeline, its vertical scrollbar and its
-    /// minimap - goes on to its editor. Returns true when the press went to
-    /// the editor. Returns false when it was not on such a pane, or was on
-    /// one of those controls: the pane has the caret then, and the press is
-    /// left to the checks that follow.
+    /// Focus the pane on the first press. Forward it to the editor unless
+    /// a slider, timeline or minimap still needs to handle it.
     pub(super) fn click_unfocused_pane(
         &mut self,
         mouse: MouseEvent,
@@ -338,7 +380,6 @@ impl App {
             self.panes[index].last_map = map;
             if self.slider_at(x, y).is_none()
                 && !within(self.regions.panes[index].timeline, x, y)
-                && !self.vertical_scrollbar_at(index, x, y)
                 && !within(self.regions.panes[index].minimap, x, y)
             {
                 self.forward_mouse_to_editor(mouse)?;
@@ -440,7 +481,7 @@ impl App {
             // right here the way Ctrl+N then Ctrl+E would.
             None => {
                 if self.in_collab_view() {
-                    self.new_pane();
+                    self.add_shared_pane();
                     return;
                 }
                 let language = self.scenes.current().language();
@@ -460,7 +501,7 @@ impl App {
         let pane = self.panes.push(scene);
         self.focus_pane(pane);
         self.save_manifest_soon();
-        let hop = self.shortcut_or_menu(BindAction::HopPane, "View > Switch pane");
+        let hop = self.shortcut_or_menu(BindAction::HopPane, "View > Next pane");
         let close = self.shortcut_or_menu(BindAction::Split, "View > Close this pane");
         self.status = if made {
             format!(
@@ -485,12 +526,16 @@ impl App {
     /// Close the focused pane. Its scene stays in the set and keeps
     /// playing if it was; the pane after it takes the caret.
     pub(super) fn close_pane(&mut self) {
+        self.close_pane_at(self.panes.focused());
+    }
+
+    pub(super) fn close_pane_at(&mut self, index: usize) {
         if self.panes.len() < 2 {
             self.status = "one pane - nothing to close".into();
             self.dirty_frame = true;
             return;
         }
-        self.panes.remove(self.panes.focused());
+        self.panes.remove(index);
         self.focus_pane(self.panes.focused());
         self.save_manifest_soon();
         self.status = match self.panes.len() {
@@ -501,7 +546,7 @@ impl App {
 
     /// Where the panes stand in the room the last frame gave them, as if
     /// none were zoomed: what the caret moves through and a resize acts on.
-    fn unzoomed_panes(&self) -> view::PaneAreas {
+    pub(super) fn unzoomed_panes(&self) -> view::PaneAreas {
         view::pane_areas(
             self.regions.pane_body,
             view::PaneGrid {
@@ -563,7 +608,7 @@ impl App {
     }
 
     /// Why the focused pane's borders cannot move now, if they cannot.
-    fn pane_resize_refusal(&self, laid: &view::PaneAreas) -> Option<String> {
+    pub(super) fn pane_resize_refusal(&self, laid: &view::PaneAreas) -> Option<String> {
         if self.panes.len() < 2 {
             Some("one pane - nothing to resize".into())
         } else if self.panes.zoomed {
@@ -671,13 +716,10 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// The border a press at a point would move. Every pane must be on
-    /// screen, so the drag moves what the reader sees: the first column of
-    /// a pane with a neighbour on its left moves the border between them,
-    /// and a title in the bottom row moves the border between the rows.
+    /// A press can only take a border from the current grid.
     pub(super) fn pane_border_at(&self, x: u16, y: u16) -> Option<PaneBorder> {
         let regions = &self.regions;
-        if self.panes.len() < 2 || regions.hidden_panes > 0 {
+        if self.panes.len() != regions.pane_count || !regions.can_resize_panes() {
             return None;
         }
         let shown = &regions.panes[..self.panes.len().min(regions.panes.len())];
@@ -685,7 +727,7 @@ impl App {
             .iter()
             .enumerate()
             .find(|(_, pane)| within(pane.area, x, y))?;
-        if x == pane.area.x
+        if within(pane.divider(), x, y)
             && let Some(left) = shown
                 .iter()
                 .position(|other| other.area.right() == pane.area.x && other.area.y == pane.area.y)
@@ -694,6 +736,7 @@ impl App {
             return Some(PaneBorder::Column {
                 left,
                 right: index,
+                grab: x - pane.area.x,
                 span: Rect::new(
                     there.x,
                     there.y,
@@ -702,9 +745,148 @@ impl App {
                 ),
             });
         }
-        (pane.area.y > regions.pane_body.y && within(pane.title, x, y)).then_some(PaneBorder::Row {
+        within(regions.row_resize_handle(pane), x, y).then_some(PaneBorder::Row {
             span: regions.pane_body,
         })
+    }
+
+    pub(super) fn track_pane_divider_hover(&mut self, x: u16, y: u16, now: Instant) {
+        let column = match self.pane_border_at(x, y) {
+            Some(PaneBorder::Column { right, .. }) => Some(DividerHover {
+                pane: right,
+                area: self.regions.panes[right].divider(),
+                left_at: None,
+            }),
+            _ => None,
+        };
+        let row = self.regions.pane_at(x, y).and_then(|pane| {
+            let area = self.regions.row_border(&self.regions.panes[pane]);
+            within(area, x, y).then_some(DividerHover {
+                pane,
+                area,
+                left_at: None,
+            })
+        });
+        let animation = self.ui_settings.animation;
+        self.dirty_frame |=
+            Self::set_grip_hover(&mut self.pane_divider_hover, column, now, animation)
+                | Self::set_grip_hover(&mut self.pane_row_hover, row, now, animation);
+    }
+
+    fn set_grip_hover(
+        slot: &mut Option<DividerHover>,
+        over: Option<DividerHover>,
+        now: Instant,
+        animation: bool,
+    ) -> bool {
+        match over {
+            Some(hover) if *slot != Some(hover) => {
+                *slot = Some(hover);
+                true
+            }
+            None if !animation && slot.is_some() => {
+                *slot = None;
+                true
+            }
+            None if slot.as_ref().is_some_and(|hover| hover.left_at.is_none()) => {
+                slot.as_mut().expect("hover").left_at = Some(now);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn pane_divider_strengths(&self, now: Instant) -> [f32; view::MAX_PANES] {
+        let mut strengths = [0.0; view::MAX_PANES];
+        if self.panes.len() != self.regions.pane_count || !self.regions.can_resize_panes() {
+            return strengths;
+        }
+        if matches!(self.pane_keys, Some(tabs::PaneKeys::Resize)) {
+            for (index, pane) in self.regions.panes.iter().take(self.panes.len()).enumerate() {
+                if !pane.divider().is_empty() {
+                    strengths[index] = 1.0;
+                }
+            }
+        }
+        if let Some(Pointer::PaneBorder(PaneBorder::Column { right, .. })) = &self.pointer {
+            strengths[*right] = 1.0;
+        }
+        if let Some(hover) = self.pane_divider_hover
+            && self.regions.panes[hover.pane].divider() == hover.area
+        {
+            strengths[hover.pane] = strengths[hover.pane].max(hover.strength(now));
+        }
+        strengths
+    }
+
+    pub(super) fn pane_row_strengths(&self, now: Instant) -> [f32; view::MAX_PANES] {
+        let mut strengths = [0.0; view::MAX_PANES];
+        if self.panes.len() != self.regions.pane_count || !self.regions.can_resize_panes() {
+            return strengths;
+        }
+        if matches!(self.pane_keys, Some(tabs::PaneKeys::Resize))
+            || matches!(
+                &self.pointer,
+                Some(Pointer::PaneBorder(PaneBorder::Row { .. }))
+            )
+        {
+            for (index, pane) in self.regions.panes.iter().take(self.panes.len()).enumerate() {
+                if !self.regions.row_border(pane).is_empty() {
+                    strengths[index] = 1.0;
+                }
+            }
+        }
+        if let Some(hover) = self.pane_row_hover
+            && self.regions.row_border(&self.regions.panes[hover.pane]) == hover.area
+        {
+            strengths[hover.pane] = strengths[hover.pane].max(hover.strength(now));
+        }
+        strengths
+    }
+
+    /// Keep drawing while the arrows fade, and clear a hover on an old grid.
+    pub(super) fn advance_pane_divider_hover(&mut self, now: Instant) -> bool {
+        let column_area = self
+            .pane_divider_hover
+            .map(|hover| self.regions.panes[hover.pane].divider());
+        let row_area = self
+            .pane_row_hover
+            .map(|hover| self.regions.row_border(&self.regions.panes[hover.pane]));
+        let (column_fading, column_expired) = Self::advance_grip_hover(
+            &mut self.pane_divider_hover,
+            column_area,
+            now,
+            self.ui_settings.animation,
+        );
+        let (row_fading, row_expired) = Self::advance_grip_hover(
+            &mut self.pane_row_hover,
+            row_area,
+            now,
+            self.ui_settings.animation,
+        );
+        self.dirty_frame |= column_expired || row_expired;
+        column_fading || row_fading
+    }
+
+    fn advance_grip_hover(
+        slot: &mut Option<DividerHover>,
+        current: Option<Rect>,
+        now: Instant,
+        animation: bool,
+    ) -> (bool, bool) {
+        let Some(hover) = *slot else {
+            return (false, false);
+        };
+        if current != Some(hover.area)
+            || (!animation && hover.left_at.is_some())
+            || hover
+                .left_at
+                .is_some_and(|left_at| now.saturating_duration_since(left_at) >= DIVIDER_FADE)
+        {
+            *slot = None;
+            return (false, true);
+        }
+        (hover.left_at.is_some(), false)
     }
 
     /// A press on a pane border takes hold of it. A title in the bottom row
@@ -732,8 +914,13 @@ impl App {
     pub(super) fn drag_pane_border(&mut self, border: PaneBorder, x: u16, y: u16) {
         let laid = self.unzoomed_panes();
         let moved = match border {
-            PaneBorder::Column { left, right, span } => {
-                let cells = x.saturating_sub(span.x);
+            PaneBorder::Column {
+                left,
+                right,
+                span,
+                grab,
+            } => {
+                let cells = x.saturating_sub(grab).saturating_sub(span.x);
                 cells != laid.areas[left].width
                     && self
                         .panes
@@ -755,8 +942,20 @@ impl App {
     /// After the set changed shape, keep every pane on a scene that exists
     /// and never show one scene twice.
     pub(super) fn reconcile_panes(&mut self) {
+        self.cancel_pane_keys();
+        if matches!(
+            self.pointer,
+            Some(Pointer::Tab(_) | Pointer::PaneBorder(_) | Pointer::Close(_))
+        ) {
+            self.end_pointer_gesture();
+        }
         self.close_smart_action_on_scene_change();
         let fallback = self.scenes.current().id;
+        if let Some(index) = self.panes.playing()
+            && self.scenes.get(self.panes[index].scene).is_none()
+        {
+            self.panes.playing = None;
+        }
         for pane in &mut self.panes {
             if self.scenes.get(pane.scene).is_none() {
                 pane.scene = fallback;
@@ -775,8 +974,11 @@ impl App {
         if self.replay_view.is_some() {
             return;
         }
-        self.scenes
-            .set_panes(&self.panes.scenes(), self.panes.focused());
+        self.scenes.set_panes(
+            &self.panes.scenes(),
+            self.panes.focused(),
+            self.panes.row_break,
+        );
     }
 
     /// Open the panes the set was left in: the scores, left to right, and
@@ -789,7 +991,7 @@ impl App {
         if self.replay_view.is_some() {
             return;
         }
-        let (scenes, focused) = self.scenes.pane_layout();
+        let (scenes, focused, row_break) = self.scenes.pane_layout();
         if scenes.len() < 2 {
             return;
         }
@@ -797,6 +999,7 @@ impl App {
         let list: Vec<Pane> = scenes.into_iter().take(cap).map(Pane::on).collect();
         self.panes = Panes {
             focused: focused.min(list.len() - 1),
+            row_break: row_break.filter(|&at| at <= list.len()),
             list,
             playing: None,
             shares: view::PaneShares::EVEN,
@@ -868,34 +1071,28 @@ impl App {
             .filter(|&pane| pane < self.panes.len())
     }
 
-    pub(super) fn vertical_scrollbar_at(&self, pane: usize, x: u16, y: u16) -> bool {
-        if !self.ui_settings.show_scrollbars {
-            return false;
+    /// A shared rule scrolls only while its handle is visible.
+    pub(super) fn vertical_scrollbar_at(&self, x: u16, y: u16) -> Option<usize> {
+        if !self.ui_settings.show_scrollbars
+            || (self.regions.reference_overlays && within(self.regions.reference, x, y))
+        {
+            return None;
         }
-        let Some(region) = self.regions.panes.get(pane) else {
-            return false;
-        };
-        let Some(scene) = self
+        let index = self
+            .regions
             .panes
-            .get(pane)
-            .and_then(|pane| self.scenes.get(pane.scene))
-        else {
-            return false;
-        };
-        let (_, page, total) = scene.editor.scroll_extent();
-        total > page && within(region.scrollbar, x, y)
-    }
-
-    /// A press on the focused pane's vertical scrollbar brings the page to
-    /// where the pointer is along the bar and grabs the bar, and the drag
-    /// that follows keeps it. Returns true when it took the press.
-    pub(super) fn press_vertical_scrollbar(&mut self, x: u16, y: u16) -> bool {
-        if self.vertical_scrollbar_at(self.panes.focused(), x, y) {
-            self.press_scrollbar(y);
-            self.pointer = Some(Pointer::Scrollbar);
-            return true;
+            .iter()
+            .position(|region| within(region.scrollbar, x, y))?;
+        if !self.regions.sidebar_hidden
+            && let Some(panel) = &self.set_panel
+            && SetPanel::docked_parts(self.regions.sidebar, panel.on_right).is_none()
+            && panel.contains(self.regions.sidebar, self.frame, x, y)
+        {
+            return None;
         }
-        false
+        let scene = self.scenes.get(self.panes.get(index)?.scene)?;
+        let (_, page, total) = scene.editor.scroll_extent();
+        (total > page).then_some(index)
     }
 
     /// A press on a pane's horizontal scrollbar focuses the pane and grabs
@@ -1182,25 +1379,13 @@ pub(super) fn reserve_horizontal_scrollbar(
     numbered: bool,
     show_scrollbars: bool,
 ) {
-    // Measure without resizing: temporarily adding a row on every frame
-    // reveals the caret again and undoes the user's mouse scroll.
-    let provisional = view::source_grid(editor, region.editor, numbered);
-    if show_scrollbars
-        && editor
-            .horizontal_scroll_extent_for(usize::from(provisional.width))
-            .is_some()
-        && region.editor.height > 1
+    if let Some((bar, _)) =
+        view::split_horizontal_scrollbar(editor, &mut region.editor, numbered, show_scrollbars)
     {
-        region.horizontal_scrollbar = Rect::new(
-            region.editor.x,
-            region.editor.bottom() - 1,
-            region.editor.width,
-            1,
-        );
-        region.editor.height -= 1;
+        region.horizontal_scrollbar = bar;
     }
     let grid = view::source_grid(editor, region.editor, numbered);
-    editor.set_view_size(usize::from(grid.width), usize::from(grid.height));
+    editor.resize_pane(grid);
 }
 
 #[cfg(test)]
@@ -1470,13 +1655,13 @@ mod tests {
             let ids: Vec<_> = app.scenes.scenes().iter().map(|scene| scene.id).collect();
             let click = |app: &mut App, index: usize| {
                 let chip = view::scene_strip_hits(app.regions.scenes, &app.scene_chips())[index];
-                app.handle_mouse(MouseEvent::new(
+                for kind in [
                     MouseEventKind::Down(MouseButton::Left),
-                    chip.x,
-                    chip.y,
-                    KeyModifiers::NONE,
-                ))
-                .unwrap();
+                    MouseEventKind::Up(MouseButton::Left),
+                ] {
+                    app.handle_mouse(MouseEvent::new(kind, chip.x, chip.y, KeyModifiers::NONE))
+                        .unwrap();
+                }
             };
             // Left pane on the third scene, right pane on the fifth, then
             // the fourth.
@@ -1704,7 +1889,9 @@ mod tests {
             assert!(!layout.panes[0].editor.is_empty());
             assert!(!layout.panes[1].editor.is_empty());
             assert_eq!(
-                layout.panes[0].editor.width + layout.panes[1].editor.width,
+                layout.panes[0].editor.width
+                    + layout.panes[1].divider().width
+                    + layout.panes[1].editor.width,
                 app.frame.width,
                 "the two panes still share the whole stage"
             );
@@ -1921,6 +2108,89 @@ mod tests {
             assert_eq!(app.regions.hidden_panes, 0);
         }
 
+        /// The resize cue follows the pointer and ends after its fade.
+        #[test]
+        fn divider_arrows_follow_hover_and_fade() {
+            use crate::app::tests::support::mouse;
+            use ratatui::{Terminal, backend::TestBackend};
+
+            fn paint(app: &mut App, terminal: &mut Terminal<TestBackend>) {
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).expect("frame paints"))
+                    .expect("draw");
+            }
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.new_scene(false);
+            app.select_scene(0);
+            let mut terminal = Terminal::new(TestBackend::new(120, 32)).expect("terminal");
+            paint(&mut app, &mut terminal);
+            app.open_pane();
+            paint(&mut app, &mut terminal);
+            let grip = app.regions.panes[1].divider();
+            let y = grip.y + grip.height / 2;
+            let symbols = |terminal: &Terminal<TestBackend>| {
+                let buffer = terminal.backend().buffer();
+                (
+                    buffer[(grip.x, y)].symbol().to_owned(),
+                    buffer[(grip.x + 1, y)].symbol().to_owned(),
+                    buffer[(grip.x + 2, y)].symbol().to_owned(),
+                )
+            };
+            assert_eq!(symbols(&terminal), (" ".into(), "│".into(), " ".into()));
+
+            mouse(&mut app, MouseEventKind::Moved, grip.x, y);
+            paint(&mut app, &mut terminal);
+            assert_eq!(symbols(&terminal).0, crate::terminal::symbol("‹"));
+            assert_eq!(symbols(&terminal).2, crate::terminal::symbol("›"));
+
+            mouse(&mut app, MouseEventKind::Moved, grip.right(), y);
+            let left_at = app
+                .pane_divider_hover
+                .expect("hover fading")
+                .left_at
+                .expect("left");
+            assert!(app.advance_pane_divider_hover(left_at + Duration::from_secs(1)));
+            assert!(!app.advance_pane_divider_hover(left_at + super::super::DIVIDER_FADE));
+            paint(&mut app, &mut terminal);
+            assert_eq!(symbols(&terminal), (" ".into(), "│".into(), " ".into()));
+
+            app.begin_pane_resize();
+            paint(&mut app, &mut terminal);
+            assert_eq!(symbols(&terminal).0, crate::terminal::symbol("‹"));
+
+            app.cancel_pane_keys();
+            app.open_pane();
+            paint(&mut app, &mut terminal);
+            let title = app.regions.panes[2].title;
+            let x = title.right() - 2;
+            assert_eq!(terminal.backend().buffer()[(x, title.y)].symbol(), " ");
+            mouse(&mut app, MouseEventKind::Moved, x, title.y);
+            paint(&mut app, &mut terminal);
+            assert_eq!(
+                terminal.backend().buffer()[(x, title.y)].symbol(),
+                crate::terminal::symbol("▼")
+            );
+            mouse(&mut app, MouseEventKind::Moved, x, title.y + 1);
+            let left_at = app
+                .pane_row_hover
+                .expect("row fading")
+                .left_at
+                .expect("left");
+            assert!(app.advance_pane_divider_hover(left_at + Duration::from_secs(1)));
+            assert!(!app.advance_pane_divider_hover(left_at + super::super::DIVIDER_FADE));
+            paint(&mut app, &mut terminal);
+            assert_eq!(terminal.backend().buffer()[(x, title.y)].symbol(), " ");
+            app.begin_pane_resize();
+            paint(&mut app, &mut terminal);
+            assert_eq!(
+                terminal.backend().buffer()[(x, title.y)].symbol(),
+                crate::terminal::symbol("▼")
+            );
+        }
+
         /// A pane's left edge drags the border with its neighbour, and a
         /// title in the bottom row drags the border between the rows. A
         /// click on a border moves nothing.
@@ -1946,12 +2216,18 @@ mod tests {
             paint(&mut app);
             let left = app.regions.panes[0].area;
             let edge = app.regions.panes[1].area;
-            let (x, y) = (edge.x, edge.y + 5);
-            assert_eq!(app.pointer_shape_at(x, y), "ew-resize");
-            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
-            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
-            assert_eq!(app.panes.grid().shares, view::PaneShares::EVEN);
+            let y = edge.y + 5;
+            for x in edge.x..edge.x + 3 {
+                assert_eq!(app.pointer_shape_at(x, y), "ew-resize");
+                mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+                mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+                assert_eq!(app.panes.grid().shares, view::PaneShares::EVEN);
+            }
+            assert!(app.pane_border_at(edge.x - 1, y).is_none());
+            assert!(app.pane_border_at(edge.x + 3, y).is_none());
 
+            // Hold the far side of the grip. Only pointer travel counts.
+            let x = edge.x + 2;
             mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
             mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 6, 0);
             mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 10, 0);
@@ -1960,28 +2236,51 @@ mod tests {
             assert_eq!(app.regions.panes[1].area.x, edge.x + 10);
 
             let title = app.regions.panes[2].title;
-            assert_eq!(app.pointer_shape_at(title.x + 3, title.y), "ns-resize");
+            let grip_x = title.right() - 2;
+            assert_eq!(app.pointer_shape_at(title.x + 3, title.y), "grab");
+            assert_eq!(app.pointer_shape_at(grip_x, title.y), "ns-resize");
             mouse(
                 &mut app,
                 MouseEventKind::Down(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Drag(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y - 4,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Up(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y - 4,
             );
             paint(&mut app);
             assert_eq!(app.panes.focused(), 2, "the title focused its pane");
             assert_eq!(app.regions.panes[0].area.height, left.height - 4);
+
+            // At the smallest height the grip must still let the player
+            // drag the lower row open again.
+            let title = app.regions.panes[2].title;
+            let x = title.right() - 2;
+            let bottom = app.regions.pane_body.bottom() - 1;
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                x,
+                title.y,
+            );
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, bottom);
+            paint(&mut app);
+            let title = app.regions.panes[2].title;
+            assert!(title.y > left.bottom());
+            assert_eq!(app.pointer_shape_at(x, title.y), "ns-resize");
+            mouse(&mut app, MouseEventKind::Moved, x, title.y);
+            paint(&mut app);
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(x, title.y)].symbol(), crate::terminal::symbol("▼"));
         }
 
         /// Dragging a border away and back to its starting cell inside one
@@ -2029,22 +2328,23 @@ mod tests {
             assert_eq!(app.regions.panes[1].area.x, edge.x);
 
             let title = app.regions.panes[2].title;
+            let grip_x = title.right() - 2;
             mouse(
                 &mut app,
                 MouseEventKind::Down(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Drag(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y - 4,
             );
             mouse(
                 &mut app,
                 MouseEventKind::Up(MouseButton::Left),
-                title.x + 3,
+                grip_x,
                 title.y,
             );
             paint(&mut app);
@@ -2063,9 +2363,10 @@ mod tests {
             let source = (0..200)
                 .map(|line| format!("// line {line}\n"))
                 .collect::<String>();
-            let right_scene = app.panes[1].scene;
-            app.scenes.get_mut(right_scene).expect("scene").editor =
-                Editor::new(&source).expect("editor");
+            for pane in &app.panes {
+                app.scenes.get_mut(pane.scene).expect("scene").editor =
+                    Editor::new(&source).expect("editor");
+            }
             let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30))
                 .expect("test terminal");
             let mut paint = |app: &mut App| {
@@ -2075,26 +2376,24 @@ mod tests {
             };
 
             app.ui_settings.minimap = false;
-            app.focus_pane(0);
-            paint(&mut app);
-            let bar = app.regions.panes[1].scrollbar;
-            assert!(!bar.is_empty());
-            assert!(app.vertical_scrollbar_at(1, bar.x, bar.bottom() - 1));
-            mouse(
-                &mut app,
-                MouseEventKind::Down(MouseButton::Left),
-                bar.x,
-                bar.bottom() - 1,
-            );
-            assert_eq!(app.panes.focused(), 1);
-            assert_eq!(app.pointer, Some(Pointer::Scrollbar));
-            assert!(app.editor().viewport().top_row > 0);
-            mouse(
-                &mut app,
-                MouseEventKind::Up(MouseButton::Left),
-                bar.x,
-                bar.bottom() - 1,
-            );
+            for index in 0..2 {
+                app.focus_pane(1 - index);
+                paint(&mut app);
+                let bar = app.regions.panes[index].scrollbar;
+                let y = bar.bottom() - 1;
+                if index == 0 {
+                    assert_eq!(bar.x, app.regions.panes[1].divider().x + 1);
+                    for x in [bar.x - 1, bar.x + 1] {
+                        assert_eq!(app.pointer_shape_at(x, y), "ew-resize");
+                    }
+                }
+                assert_eq!(app.pointer_shape_at(bar.x, y), "pointer");
+                mouse(&mut app, MouseEventKind::Down(MouseButton::Left), bar.x, y);
+                assert_eq!(app.panes.focused(), index);
+                assert_eq!(app.pointer, Some(Pointer::Scrollbar));
+                assert!(app.editor().viewport().top_row > 0);
+                mouse(&mut app, MouseEventKind::Up(MouseButton::Left), bar.x, y);
+            }
 
             let mut viewport = app.editor().viewport();
             viewport.top_row = 0;
@@ -2228,7 +2527,7 @@ mod tests {
 
             app.ui_settings.show_scrollbars = false;
             assert!(
-                !app.vertical_scrollbar_at(0, bar.x, bar.y),
+                app.vertical_scrollbar_at(bar.x, bar.y).is_none(),
                 "a hidden scrollbar is not an invisible mouse target"
             );
         }
@@ -2974,7 +3273,10 @@ mod tests {
             assert!(!selection.is_empty(), "a score drag is live");
 
             let bar = app.regions.panes[app.panes.focused()].scrollbar;
-            assert!(app.vertical_scrollbar_at(app.panes.focused(), bar.x, bar.y));
+            assert_eq!(
+                app.vertical_scrollbar_at(bar.x, bar.y),
+                Some(app.panes.focused())
+            );
             assert!(
                 bar.x >= score.x + score.width,
                 "the bar is right of the grid"

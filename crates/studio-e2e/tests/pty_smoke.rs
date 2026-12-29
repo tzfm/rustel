@@ -36,11 +36,11 @@ struct Terminal {
 
 impl Terminal {
     fn open(binary: &std::path::Path, rows: u16, cols: u16, cwd: &std::path::Path) -> Self {
-        Self::open_with_update_checks(binary, rows, cols, cwd, false)
+        Self::spawn(CommandBuilder::new(binary), rows, cols, cwd, false)
     }
 
-    fn open_with_update_checks(
-        binary: &std::path::Path,
+    fn spawn(
+        mut command: CommandBuilder,
         rows: u16,
         cols: u16,
         cwd: &std::path::Path,
@@ -55,7 +55,6 @@ impl Terminal {
                 pixel_height: 0,
             })
             .expect("a pseudo-terminal opens");
-        let mut command = CommandBuilder::new(binary);
         command.arg("studio");
         // The score is passed the way the CLI documents it - a file opens
         // with its folder as the set. Nothing opens implicitly from the
@@ -1112,6 +1111,30 @@ fn mouse_click_restores_editor_focus_and_places_the_caret() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_idle_studio_reflows_without_a_resize_signal() {
+    let binary = rustel_binary().expect("build `rustel` before the feature=pty suite");
+    let home = set_directory();
+    let mut command = CommandBuilder::new(binary);
+    // The terminal still reports its size, but sends the child no SIGWINCH.
+    command.set_controlling_tty(false);
+    let mut terminal = Terminal::spawn(command, 36, 120, home.path(), false);
+    assert!(terminal.wait_for(" ready", BOOT_BUDGET));
+    for (rows, cols) in [(30, 110), (24, 80)] {
+        terminal.resize(rows, cols);
+        let deadline = Instant::now() + REPAINT_BUDGET;
+        while !painted(&terminal.text()).1[usize::from(rows - 1)].contains("no output") {
+            assert!(
+                Instant::now() < deadline,
+                "footer did not move to row {rows} without input:\n{}",
+                terminal.diagnostics()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// The product starts under a terminal, paints a frame, survives a
 /// resize, and quits cleanly on Ctrl+Q twice - the whole smoke.
 #[test]
@@ -1244,7 +1267,7 @@ fn release_notice_appears_once_after_leaving_the_studio() {
         .as_secs();
     let cached = serde_json::json!({"checked_at": now, "latest_version": "99.0.0"}).to_string();
     std::fs::write(&cache, &cached).unwrap();
-    let mut terminal = Terminal::open_with_update_checks(&binary, 24, 80, home.path(), true);
+    let mut terminal = Terminal::spawn(CommandBuilder::new(binary), 24, 80, home.path(), true);
     assert!(
         terminal.wait_for(" ready", BOOT_BUDGET),
         "the studio did not load:\n{}",

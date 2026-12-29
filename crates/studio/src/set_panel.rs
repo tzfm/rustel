@@ -943,7 +943,7 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
         let bold = Style::default()
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD);
-        let (title, list, details, error, hint) =
+        let (title, list, details, error, hint, docked) =
             match SetPanel::docked_parts(self.sidebar, self.on_right) {
                 Some(parts) => {
                     // Docked, the panel stands on the theme's own ground, so a
@@ -964,6 +964,7 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
                         parts.details,
                         parts.error,
                         parts.hint,
+                        true,
                     )
                 }
                 None => {
@@ -982,7 +983,7 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
                     );
                     let error = Rect::new(list.x, details.bottom(), list.width, 1);
                     let hint = Rect::new(list.x, error.bottom(), list.width, 2);
-                    (title, list, details, error, hint)
+                    (title, list, details, error, hint, false)
                 }
             };
         let name = format!(" {} ", self.panel.set_name);
@@ -990,7 +991,7 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
             title.x,
             title.y,
             &name,
-            usize::from(title.width),
+            usize::from(title.width.saturating_sub(if docked { 3 } else { 0 })),
             if self.focused {
                 bold
             } else {

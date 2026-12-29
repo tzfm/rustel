@@ -149,6 +149,8 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
                 frame,
                 &layout,
                 StudioView {
+                    divider_grips: [0.0; view::MAX_PANES],
+                    row_grips: [0.0; view::MAX_PANES],
                     #[cfg(feature = "video")]
                     video_windows: Vec::new(),
                     show_scrollbars: true,
@@ -206,6 +208,8 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
                     panel: None,
                     scenes: &chips,
                     strip_mode: &SceneStripMode::Idle,
+                    tab_slide: None,
+                    pane_preview: false,
                     reference: None,
                     log: None,
                     jobs: None,
@@ -462,6 +466,8 @@ fn a_sheet_paints_over_a_visuals_dock() {
                 frame,
                 &layout,
                 StudioView {
+                    divider_grips: [0.0; view::MAX_PANES],
+                    row_grips: [0.0; view::MAX_PANES],
                     #[cfg(feature = "video")]
                     video_windows: Vec::new(),
                     show_scrollbars: true,
@@ -519,6 +525,8 @@ fn a_sheet_paints_over_a_visuals_dock() {
                     panel: None,
                     scenes: &[],
                     strip_mode: &SceneStripMode::Idle,
+                    tab_slide: None,
+                    pane_preview: false,
                     reference: None,
                     log: None,
                     jobs: None,

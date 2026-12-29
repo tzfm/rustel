@@ -226,20 +226,23 @@ impl Widget for ReferenceView<'_> {
                 Style::default().fg(theme.muted)
             }
         };
-        let (placed, hidden) = tab_layout(inner, self.panel.tab);
+        // Leave the right edge of the title row for the dock's hover close
+        // mark, including when the tabs need their overflow counter.
+        let title = Rect::new(inner.x, inner.y, inner.width.saturating_sub(2), 1);
+        let (placed, hidden) = tab_layout(title, self.panel.tab);
         for (tab, label, at) in &placed {
             buffer.set_stringn(
                 *at,
                 inner.y,
                 label,
-                usize::from(inner.right().saturating_sub(*at)),
+                usize::from(title.right().saturating_sub(*at)),
                 tab_style(self.panel.tab == *tab),
             );
         }
         // Count tabs hidden by the panel's width; Tab still reaches them.
         if hidden > 0 {
             let more = format!("+{hidden}");
-            let at = inner.right().saturating_sub(more.len() as u16);
+            let at = title.right().saturating_sub(more.len() as u16);
             buffer.set_stringn(
                 at,
                 inner.y,
@@ -248,8 +251,8 @@ impl Widget for ReferenceView<'_> {
                 Style::default().fg(theme.accent),
             );
         }
-        let hint = "Tab switches";
-        let hint_x = inner.right().saturating_sub(hint.len() as u16);
+        let hint = "Tab cycles";
+        let hint_x = title.right().saturating_sub(hint.len() as u16);
         // Keep the hint clear of the last visible label.
         let hint_floor = placed.last().map_or(inner.x, |(_, label, at)| {
             at + UnicodeWidthStr::width(*label) as u16 + 1

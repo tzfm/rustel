@@ -295,7 +295,7 @@ impl Widget for OutlineView<'_> {
             ),
             None => ("not run", Style::default().fg(theme.muted)),
         };
-        let x = parts.title.right().saturating_sub(word.len() as u16);
+        let x = parts.title.right().saturating_sub(word.len() as u16 + 3);
         if x > parts.title.x + 10 {
             buffer.set_stringn(x, parts.title.y, word, word.len(), style);
         }

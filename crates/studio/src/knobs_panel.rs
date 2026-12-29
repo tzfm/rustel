@@ -496,7 +496,7 @@ impl Widget for KnobsView<'_> {
             parts.title.x,
             parts.title.y,
             title,
-            usize::from(parts.title.width),
+            usize::from(parts.title.width.saturating_sub(3)),
             title_style,
         );
         let body = parts.body;
