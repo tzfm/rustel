@@ -127,7 +127,9 @@ pick a pane. Use the arrows or `hjkl` to pick an edge, or Space for the
 center. Press Enter to dock or Esc to cancel. In Vim mode, `<C-w>d` opens
 the same preview. To split the current pane, open a second tab first.
 
-Drag the vertical divider to resize columns. Drag the rightmost four cells
+Drag the vertical divider to resize columns. If the score on the left
+needs a scrollbar, its handle appears on the divider. Drag the line to
+scroll or either arrow beside it to resize. Drag the rightmost four cells
 of a lower pane's title to resize rows. Hover anywhere on that title to
 reveal the row grip. In View > Resize pane, Left and Right change the width.
 Up makes the row taller and Down makes it shorter. You can also use `hjkl`.

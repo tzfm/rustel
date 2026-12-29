@@ -93,6 +93,9 @@ impl App {
         if !within(self.regions.reference, x, y) {
             return None;
         }
+        if self.vertical_scrollbar_at(x, y).is_some() {
+            return Some(POINTER);
+        }
         use super::super::reference::{ReferenceMode, Tab};
         let inner = super::super::reference::inner_area(self.regions.reference);
         if super::super::reference::tab_at(inner, panel.tab, x, y).is_some() {
@@ -320,6 +323,9 @@ impl App {
         if let Some(shape) = self.reference_pointer_shape(x, y) {
             return shape;
         }
+        if self.vertical_scrollbar_at(x, y).is_some() {
+            return POINTER;
+        }
         // Below the reference and every sheet: the docked panels.
         if let Some(index) = self.viz_dock_at(x, y) {
             if self.viz_widget_at(index, x, y).is_some() {
@@ -401,7 +407,7 @@ impl App {
         }
         if let Some(index) = self.pane_at(x, y) {
             let pane = &self.regions.panes[index];
-            if within(pane.minimap, x, y) || self.vertical_scrollbar_at(index, x, y) {
+            if within(pane.minimap, x, y) {
                 return POINTER;
             }
             if within(pane.title, x, y) {

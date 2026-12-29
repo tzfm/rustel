@@ -360,12 +360,8 @@ impl App {
         false
     }
 
-    /// A press on a pane that does not hold the caret gives it the caret,
-    /// and - off its sliders, its timeline, its vertical scrollbar and its
-    /// minimap - goes on to its editor. Returns true when the press went to
-    /// the editor. Returns false when it was not on such a pane, or was on
-    /// one of those controls: the pane has the caret then, and the press is
-    /// left to the checks that follow.
+    /// Focus the pane on the first press. Forward it to the editor unless
+    /// a slider, timeline or minimap still needs to handle it.
     pub(super) fn click_unfocused_pane(
         &mut self,
         mouse: MouseEvent,
@@ -384,7 +380,6 @@ impl App {
             self.panes[index].last_map = map;
             if self.slider_at(x, y).is_none()
                 && !within(self.regions.panes[index].timeline, x, y)
-                && !self.vertical_scrollbar_at(index, x, y)
                 && !within(self.regions.panes[index].minimap, x, y)
             {
                 self.forward_mouse_to_editor(mouse)?;
@@ -1076,34 +1071,28 @@ impl App {
             .filter(|&pane| pane < self.panes.len())
     }
 
-    pub(super) fn vertical_scrollbar_at(&self, pane: usize, x: u16, y: u16) -> bool {
-        if !self.ui_settings.show_scrollbars {
-            return false;
+    /// A shared rule scrolls only while its handle is visible.
+    pub(super) fn vertical_scrollbar_at(&self, x: u16, y: u16) -> Option<usize> {
+        if !self.ui_settings.show_scrollbars
+            || (self.regions.reference_overlays && within(self.regions.reference, x, y))
+        {
+            return None;
         }
-        let Some(region) = self.regions.panes.get(pane) else {
-            return false;
-        };
-        let Some(scene) = self
+        let index = self
+            .regions
             .panes
-            .get(pane)
-            .and_then(|pane| self.scenes.get(pane.scene))
-        else {
-            return false;
-        };
-        let (_, page, total) = scene.editor.scroll_extent();
-        total > page && within(region.scrollbar, x, y)
-    }
-
-    /// A press on the focused pane's vertical scrollbar brings the page to
-    /// where the pointer is along the bar and grabs the bar, and the drag
-    /// that follows keeps it. Returns true when it took the press.
-    pub(super) fn press_vertical_scrollbar(&mut self, x: u16, y: u16) -> bool {
-        if self.vertical_scrollbar_at(self.panes.focused(), x, y) {
-            self.press_scrollbar(y);
-            self.pointer = Some(Pointer::Scrollbar);
-            return true;
+            .iter()
+            .position(|region| within(region.scrollbar, x, y))?;
+        if !self.regions.sidebar_hidden
+            && let Some(panel) = &self.set_panel
+            && SetPanel::docked_parts(self.regions.sidebar, panel.on_right).is_none()
+            && panel.contains(self.regions.sidebar, self.frame, x, y)
+        {
+            return None;
         }
-        false
+        let scene = self.scenes.get(self.panes.get(index)?.scene)?;
+        let (_, page, total) = scene.editor.scroll_extent();
+        (total > page).then_some(index)
     }
 
     /// A press on a pane's horizontal scrollbar focuses the pane and grabs
@@ -2374,9 +2363,10 @@ mod tests {
             let source = (0..200)
                 .map(|line| format!("// line {line}\n"))
                 .collect::<String>();
-            let right_scene = app.panes[1].scene;
-            app.scenes.get_mut(right_scene).expect("scene").editor =
-                Editor::new(&source).expect("editor");
+            for pane in &app.panes {
+                app.scenes.get_mut(pane.scene).expect("scene").editor =
+                    Editor::new(&source).expect("editor");
+            }
             let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30))
                 .expect("test terminal");
             let mut paint = |app: &mut App| {
@@ -2386,26 +2376,24 @@ mod tests {
             };
 
             app.ui_settings.minimap = false;
-            app.focus_pane(0);
-            paint(&mut app);
-            let bar = app.regions.panes[1].scrollbar;
-            assert!(!bar.is_empty());
-            assert!(app.vertical_scrollbar_at(1, bar.x, bar.bottom() - 1));
-            mouse(
-                &mut app,
-                MouseEventKind::Down(MouseButton::Left),
-                bar.x,
-                bar.bottom() - 1,
-            );
-            assert_eq!(app.panes.focused(), 1);
-            assert_eq!(app.pointer, Some(Pointer::Scrollbar));
-            assert!(app.editor().viewport().top_row > 0);
-            mouse(
-                &mut app,
-                MouseEventKind::Up(MouseButton::Left),
-                bar.x,
-                bar.bottom() - 1,
-            );
+            for index in 0..2 {
+                app.focus_pane(1 - index);
+                paint(&mut app);
+                let bar = app.regions.panes[index].scrollbar;
+                let y = bar.bottom() - 1;
+                if index == 0 {
+                    assert_eq!(bar.x, app.regions.panes[1].divider().x + 1);
+                    for x in [bar.x - 1, bar.x + 1] {
+                        assert_eq!(app.pointer_shape_at(x, y), "ew-resize");
+                    }
+                }
+                assert_eq!(app.pointer_shape_at(bar.x, y), "pointer");
+                mouse(&mut app, MouseEventKind::Down(MouseButton::Left), bar.x, y);
+                assert_eq!(app.panes.focused(), index);
+                assert_eq!(app.pointer, Some(Pointer::Scrollbar));
+                assert!(app.editor().viewport().top_row > 0);
+                mouse(&mut app, MouseEventKind::Up(MouseButton::Left), bar.x, y);
+            }
 
             let mut viewport = app.editor().viewport();
             viewport.top_row = 0;
@@ -2539,7 +2527,7 @@ mod tests {
 
             app.ui_settings.show_scrollbars = false;
             assert!(
-                !app.vertical_scrollbar_at(0, bar.x, bar.y),
+                app.vertical_scrollbar_at(bar.x, bar.y).is_none(),
                 "a hidden scrollbar is not an invisible mouse target"
             );
         }
@@ -3285,7 +3273,10 @@ mod tests {
             assert!(!selection.is_empty(), "a score drag is live");
 
             let bar = app.regions.panes[app.panes.focused()].scrollbar;
-            assert!(app.vertical_scrollbar_at(app.panes.focused(), bar.x, bar.y));
+            assert_eq!(
+                app.vertical_scrollbar_at(bar.x, bar.y),
+                Some(app.panes.focused())
+            );
             assert!(
                 bar.x >= score.x + score.width,
                 "the bar is right of the grid"

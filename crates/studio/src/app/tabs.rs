@@ -516,10 +516,15 @@ impl App {
                 *region = view::PaneRegion::for_area(
                     path.area(progress).intersection(regions.pane_body),
                     regions.pane_body,
+                    self.frame.right(),
                     panes.len(),
                     self.ui_settings.minimap,
                     self.ui_settings.zen,
                 );
+            }
+            // Until the panes settle, a shared track can cross another score.
+            if region.scrollbar.x >= region.area.right() {
+                region.scrollbar = Rect::default();
             }
         }
         true

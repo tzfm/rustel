@@ -378,6 +378,10 @@ impl App {
             && within(self.regions.reference, x, y)
             && self.reference_on_top()
         {
+            if let Some(index) = self.vertical_scrollbar_at(x, y) {
+                self.grab_vertical_scrollbar(index, y);
+                return Ok(true);
+            }
             self.click_reference(mouse, x, y)?;
             return Ok(true);
         }
@@ -395,6 +399,10 @@ impl App {
             || self.click_log_panel(mouse, x, y)
             || self.click_export_sheet(x, y)
         {
+            return Ok(true);
+        }
+        if let Some(index) = self.vertical_scrollbar_at(x, y) {
+            self.grab_vertical_scrollbar(index, y);
             return Ok(true);
         }
         // The reference under the sheets, over the docks.
@@ -418,25 +426,25 @@ impl App {
         self.press_score(mouse, x, y)
     }
 
-    /// A press below every sheet and panel, on the score's side of the
-    /// screen: a pane's title, scrollbars and minimap, the scene strip, the
-    /// footer and header chips, a slider's pill and a replay's timeline.
-    ///
-    /// Returns true when nothing more is owed the press: one of those took
-    /// it, or it landed on a pane without the caret and
-    /// `click_unfocused_pane` has already passed it to that pane's editor.
-    /// Returns false when none of them took it: the score's editor now
-    /// holds the selection and the pointer, and the press is left for the
-    /// caller to pass on to it.
-    fn press_score(&mut self, mouse: MouseEvent, x: u16, y: u16) -> Result<bool, RuntimeError> {
-        // From here down every target belongs to the score's side
-        // of the screen: the keyboard follows the click, and a pane
-        // selection that stayed painted would lie about what Ctrl+C
-        // copies.
+    fn focus_score_on_press(&mut self) {
         self.focus = Focus::Editor;
         #[cfg(feature = "hydra")]
         self.sync_settings_webcam_preview();
         self.drop_pane_selection();
+    }
+
+    fn grab_vertical_scrollbar(&mut self, index: usize, y: u16) {
+        self.focus_score_on_press();
+        if index != self.panes.focused() {
+            self.focus_pane(index);
+        }
+        self.press_scrollbar(y);
+        self.pointer = Some(Pointer::Scrollbar);
+    }
+
+    /// Returns false when the editor should handle the press.
+    fn press_score(&mut self, mouse: MouseEvent, x: u16, y: u16) -> Result<bool, RuntimeError> {
+        self.focus_score_on_press();
         if self.press_pane_border(x, y)
             || self.click_pane_title(x, y)
             || self.press_horizontal_scrollbar(x, y)
@@ -486,9 +494,6 @@ impl App {
         if self.volume_at(x, y).is_some() {
             self.pointer = Some(Pointer::Volume);
             self.drag_volume(x, y);
-            return Ok(true);
-        }
-        if self.press_vertical_scrollbar(x, y) {
             return Ok(true);
         }
         if within(self.regions.panes[self.panes.focused()].minimap, x, y) {
@@ -759,6 +764,14 @@ impl App {
         if self.scroll_preview_volume(x, y, direction) {
             return true;
         }
+        let bar = self.vertical_scrollbar_at(x, y);
+        if let Some(index) = bar
+            && self.reference_on_top()
+            && within(self.regions.reference, x, y)
+        {
+            self.scroll_pane(index, f64::from(direction));
+            return true;
+        }
         // The reference over the sheets when it was raised after them.
         if self.reference_on_top() && self.scroll_reference(x, y, direction) {
             return true;
@@ -766,6 +779,10 @@ impl App {
         if self.scroll_settings_sheet(x, y, direction)
             || self.scroll_theme_editor(mouse, x, y, direction)
         {
+            return true;
+        }
+        if let Some(index) = bar {
+            self.scroll_pane(index, f64::from(direction));
             return true;
         }
         // The reference under the sheets, over the docks.

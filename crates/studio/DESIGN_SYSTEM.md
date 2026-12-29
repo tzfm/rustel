@@ -620,8 +620,11 @@ match. Prefix: `⚙ ` prebake, `▷ ` replay, `▶ ` playing. A click focuses th
 pane. Its close mark hides the pane and leaves its tab open. Dragging
 its title docks it with the same preview as a tab. The
 rightmost four cells of a lower title resize the rows; hovering anywhere
-on that title reveals the grip. The three cells of a vertical divider
-resize adjacent columns. Both grips' arrows fade after the pointer leaves.
+on that title reveals the grip. A vertical divider shares its line with
+the scrollbar of the score to its left. When a handle is visible, the
+line scrolls that score and the cells on either side resize the panes.
+Otherwise all three cells resize. A docked column shares its left rule
+with the score's scrollbar too. Both grips' arrows fade after the pointer leaves.
 The vertical rule stays visible. View > Resize pane keeps the arrows
 visible and uses arrows or `hjkl` to move the borders.
 

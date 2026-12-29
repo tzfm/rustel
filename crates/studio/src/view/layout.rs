@@ -413,14 +413,14 @@ pub struct PaneRegion {
     /// The replay timeline over the text, when the pane shows a tape;
     /// empty otherwise. `editor` already excludes it.
     pub timeline: Rect,
-    /// A one-cell scrollbar at the pane's right edge, there when the
-    /// minimap is off; empty otherwise. `editor` already excludes it.
+    /// The vertical track. A neighbouring pane or dock shares its rule
+    /// with this scrollbar. Only a free edge takes a cell from the editor.
     pub scrollbar: Rect,
 }
 
 impl PaneRegion {
     /// The first pane in each row starts flush with the body. Each other
-    /// pane leaves its divider clear of text, timelines and scrollbars.
+    /// pane leaves its divider clear of text and timelines.
     fn in_body(area: Rect, body: Rect) -> Self {
         let mut editor = area;
         if area.x > body.x && area.width > PANE_DIVIDER_WIDTH {
@@ -437,6 +437,7 @@ impl PaneRegion {
     pub(crate) fn for_area(
         area: Rect,
         body: Rect,
+        frame_right: u16,
         pane_count: usize,
         minimap: bool,
         zen: bool,
@@ -463,8 +464,8 @@ impl PaneRegion {
         } else {
             0
         };
-        // With the minimap off a one-cell scrollbar keeps the right edge.
-        let scrollbar_width = u16::from(!minimap && pane.area.width >= SCROLLBAR_MIN_EDITOR_WIDTH);
+        let scrollbar = !minimap && area.width >= SCROLLBAR_MIN_EDITOR_WIDTH;
+        let reserved = u16::from(scrollbar && source.right() == frame_right);
         pane.title = Rect::new(room.x, room.y, room.width, title_height);
         pane.editor = Rect::new(
             source.x,
@@ -472,7 +473,7 @@ impl PaneRegion {
             source
                 .width
                 .saturating_sub(minimap_width)
-                .saturating_sub(scrollbar_width),
+                .saturating_sub(reserved),
             source.height,
         );
         pane.minimap = Rect::new(
@@ -481,12 +482,13 @@ impl PaneRegion {
             minimap_width,
             source.height,
         );
-        pane.scrollbar = Rect::new(
-            source.right().saturating_sub(scrollbar_width),
-            source.y,
-            scrollbar_width,
-            source.height,
-        );
+        let track =
+            if scrollbar && body.right().saturating_sub(source.right()) >= PANE_DIVIDER_WIDTH {
+                source.right() + PANE_DIVIDER_WIDTH / 2
+            } else {
+                source.right().saturating_sub(reserved)
+            };
+        pane.scrollbar = Rect::new(track, source.y, u16::from(scrollbar), source.height);
         pane
     }
 
@@ -1291,9 +1293,9 @@ fn layout_regions(
     }
 
     let laid = pane_areas(body, grid);
-    let panes = laid
-        .areas
-        .map(|area| PaneRegion::for_area(area, body, pane_count, minimap, chrome.zen));
+    let panes = laid.areas.map(|room| {
+        PaneRegion::for_area(room, body, area.right(), pane_count, minimap, chrome.zen)
+    });
     StudioRegions {
         menu,
         header,

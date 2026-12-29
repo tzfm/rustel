@@ -1319,15 +1319,6 @@ pub(crate) fn render_with_tab(
                 region.minimap,
             );
         }
-        if view.show_scrollbars && Scrollbar::needed(pane.map) && !region.scrollbar.is_empty() {
-            frame.render_widget(
-                Scrollbar {
-                    map: pane.map,
-                    theme,
-                },
-                region.scrollbar,
-            );
-        }
         if view.pane_preview
             && pane.focused
             && lifted.is_none_or(|tab| {
@@ -1361,6 +1352,29 @@ pub(crate) fn render_with_tab(
     if !layout.footer.is_empty() {
         frame.render_widget(Footer { chrome: &chrome }, layout.footer);
     }
+    // Paint the thumb with the layer that owns the rule, under any sheets.
+    let draw_scrollbars = |frame: &mut Frame<'_>, layer: Rect| {
+        if !view.show_scrollbars {
+            return;
+        }
+        for pane in &view.panes {
+            let Some(region) = layout.panes.get(pane.index) else {
+                continue;
+            };
+            let bar = region.scrollbar;
+            if !bar.is_empty() && layer.intersects(bar) && Scrollbar::needed(pane.map) {
+                frame.render_widget(
+                    Scrollbar {
+                        map: pane.map,
+                        theme,
+                    },
+                    bar,
+                );
+            }
+        }
+    };
+    draw_scrollbars(frame, layout.pane_body);
+
     // The set panel and the docks sit on the stage with the panes; the
     // reference column and the sheets stack over them in the order they
     // were raised - the one raised last on top - and the menu, the theme
@@ -1420,6 +1434,9 @@ pub(crate) fn render_with_tab(
             *cursor = panel
                 .search_cursor(super::reference::inner_area(layout.reference))
                 .map(|(x, y)| CellPoint::new(x, y));
+        }
+        if !layout.reference_overlays {
+            draw_scrollbars(frame, layout.reference);
         }
         // A caret under the overlaid reference would be drawn on top of it.
         if layout.reference_overlays
@@ -1570,6 +1587,10 @@ pub(crate) fn render_with_tab(
             },
             area,
         );
+    }
+    let body = layout.pane_body;
+    if body.right() < area.right() && body.right() != layout.reference.x {
+        draw_scrollbars(frame, Rect::new(body.right(), body.y, 1, body.height));
     }
     // The reference always covers docked visuals. Raising another sheet
     // only changes its position relative to sheets; it must not expose the
@@ -3712,9 +3733,9 @@ mod tests {
     fn a_split_frame_titles_both_panes_and_draws_the_reference() {
         use crate::reference::{Reference, ReferencePanel};
         let size = Rect::new(0, 0, 200, 40);
-        let layout = regions(size, false, 2, true, true, None, None);
-        let mut left = Editor::new("$: s(\"bd\")\n").unwrap();
-        let mut right = Editor::new("$: s(\"hh*4\")\n").unwrap();
+        let layout = regions(size, false, 2, true, false, None, None);
+        let mut left = Editor::new(&"$: s(\"bd\")\n".repeat(80)).unwrap();
+        let mut right = Editor::new(&"$: s(\"hh*4\")\n".repeat(80)).unwrap();
         let left_grid = source_grid(&left, layout.panes[0].editor, true);
         let right_grid = source_grid(&right, layout.panes[1].editor, true);
         left.set_view_size(usize::from(left_grid.width), usize::from(left_grid.height));
@@ -3772,8 +3793,15 @@ mod tests {
         assert!(titles.contains("drop ●"), "{titles}");
         let divider = layout.panes[1].divider();
         let middle = divider.x + 1;
-        for y in divider.y..divider.bottom() {
-            assert_eq!(buffer[(middle, y)].symbol(), "│", "divider row {y}");
+        for edge in [middle, layout.reference.x] {
+            assert_eq!(buffer[(edge, divider.y)].symbol(), "│");
+            assert_eq!(buffer[(edge, divider.y + 1)].symbol(), "┃");
+            assert_eq!(buffer[(edge, divider.bottom() - 1)].symbol(), "│");
+            for y in layout.panes[0].editor.y..divider.bottom() {
+                for x in edge - 2..edge {
+                    assert_eq!(buffer[(x, y)].symbol(), " ", "extra track at {x}, {y}");
+                }
+            }
         }
         let grip = |x: u16| buffer[(x, divider.y + divider.height / 2)].symbol();
         assert_eq!(grip(divider.x), " ");
