@@ -1385,7 +1385,7 @@ pub(super) fn reserve_horizontal_scrollbar(
         region.horizontal_scrollbar = bar;
     }
     let grid = view::source_grid(editor, region.editor, numbered);
-    editor.set_view_size(usize::from(grid.width), usize::from(grid.height));
+    editor.resize_pane(grid);
 }
 
 #[cfg(test)]

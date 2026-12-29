@@ -82,11 +82,12 @@ pub use header::header_go_chip;
 pub(crate) use header::launch_chip;
 pub use header::loading_line_colour;
 pub use header::warning_badge_at;
+pub(crate) use scene_strip::LiftedTab;
 pub use scene_strip::SceneStripLayout;
 pub use scene_strip::TabSlide;
 pub use scene_strip::scene_strip_hits;
 pub use scene_strip::scene_strip_layout;
-pub(crate) use scene_strip::{LiftedTab, slide_cell};
+pub(crate) use scene_strip::scene_strip_layout_from;
 #[cfg(feature = "hydra")]
 pub(crate) use source::draw_slider_control;
 pub(crate) use source::gutter_width;
@@ -1140,7 +1141,7 @@ pub fn render(
     view: StudioView<'_>,
     chrome: StudioChrome<'_>,
 ) {
-    render_with_tab(frame, layout, view, chrome, None);
+    render_with_tab(frame, layout, view, chrome, None, None, 0.0);
 }
 
 pub(crate) fn render_with_tab(
@@ -1148,7 +1149,9 @@ pub(crate) fn render_with_tab(
     layout: &StudioRegions,
     view: StudioView<'_>,
     chrome: StudioChrome<'_>,
+    first_tab: Option<usize>,
     lifted: Option<LiftedTab>,
+    pane_landing: f32,
 ) {
     let area = frame.area();
     let theme = chrome.theme;
@@ -1182,6 +1185,7 @@ pub(crate) fn render_with_tab(
         frame.render_widget(
             SceneStrip {
                 keybinds: chrome.keybinds,
+                first: first_tab,
                 chips: view.scenes,
                 mode: view.strip_mode,
                 slide: view.tab_slide,
@@ -1198,14 +1202,6 @@ pub(crate) fn render_with_tab(
         let Some(region) = layout.panes.get(pane.index) else {
             continue;
         };
-        // Moving panes can cross. The focused score is drawn last.
-        if view.pane_preview {
-            clear_overlay(
-                frame.buffer_mut(),
-                region.area,
-                Style::default().bg(theme.background),
-            );
-        }
         draw_pane_divider(
             frame.buffer_mut(),
             layout,
@@ -1319,25 +1315,41 @@ pub(crate) fn render_with_tab(
                 region.minimap,
             );
         }
-        if view.pane_preview
-            && pane.focused
-            && lifted.is_none_or(|tab| {
+        if !pane.focused {
+            continue;
+        }
+        let strength = if view.pane_preview {
+            // A lifted tab outside the grid has no destination to highlight.
+            f32::from(lifted.is_none_or(|tab| {
                 view.scenes
                     .get(tab.index)
                     .is_some_and(|chip| chip.pane.is_some())
-            })
-        {
+            }))
+        } else {
+            pane_landing
+        };
+        if strength > 0.0 {
             let colour = theme.pane_colour(pane.index);
-            let tint = crate::theme::wash(theme.background, colour, 0.14);
-            for y in region.editor.y..region.editor.bottom() {
-                for x in region.editor.x..region.editor.right() {
+            let mut tint = mix(theme.background, colour, 0.14 * strength);
+            let mut area = region.editor;
+            if view.pane_preview && tint == theme.background {
+                // A terminal palette cannot blend a wash. Mark the margin instead.
+                area.width = area.width.min(1);
+                tint = colour;
+            } else if pane.playing {
+                // Stage visuals need the score's plain background.
+                area.width = area.width.min(gutter_width(pane.editor, pane.line_numbers));
+            }
+            for y in area.y..area.bottom() {
+                for x in area.x..area.right() {
                     let cell = &mut frame.buffer_mut()[(x, y)];
                     if cell.bg == theme.background {
                         cell.bg = tint;
                     }
                 }
             }
-        } else if pane.focused && !pane.timeline_focus {
+        }
+        if !view.pane_preview && !pane.timeline_focus {
             cursor = pane
                 .map
                 .cell_for_offset(pane.editor.primary_selection().head);

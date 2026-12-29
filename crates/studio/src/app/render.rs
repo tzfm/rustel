@@ -7,6 +7,7 @@
 
 use super::focus::FOCUS_ROTATION_FLASH_DURATION;
 use super::*;
+use crate::editor::GridRect;
 use crate::knobs_panel;
 
 /// How a TachyonFX theme draws this frame - over the finished cells or as a
@@ -241,22 +242,21 @@ impl App {
     /// washed at the score's own strength - a tint on the glyph tiers,
     /// where the picture is only a cell colour, and an unreadable panel on
     /// the pixel tier, where the picture really is painted over it.
-    pub(super) fn docked_chrome(&self) -> Vec<Rect> {
-        let mut rects: Vec<Rect> = self
-            .regions
+    pub(super) fn docked_chrome(&self, regions: &StudioRegions) -> Vec<Rect> {
+        let mut rects: Vec<Rect> = regions
             .panes
             .iter()
-            .take(self.regions.pane_count)
+            .take(regions.pane_count)
             .map(|pane| pane.minimap)
             .collect();
         if self.reference_panel.is_some() {
-            rects.push(self.regions.reference);
+            rects.push(regions.reference);
         }
-        rects.push(self.regions.sidebar);
-        rects.push(self.regions.collab);
-        rects.extend(self.regions.viz);
-        rects.push(self.regions.mixer);
-        rects.push(self.regions.memory);
+        rects.push(regions.sidebar);
+        rects.push(regions.collab);
+        rects.extend(regions.viz);
+        rects.push(regions.mixer);
+        rects.push(regions.memory);
         rects.retain(|rect| !rect.is_empty());
         rects
     }
@@ -375,13 +375,11 @@ impl App {
 
         // Keep the last committed maps for hit tests during a gesture.
         // Building both widths would rewrap each score twice every frame.
-        let (preview, mut drawing) = self
-            .pane_preview(started)
+        let (preview, drawing) = self
+            .pane_preview()
             .map_or((None, regions), |(panes, layout)| (Some(panes), layout));
-        let sliding = self.slide_pane_regions(preview.as_ref(), &mut drawing, started);
-        let projecting = preview.is_some() || sliding;
-        let maps = if projecting {
-            self.preview_maps(preview.as_ref().unwrap_or(&self.panes), &drawing)?
+        let maps = if let Some(panes) = &preview {
+            self.preview_maps(panes, &drawing)?
         } else {
             self.lay_out_panes(regions)?
         };
@@ -395,14 +393,15 @@ impl App {
         let chrome = self.studio_chrome(&inputs, &visuals, started);
         let order = preview.as_ref().unwrap_or(&self.panes);
         let chip_sets = self.pane_slider_chips(order);
-        let mut panes = self.pane_views(order, &maps, &chip_sets, &inputs);
-        if projecting {
-            panes.sort_by_key(|pane| pane.focused);
-        }
+        let panes = self.pane_views(order, &maps, &chip_sets, &inputs);
         let mut view = self.studio_view(panes, &inputs, visuals, &overlays);
-        view.pane_preview = projecting;
+        if preview.is_some() {
+            view.pane_preview = true;
+            // Hover belongs to the committed grid, whose dividers may be elsewhere.
+            view.divider_grips.fill(0.0);
+            view.row_grips.fill(0.0);
+        }
         view.tab_slide = self.tab_slide_frame(started);
-        let snippet_box = self.snippet_box();
         // Real pixels when the terminal can show them; cell colours when it
         // cannot. Never both, or the picture would be drawn twice.
         #[cfg(feature = "hydra")]
@@ -418,14 +417,14 @@ impl App {
             .hydra_shelf_last
             .as_ref()
             .filter(|_| cells && overlays.help.is_none());
-        let mut parts = self.frame_parts(
-            order,
-            &maps,
-            &chip_sets,
-            &inputs.menus,
-            &overlays,
-            snippet_box,
-        );
+        // The committed regions also reserve any timeline and horizontal scrollbar.
+        let regions = if preview.is_some() {
+            &drawing
+        } else {
+            &self.regions
+        };
+        let mut parts =
+            self.frame_parts(order, regions, &maps, &chip_sets, &inputs.menus, &overlays);
         let locator = view.panes.iter().find_map(|pane| {
             let progress = pane.locate_flash?;
             let center = pane
@@ -440,7 +439,15 @@ impl App {
         // swap it.
         let frame = out;
         let lifted = self.lifted_tab(started);
-        view::render_with_tab(frame, &drawing, view, chrome, lifted);
+        view::render_with_tab(
+            frame,
+            &drawing,
+            view,
+            chrome,
+            self.strip_first,
+            lifted,
+            self.pane_landing_strength(started),
+        );
         let slider_glyphs = parts.slider_glyphs(frame.buffer_mut());
         // `render` draws from the view and the chrome alone, never from the
         // theme's visual, which is lent to the paint half once they are done.
@@ -513,7 +520,7 @@ impl App {
         self.theme_visual = theme_visual;
         self.theme_editor = overlays.theme_editor.take();
         self.push_pixel_pictures(frame, terminal_area, parts, native_picture, &overlays);
-        self.finish_frame((!projecting).then_some(maps), started, inputs.stats);
+        self.finish_frame(preview.is_none().then_some(maps), started, inputs.stats);
         Ok(())
     }
 
@@ -571,6 +578,11 @@ impl App {
     /// for the panes to be laid out in.
     fn lay_out_regions(&mut self, terminal_area: Rect) -> StudioRegions {
         let regions = self.regions_for(terminal_area, self.panes.grid());
+        if self.regions.scenes.width != regions.scenes.width
+            || self.strip_mode != SceneStripMode::Idle
+        {
+            self.strip_first = None;
+        }
         self.frame = terminal_area;
         self.regions = regions;
         let hidden_focus = match self.focus {
@@ -689,9 +701,6 @@ impl App {
                 continue;
             };
             let grid = view::source_grid(&scene.editor, region.editor, numbered);
-            scene
-                .editor
-                .set_view_size(usize::from(grid.width), usize::from(grid.height));
             let map = scene
                 .editor
                 .screen_map(grid)
@@ -703,6 +712,28 @@ impl App {
             maps.push(Some(map));
         }
         Ok(maps)
+    }
+
+    fn dock_grid(editor: &Editor, mut area: Rect, settings: &UiSettings) -> GridRect {
+        view::split_horizontal_scrollbar(
+            editor,
+            &mut area,
+            settings.line_numbers,
+            settings.show_scrollbars,
+        );
+        view::source_grid(editor, area, settings.line_numbers)
+    }
+
+    /// Adopt the preview's exact scroll position before the next live layout.
+    pub(super) fn dock_viewports(&mut self, regions: &StudioRegions) {
+        for (pane, region) in self.panes.iter().zip(&regions.panes) {
+            if !region.area.is_empty()
+                && let Some(scene) = self.scenes.get_mut(pane.scene)
+            {
+                let grid = Self::dock_grid(&scene.editor, region.editor, &self.ui_settings);
+                scene.editor.dock_in(grid, self.ui_settings.wrap);
+            }
+        }
     }
 
     fn preview_maps(
@@ -721,15 +752,7 @@ impl App {
                 else {
                     return Ok(None);
                 };
-                let mut area = region.editor;
-                let numbered = self.ui_settings.line_numbers;
-                view::split_horizontal_scrollbar(
-                    &scene.editor,
-                    &mut area,
-                    numbered,
-                    self.ui_settings.show_scrollbars,
-                );
-                let grid = view::source_grid(&scene.editor, area, numbered);
+                let grid = Self::dock_grid(&scene.editor, region.editor, &self.ui_settings);
                 scene
                     .editor
                     .preview_map(grid, self.ui_settings.wrap)
@@ -754,6 +777,15 @@ impl App {
     ) -> (FrameInputs, VisualReadings) {
         let status = if self.piano.open {
             self.piano_status()
+        } else if matches!(self.pane_keys, Some(tabs::PaneKeys::Swap { .. })) {
+            "arrange · Tab or arrows target · Enter swap · d dock · Esc cancel".into()
+        } else if matches!(self.pane_keys, Some(tabs::PaneKeys::Dock { .. })) {
+            if preview.is_some() {
+                "dock · Tab target · arrows edge · Space center · Enter apply · Esc cancel"
+            } else {
+                "can't dock here · Tab target · Space center · Esc cancel"
+            }
+            .into()
         } else {
             self.footer_status()
         };
@@ -1520,12 +1552,13 @@ impl App {
     fn frame_parts(
         &self,
         panes: &Panes,
+        regions: &StudioRegions,
         maps: &[Option<ScreenMap>],
         chip_sets: &[Vec<view::SliderChip>],
         menus: &[super::super::menu::Menu],
         overlays: &Overlays,
-        snippet_box: Option<Rect>,
     ) -> FrameParts {
+        let snippet_box = self.snippet_box();
         let theme_background = self.theme.background;
         // A score-owned Hydra picture takes the same precedence over a cell
         // theme that it takes over a Hydra theme.
@@ -1533,7 +1566,7 @@ impl App {
         let theme_native_visible = self.hydra_last.is_none();
         #[cfg(not(feature = "hydra"))]
         let theme_native_visible = true;
-        let chrome_rects = self.chrome_rects(menus, overlays);
+        let chrome_rects = self.chrome_rects(regions, menus, overlays);
         let selection_cells = self.selected_cells(panes, maps);
         // A sounding event's highlight is the top layer: the picture does
         // not run through it.
@@ -1555,7 +1588,7 @@ impl App {
         // frame is drawn.
         let stage_background = self.theme.background;
         let (stage, stage_images) =
-            super::super::graphics::capture_images(|| self.stage_pictures());
+            super::super::graphics::capture_images(|| self.stage_pictures(panes, regions));
         let stage_strength = {
             let leak = f32::from(100 - self.ui_settings.editor_opacity.min(100)) / 100.0;
             leak.powf(2.2)
@@ -1625,7 +1658,7 @@ impl App {
         {
             native_keep.push(sheet);
         }
-        let mut stage_keep = self.stage_exclusions(maps);
+        let mut stage_keep = self.stage_exclusions(regions, maps);
         stage_keep.extend_from_slice(&chrome_rects);
         stage_keep.extend_from_slice(&native_keep);
         let stage_untouched = highlight_cells.union(&selection_cells).copied().collect();
@@ -1659,7 +1692,12 @@ impl App {
     /// colour comparison alone cannot protect themes whose panels share
     /// the editor background, and a Hydra snippet thumbnail must never
     /// inherit characters from a cell effect.
-    fn chrome_rects(&self, menus: &[super::super::menu::Menu], overlays: &Overlays) -> Vec<Rect> {
+    fn chrome_rects(
+        &self,
+        regions: &StudioRegions,
+        menus: &[super::super::menu::Menu],
+        overlays: &Overlays,
+    ) -> Vec<Rect> {
         // The interface, by rect rather than by colour: a theme that
         // paints its chrome in `reset` (terminal) or in the editor's own
         // background (mono) is indistinguishable from the score by colour.
@@ -1670,9 +1708,9 @@ impl App {
             // the picture repaints straight through it and the menu
             // pulses with the music.
             self.menu_row(),
-            self.regions.header,
-            self.regions.scenes,
-            self.regions.footer,
+            regions.header,
+            regions.scenes,
+            regions.footer,
         ];
         if let Some(state) = self.menu.as_ref() {
             rects.extend(super::super::menu::dropdown_rects(
@@ -1682,7 +1720,7 @@ impl App {
                 self.frame,
             ));
         }
-        rects.extend(self.docked_chrome());
+        rects.extend(self.docked_chrome(regions));
         self.add_sheet_rects(&mut rects);
         if overlays.help.is_some()
             && let Some(sheet) = HelpView::geometry(self.frame)
@@ -2933,7 +2971,9 @@ mod tests {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = crate::app::tests::support::app_over(directory.path());
             assert!(
-                app.docked_chrome().iter().all(|rect| !rect.is_empty()),
+                app.docked_chrome(&app.regions)
+                    .iter()
+                    .all(|rect| !rect.is_empty()),
                 "nothing empty is furniture"
             );
             let desk = Rect::new(0, 22, 120, 16);
@@ -2942,7 +2982,7 @@ mod tests {
             app.regions.viz[0] = dock;
             let sidebar = Rect::new(90, 0, 30, 22);
             app.regions.sidebar = sidebar;
-            let chrome = app.docked_chrome();
+            let chrome = app.docked_chrome(&app.regions);
             for (rect, what) in [
                 (desk, "the mixer desk"),
                 (dock, "a visuals dock"),

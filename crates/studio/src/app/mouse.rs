@@ -804,6 +804,15 @@ impl App {
         if self.scroll_timeline(x, y, direction, sideways) {
             return true;
         }
+        // The strip owns the wheel even at either end and when all tabs fit.
+        if within(self.regions.scenes, x, y) {
+            let forward = matches!(
+                mouse.kind,
+                MouseEventKind::ScrollDown | MouseEventKind::ScrollRight
+            );
+            self.scroll_tabs(if forward { 1 } else { -1 });
+            return true;
+        }
         if self.volume_at(x, y).is_some() {
             self.nudge_master_gain_db(direction * VOLUME_SCROLL_STEP_DB);
             return true;

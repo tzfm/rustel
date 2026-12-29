@@ -526,7 +526,10 @@ impl App {
         terminal_event: Event,
     ) -> Result<(), RuntimeError> {
         let terminal_event = self.option_panel_spelling(terminal_event);
-        let terminal_event = composed_text_event(terminal_event);
+        let mut terminal_event = composed_text_event(terminal_event);
+        if !self.remote_key_event {
+            self.restore_dock_modifier(&mut terminal_event);
+        }
         // An armed quit waits for the next press, click or paste. It is
         // answered after the routing, so a surface that takes the event
         // first cannot skip the answer.
@@ -538,6 +541,26 @@ impl App {
         }
         self.refresh_editor_shortcut_hints();
         result
+    }
+
+    // Rio on macOS can omit Option from Return while reporting both
+    // Option keys separately. Recover only this chord, before transport.
+    fn restore_dock_modifier(&mut self, event: &mut Event) {
+        use crossterm::event::ModifierKeyCode::{LeftAlt, RightAlt};
+        match event {
+            Event::FocusLost => self.alt_held = [false; 2],
+            Event::Key(key) => match key.code {
+                KeyCode::Modifier(LeftAlt) => self.alt_held[0] = key.kind != KeyEventKind::Release,
+                KeyCode::Modifier(RightAlt) => self.alt_held[1] = key.kind != KeyEventKind::Release,
+                KeyCode::Enter
+                    if key.modifiers == KeyModifiers::CONTROL && self.alt_held.contains(&true) =>
+                {
+                    key.modifiers.insert(KeyModifiers::ALT);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
     }
 
     /// Whether the text a terminal composed for an Option key spells the
@@ -1122,13 +1145,20 @@ impl App {
         if self.direct_pane_direction(key) {
             return Ok(true);
         }
-        if self.focus == Focus::Editor
-            && self.menu.is_none()
-            && self.help.is_none()
-            && pane_dock_chord(key)
-        {
-            self.begin_docking();
-            return Ok(true);
+        if self.focus == Focus::Editor && self.menu.is_none() && self.help.is_none() {
+            if pane_dock_chord(key) {
+                self.begin_docking();
+                return Ok(true);
+            }
+            if !alt
+                && self
+                    .keybinds
+                    .binding(BindAction::SwapPane)
+                    .is_some_and(|chord| chord.matches(key))
+            {
+                self.begin_pane_swap();
+                return Ok(true);
+            }
         }
         if self.focus == Focus::Timeline
             && !primary
@@ -3901,6 +3931,36 @@ mod tests {
         fn action(app: &mut App, action: BindAction) {
             let chord = app.keybinds.binding(action).expect("reachable default");
             press(app, chord);
+        }
+
+        #[test]
+        fn wezterm_can_swap_and_dock_without_shifted_arrows_or_modified_enter() {
+            for vim in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut app = app_for(directory.path(), "WezTerm", false);
+                app.open_pane();
+                if vim {
+                    app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+                    app.sync_editor_keybindings();
+                }
+                let mut terminal =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).unwrap())
+                    .unwrap();
+                let source = app.scenes.current().id;
+                let arrange = KeyCombo::parse("ctrl+f10").unwrap();
+                assert_eq!(app.keybinds.binding(BindAction::SwapPane), Some(arrange));
+                press(&mut app, arrange);
+                press(&mut app, KeyCombo::parse("d").unwrap());
+                assert!(app.pane_preview().is_some());
+                press(&mut app, KeyCombo::parse("esc").unwrap());
+                assert_eq!(app.panes[1].scene, source);
+                press(&mut app, arrange);
+                press(&mut app, KeyCombo::parse("enter").unwrap());
+                assert_eq!(app.panes[0].scene, source);
+                assert_eq!(app.panes.focused(), 0);
+            }
         }
 
         #[test]

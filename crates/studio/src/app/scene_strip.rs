@@ -670,11 +670,39 @@ impl App {
         self.dirty_frame = true;
     }
 
+    pub(super) fn strip_layout(&self) -> view::SceneStripLayout {
+        view::scene_strip_layout_from(self.regions.scenes, &self.scene_chips(), self.strip_first)
+    }
+
+    pub(super) fn tab_counter_at(&self, x: u16, y: u16) -> Option<isize> {
+        let strip = self.regions.scenes;
+        if self.strip_mode != SceneStripMode::Idle || !within(strip, x, y) {
+            return None;
+        }
+        self.strip_layout().counter_step(strip, x, y)
+    }
+
+    pub(super) fn scroll_tabs(&mut self, step: isize) {
+        if self.strip_mode != SceneStripMode::Idle || self.pointer.is_some() {
+            return;
+        }
+        let layout = self.strip_layout();
+        if (step > 0 && layout.after > 0) || (step < 0 && layout.before > 0) {
+            self.strip_first = Some(layout.before.saturating_add_signed(step));
+            self.panel_close_hover = None;
+            self.tab_slide = None;
+            self.tab_return = None;
+            self.dirty_frame = true;
+        }
+    }
+
     pub(super) fn scene_chip_at(&self, x: u16, y: u16) -> Option<(usize, Rect)> {
         if !within(self.regions.scenes, x, y) {
             return None;
         }
-        let (index, hit) = view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
+        let (index, hit) = self
+            .strip_layout()
+            .hits
             .into_iter()
             .enumerate()
             .find(|(_, hit)| within(*hit, x, y))?;

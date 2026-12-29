@@ -96,7 +96,6 @@ impl App {
     pub(super) fn toggle_viz_dock(&mut self, index: usize) {
         if self.viz_docks[index].is_some() {
             self.close_viz_dock(index);
-            self.status = format!("visuals {} hidden", index + 1);
             return;
         }
         if self.ui_settings.zen {
@@ -136,6 +135,7 @@ impl App {
         self.settle_focus();
         self.invalidate_maps();
         self.prefs.visuals[index].open = false;
+        self.status = format!("visuals {} hidden", index + 1);
         self.save_prefs_soon();
         self.dirty_frame = true;
     }

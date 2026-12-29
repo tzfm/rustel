@@ -373,7 +373,10 @@ impl App {
             }
             return DEFAULT;
         }
-        if self.scene_chip_at(x, y).is_some() || self.orbit_chip_at(x, y).is_some() {
+        if self.scene_chip_at(x, y).is_some()
+            || self.tab_counter_at(x, y).is_some()
+            || self.orbit_chip_at(x, y).is_some()
+        {
             return POINTER;
         }
         // The footer: the chips and the fader act on a press; the status

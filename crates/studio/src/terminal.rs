@@ -190,6 +190,12 @@ impl Default for TerminalFeatures {
 }
 
 impl TerminalFeatures {
+    // Without modifyOtherKeys, WezTerm can encode Ctrl+Alt+Enter (dock)
+    // as Alt+Enter (evaluate). Keep the negotiated kitty protocol first.
+    fn use_modify_other_keys(&self) -> bool {
+        cfg!(unix) && !self.keyboard && profiles::supports_modify_other_keys(&self.name)
+    }
+
     /// One line for the log and the settings sheet.
     pub fn summary(&self) -> String {
         let mark = |on: bool| if on { "✓" } else { "✗" };
@@ -574,6 +580,8 @@ pub mod profiles {
         #[cfg_attr(not(any(windows, test)), allow(dead_code))]
         #[serde(default)]
         windows_pixel_input_since: Option<u32>,
+        #[serde(default)]
+        modify_other_keys_since: Option<u32>,
     }
 
     const fn symbols_by_default() -> bool {
@@ -588,6 +596,7 @@ pub mod profiles {
                 symbols: true,
                 pointer_modifier_reset: false,
                 windows_pixel_input_since: None,
+                modify_other_keys_since: None,
             }
         }
     }
@@ -882,15 +891,16 @@ pub mod profiles {
     /// Rust only parses the version reported by terminal identification.
     #[cfg(any(windows, test))]
     pub(super) fn supports_windows_pixel_input(terminal: &str) -> bool {
+        supports_release(terminal, |profile| profile.windows_pixel_input_since)
+    }
+
+    pub(super) fn supports_modify_other_keys(terminal: &str) -> bool {
+        supports_release(terminal, |profile| profile.modify_other_keys_since)
+    }
+
+    fn supports_release(terminal: &str, since: fn(Capabilities) -> Option<u32>) -> bool {
         let active = super::active_identity(terminal);
-        let Some(profile) = table()
-            .terminals
-            .iter()
-            .find(|known| matches_profile(active, &known.terminal))
-        else {
-            return false;
-        };
-        let Some(minimum) = profile.capabilities.windows_pixel_input_since else {
+        let Some(minimum) = since(capabilities(active)) else {
             return false;
         };
         active
@@ -2110,7 +2120,6 @@ pub fn cell_pixels_now() -> Option<(u16, u16)> {
 /// An entered terminal plus the capabilities negotiated for this session.
 pub struct TerminalSession {
     terminal: StudioTerminal,
-    enhanced_keyboard: bool,
     features: TerminalFeatures,
     cursor_color: Option<Color>,
     cursor_shape: Option<CaretShape>,
@@ -2157,13 +2166,9 @@ const SHIFT_CLICK_CAPTURE: &[u8] = b"\x1b[>1s";
 /// Returns Shift+click to the terminal's own selection.
 const SHIFT_CLICK_RELEASE: &[u8] = b"\x1b[>0s";
 
-fn queue_terminal_entry(
-    output: &mut impl Write,
-    enhanced_keyboard: bool,
-    pixel_mouse: bool,
-) -> io::Result<()> {
+fn queue_terminal_entry(output: &mut impl Write, features: &TerminalFeatures) -> io::Result<()> {
     queue!(output, EnterAlternateScreen)?;
-    if enhanced_keyboard {
+    if features.keyboard {
         queue!(
             output,
             PushKeyboardEnhancementFlags(
@@ -2174,6 +2179,8 @@ fn queue_terminal_entry(
                     | KeyboardEnhancementFlags::REPORT_ASSOCIATED_TEXT
             )
         )?;
+    } else if features.use_modify_other_keys() {
+        output.write_all(b"\x1b[>4;1m")?;
     }
     queue!(
         output,
@@ -2187,7 +2194,7 @@ fn queue_terminal_entry(
     )?;
     // After the cell-mode capture, which it refines: the same SGR reports,
     // with the pointer in pixels.
-    if pixel_mouse {
+    if features.pixel_mouse && !cfg!(windows) {
         output.write_all(b"\x1b[?1016h")?;
     }
     // XTSHIFTESCAPE: xterm, Ghostty and foot keep a Shift+click for their
@@ -2220,7 +2227,6 @@ impl TerminalSession {
         // setup is still unwound if a later write fails.
         let mut session = Self {
             terminal,
-            enhanced_keyboard: false,
             features: TerminalFeatures::default(),
             cursor_color: None,
             cursor_shape: None,
@@ -2234,8 +2240,8 @@ impl TerminalSession {
             #[cfg(windows)]
             input_cell_pixels: std::cell::Cell::new(None),
         };
-        session.enhanced_keyboard = matches!(supports_keyboard_enhancement(), Ok(true));
-        session.features = TerminalFeatures::detect(session.enhanced_keyboard);
+        session.features =
+            TerminalFeatures::detect(matches!(supports_keyboard_enhancement(), Ok(true)));
         #[cfg(windows)]
         {
             let input = windows_terminal_input(&mut session.features);
@@ -2244,11 +2250,7 @@ impl TerminalSession {
         }
         let mut stdout = session.terminal.backend_mut();
 
-        queue_terminal_entry(
-            &mut stdout,
-            session.enhanced_keyboard,
-            session.features.pixel_mouse && !cfg!(windows),
-        )?;
+        queue_terminal_entry(&mut stdout, &session.features)?;
         #[cfg(windows)]
         if let Some(input) = session.windows_input.get_mut().as_mut() {
             // Crossterm's Windows mouse capture replaces the console mode.
@@ -2504,7 +2506,7 @@ impl TerminalSession {
     /// input preserves these modifiers natively; Unix terminals need the
     /// negotiated progressive keyboard protocol.
     pub fn precise_modified_keys(&self) -> bool {
-        cfg!(windows) || self.enhanced_keyboard
+        cfg!(windows) || self.features.keyboard
     }
 
     /// Held computer-piano keys require real releases, not a terminal-name
@@ -2515,7 +2517,7 @@ impl TerminalSession {
         if self.windows_input.borrow().is_some() {
             return true;
         }
-        self.enhanced_keyboard
+        self.features.keyboard
     }
 
     pub fn features(&self) -> &TerminalFeatures {
@@ -2555,8 +2557,10 @@ impl Drop for TerminalSession {
             return;
         }
         let backend = self.terminal.backend_mut();
-        if self.enhanced_keyboard {
+        if self.features.keyboard {
             let _ = queue!(backend, PopKeyboardEnhancementFlags);
+        } else if self.features.use_modify_other_keys() {
+            let _ = backend.write_all(b"\x1b[>4;0m");
         }
         // The pointer shape is the terminal's state, not ours to keep: an
         // I-beam left behind over the shell would outlive the studio.
@@ -3234,12 +3238,19 @@ mod tests {
     #[test]
     fn keyboard_enhancement_is_enabled_inside_the_alternate_screen() {
         let mut bytes = Vec::new();
-        queue_terminal_entry(&mut bytes, true, true).expect("queue terminal entry");
+        let features = TerminalFeatures {
+            name: "WezTerm 20240203".into(),
+            keyboard: true,
+            pixel_mouse: true,
+            ..TerminalFeatures::default()
+        };
+        queue_terminal_entry(&mut bytes, &features).expect("queue terminal entry");
         let output = String::from_utf8(bytes).expect("terminal sequences are ASCII");
         // Alternate characters are required for shifted text in iTerm2;
         // event types retain piano releases. Associated text keeps composed
         // characters such as Option+4. Test the actual wire request.
         assert!(output.contains("\x1b[>31u"));
+        assert!(!output.contains("\x1b[>4;1m"));
         let alternate = output.find("\x1b[?1049h").expect("alternate screen");
         let keyboard = output.find("\x1b[>").expect("keyboard enhancement");
         let paste = output.find("\x1b[?2004h").expect("bracketed paste");
@@ -3254,7 +3265,8 @@ mod tests {
         assert!(capture < shift);
 
         let mut bytes = Vec::new();
-        queue_terminal_entry(&mut bytes, false, false).expect("queue terminal entry");
+        queue_terminal_entry(&mut bytes, &TerminalFeatures::default())
+            .expect("queue terminal entry");
         let output = String::from_utf8(bytes).expect("terminal sequences are ASCII");
         assert!(
             !output.contains("\x1b[?1016h"),

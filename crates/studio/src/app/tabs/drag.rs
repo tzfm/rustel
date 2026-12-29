@@ -54,6 +54,9 @@ impl App {
             return;
         }
         let Some((index, hit)) = self.scene_chip_at(x, y) else {
+            if let Some(step) = self.tab_counter_at(x, y) {
+                self.scroll_tabs(step);
+            }
             return;
         };
         if self.strip_mode != SceneStripMode::Idle {
@@ -87,7 +90,7 @@ impl App {
         if from >= count {
             return None;
         }
-        view::scene_strip_layout(self.regions.scenes, &self.scene_chips())
+        self.strip_layout()
             .drop_index(from, x)
             .map(|i| i.min(count - 1))
     }
@@ -105,7 +108,8 @@ impl App {
             self.tab_slot(from, x)
         } else {
             // With no insertion slot, every trailing chip slides over the gap.
-            view::scene_strip_hits(self.regions.scenes, &self.scene_chips())
+            self.strip_layout()
+                .hits
                 .iter()
                 .rposition(|hit| !hit.is_empty())
         };
@@ -154,11 +158,9 @@ impl App {
         self.dirty_frame = true;
         if !self.ui_settings.animation || grab.at.is_none() {
             self.tab_slide = None;
-            self.pane_slide = None;
             return;
         }
         let started = Instant::now();
-        self.pane_slide = self.paths_to(&self.panes, &self.regions, started);
         let slide = self.tab_slide_frame(started);
         self.tab_slide = None;
         self.tab_return = Some(TabReturn {

@@ -197,8 +197,12 @@ impl App {
         self.dirty_frame = true;
         match self.placement(source, target) {
             Ok(Some((panes, regions))) => {
-                self.slide_panes_to(&panes, &regions, std::time::Instant::now());
+                self.pane_landing = self
+                    .ui_settings
+                    .animation
+                    .then(|| (source, std::time::Instant::now()));
                 self.panes = panes;
+                self.dock_viewports(&regions);
                 self.status.clear();
                 self.focus_pane(self.panes.focused());
                 self.save_manifest_soon();
@@ -262,7 +266,8 @@ fn place_at_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::support::app_over;
+    use crate::app::tests::support::{app_over, app_over_score, mouse};
+    use crate::app::{MouseButton, MouseEventKind};
 
     #[test]
     fn docking_across_uneven_rows_keeps_the_scores_aligned() {
@@ -291,6 +296,85 @@ mod tests {
         assert!(app.dock_target_at(x, y).is_some());
         app.toggle_help();
         assert!(app.dock_target_at(x, y).is_none());
+    }
+
+    #[test]
+    fn a_swap_keeps_the_scrolled_score_at_the_previewed_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let score = format!("// first\n{}// line 25\n", "\n".repeat(23));
+        let mut app = app_over_score(directory.path(), &score);
+        app.ui_settings.animation = false;
+        app.features.pixel_mouse = false;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+        let mut first_row = |app: &mut App, pane: usize| {
+            terminal
+                .draw(|frame| app.paint_into(frame, std::time::Instant::now()).unwrap())
+                .unwrap();
+            let area = app.regions.panes[pane].editor;
+            let frame = terminal.backend().buffer();
+            (area.x..area.right())
+                .map(|x| frame[(x, area.y)].symbol())
+                .collect::<String>()
+        };
+        first_row(&mut app, 0);
+        app.open_pane();
+        first_row(&mut app, 0);
+        app.resize_pane_width(true);
+        assert!(first_row(&mut app, 0).contains("// first"));
+        let left = app.regions.panes[0].editor;
+        let right = app.regions.panes[1].editor;
+        assert_ne!(left.width, right.width);
+        let (x, y) = (left.x + left.width / 2, left.y + left.height / 2);
+        for _ in 0..8 {
+            mouse(&mut app, MouseEventKind::ScrollDown, x, y);
+        }
+        assert!(first_row(&mut app, 0).contains("// line 25"));
+        assert_eq!(app.panes.focused(), 1);
+
+        let title = app.regions.panes[1].title;
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            title.x + 2,
+            title.y,
+        );
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+        assert!(first_row(&mut app, 1).contains("// line 25"));
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert!(first_row(&mut app, 1).contains("// line 25"));
+        assert_eq!(app.panes.focused(), 0);
+
+        // Both sides of a moving divider keep their own scroll positions.
+        let before = app.regions.panes[1].area.width;
+        app.resize_pane_width(true);
+        assert!(first_row(&mut app, 1).contains("// line 25"));
+        let edge = app.regions.panes[1].area;
+        assert!(edge.width < before);
+
+        app.focus_pane(1);
+        let y = edge.y + 4;
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            edge.x + 1,
+            y,
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            edge.x - 3,
+            y,
+        );
+        assert!(first_row(&mut app, 1).contains("// line 25"));
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            edge.x - 5,
+            y,
+        );
+        assert!(first_row(&mut app, 1).contains("// line 25"));
+        assert_eq!(app.regions.panes[1].area.width, edge.width + 6);
     }
 
     #[test]

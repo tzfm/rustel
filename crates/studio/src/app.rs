@@ -1357,6 +1357,7 @@ struct App {
     /// enough for its caret line to show its marks.
     marks_muted: Option<SceneId>,
     capabilities: KeyboardCapabilities,
+    alt_held: [bool; 2],
     piano: piano_mode::PianoMode,
     /// The revision of the audible scene the installed layout was evaluated
     /// at, and the text of that revision.
@@ -1559,10 +1560,13 @@ struct App {
     devices: DeviceScanner,
     panel: Option<DevicePanel>,
     strip_mode: SceneStripMode,
+    /// First visible tab while browsing the strip independently of the score.
+    strip_first: Option<usize>,
     pane_keys: Option<tabs::PaneKeys>,
+    vertical_swap: Option<(SceneId, SceneId)>,
     tab_slide: Option<(Instant, view::TabSlide)>,
     tab_return: Option<tabs::TabReturn>,
-    pane_slide: Option<tabs::PaneSlide>,
+    pane_landing: Option<(SceneId, Instant)>,
     pane_divider_hover: Option<panes::DividerHover>,
     pane_row_hover: Option<panes::DividerHover>,
     panel_close_hover: Option<panel_close::PanelCloseHover>,
@@ -2053,6 +2057,7 @@ impl App {
             readiness_due: None,
             marks_muted: None,
             capabilities: KeyboardCapabilities::legacy(),
+            alt_held: [false; 2],
             piano: piano_mode::PianoMode::default(),
             visual_revision,
             visual_replay_block: None,
@@ -2147,10 +2152,12 @@ impl App {
             devices: DeviceScanner::default(),
             panel: None,
             strip_mode: SceneStripMode::Idle,
+            strip_first: None,
             pane_keys: None,
+            vertical_swap: None,
             tab_slide: None,
             tab_return: None,
-            pane_slide: None,
+            pane_landing: None,
             pane_divider_hover: None,
             pane_row_hover: None,
             panel_close_hover: None,
@@ -2559,6 +2566,7 @@ impl App {
     }
 
     fn note_scene_visit(&mut self, scene: SceneId) {
+        self.strip_first = None;
         self.scene_visits.retain(|visited| *visited != scene);
         self.scene_visits.insert(0, scene);
     }

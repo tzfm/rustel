@@ -25,7 +25,10 @@ impl PanelCloseTarget {
         if title.width < 5 || !title.contains((mark_x, title.y).into()) {
             return None;
         }
-        let hit_x = mark_x.saturating_sub(1).max(title.x);
+        let hit_x = match item {
+            CloseItem::Tab(_) => mark_x,
+            _ => mark_x.saturating_sub(1).max(title.x),
+        };
         Some(Self {
             item,
             title,
@@ -185,10 +188,7 @@ impl App {
             }
             return PanelCloseTarget::new(CloseItem::Tab(id), tab, tab.right() - 2);
         }
-        if self.panes.len() < 2
-            || self.panes.len() != self.regions.pane_count
-            || self.pane_slide.is_some()
-        {
+        if self.panes.len() < 2 || self.panes.len() != self.regions.pane_count {
             return None;
         }
         let index = self.pane_at(x, y)?;

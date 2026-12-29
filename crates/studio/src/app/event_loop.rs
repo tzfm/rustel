@@ -362,14 +362,14 @@ impl App {
             advance_focus_rotation_flash(&mut self.focus_rotation_flash, now);
         self.dirty_frame |= rotation_flash_expired;
         let sliding = self.advance_tab_slide(now);
-        let panes_sliding = self.advance_pane_slide(now);
+        let pane_fading = self.advance_pane_landing(now);
         let divider_fading = self.advance_pane_divider_hover(now);
         let close_fading = self.advance_dock_close_hover(now);
         (
             flashing
                 || rotation_flashing
                 || sliding
-                || panes_sliding
+                || pane_fading
                 || divider_fading
                 || close_fading,
             now,
@@ -510,6 +510,16 @@ impl App {
             if self.remote.is_some() {
                 self.poll_remote()?;
             }
+            // A missed SIGWINCH leaves an idle screen at its old size.
+            // Ratatui already checks the terminal on every draw.
+            #[cfg(unix)]
+            if !animating
+                && !self.dirty_frame
+                && let Ok(size) = terminal.terminal_mut().size()
+                && size != self.frame.as_size()
+            {
+                self.handle_terminal_event(Event::Resize(size.width, size.height))?;
+            }
             if frame_is_due(
                 animating,
                 self.dirty_frame,
@@ -547,9 +557,6 @@ impl App {
             // bus, ALSA's "Midi Through"), the loop keeps its long idle
             // sleep.
             let wait_from = Instant::now();
-            // A preview can start during draw, after the animation poll.
-            // Give it the next frame instead of the idle delay.
-            let animating = animating || self.advance_pane_slide(wait_from);
             let wait = loop_wait(
                 pacing_wait(
                     animating,

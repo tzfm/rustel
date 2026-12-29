@@ -109,6 +109,10 @@ Press ^E to open a second pane or close the focused pane. View > Add pane
 shows the next scene that is off screen. If all scenes are visible, Studio
 creates one. View > Full-size pane zooms the focused pane.
 
+When tabs run off the screen, scroll over the tab strip or click `‹2` or
+`2›` to reveal more. The number counts hidden tabs. The score stays put
+until you select a tab.
+
 Drag a tab along the strip to change its position. You can also use
 Scene > Move tab left or Move tab right. Prebakes stay at the end.
 
@@ -122,10 +126,12 @@ Drop it at an edge to put it beside, above or below a score. The grid has
 up to two rows. Drop it in the center to show it in that pane. If both
 scores are visible, they swap places.
 
-Press Ctrl+Alt+Enter to dock from the keyboard. Press Tab or Shift+Tab to
-pick a pane. Use the arrows or `hjkl` to pick an edge, or Space for the
-center. Press Enter to dock or Esc to cancel. In Vim mode, `<C-w>d` opens
-the same preview. To split the current pane, open a second tab first.
+Press Ctrl+Alt+Enter to dock from the keyboard. On a Mac, Alt is Option.
+Studio previews another row or a swap if a new column would not fit.
+Press Tab or Shift+Tab to pick a pane. Use the arrows or `hjkl` to pick
+an edge, or Space for the center. Press Enter to dock or Esc to cancel.
+In Vim mode, `<C-w>d` opens the same preview. To split the current pane,
+open a second tab first.
 
 Drag the vertical divider to resize columns. If the score on the left
 needs a scrollbar, its handle appears on the divider. Drag the line to
@@ -133,19 +139,25 @@ scroll or either arrow beside it to resize. Drag the rightmost four cells
 of a lower pane's title to resize rows. Hover anywhere on that title to
 reveal the row grip. In View > Resize pane, Left and Right change the width.
 Up makes the row taller and Down makes it shorter. You can also use `hjkl`.
-Enter or Esc finishes the resize.
+Enter or Esc finishes the resize. If you scroll away from the cursor,
+resizing keeps your place in each score.
 Ctrl+Alt+arrows resize the focused pane directly. Add Shift to swap it with
-the pane in that direction. View > Arrange panes lets you pick any pane
+the pane in that direction. Reverse a vertical swap to put both scores back,
+even when the two rows have different widths.
+
+Press Ctrl+F10 or open View > Arrange panes. Pick a pane
 with Tab, Shift+Tab, arrows or `hjkl`, then swap with Enter. Press `d` in
 that mode to choose a docking side with arrows or `hjkl`, then press Enter.
 Swapping shows the destination before you confirm it. Vim `<C-w>r` and `<C-w>R`
 open the resize and swap modes. The divider lines stay visible. Resize
 arrows appear on hover and fade for two seconds after the pointer leaves.
 Keyboard resize keeps them visible.
-Some terminals and desktops take modified arrows or Enter for their own
-panes or workspaces. Use the View menu's resize and arrangement modes there.
-Those modes use plain arrows or `hjkl`. Use View > Add pane first if only
-one pane is visible.
+
+WezTerm reserves Ctrl+Alt+Shift+arrows for its own panes. Press Ctrl+F10,
+use Tab to select a target, then press Enter to swap in Studio. On macOS
+and Linux, Studio asks WezTerm 20221119 and later to preserve the Control
+key on Ctrl+Alt+Enter. If a terminal drops that modifier, press Ctrl+F10
+then `d` to dock. If only one pane is visible, use View > Add pane first.
 
 Hover over a tab to show `×`. Click it to close the tab. A coloured `!`
 marks a problem in the score. Shared tabs stay open. On a pane or panel
@@ -1158,6 +1170,8 @@ takes, so some of them can stop working. Press Del on the row to return to
 automatic.
 
 To change a shortcut, select its row, press Enter, then press the new chord.
+Leave Alt or Option out of custom shortcuts. Studio keeps listening if
+you press one of them.
 Del restores the default. The panel shortcuts Alt+O, Alt+R, Alt+D and Alt+T
 are at the end of the list. The panel footers show the chord you set.
 
@@ -1308,7 +1322,8 @@ The Vim list keys row in the Vim section of Settings > Keybinds is on by
 default. Plain `j`, `k`, `h`, and `l` move lists, menus, and help as the
 arrows do. Ctrl+D and Ctrl+U page every list panel. A panel command keeps
 its meaning. The other menu letters do too. While the row is on, these four
-letters navigate menus even when they spell a menu mnemonic. Turn the row
+letters navigate menus even when they spell a menu mnemonic. For example,
+press Shift+H in View to close the focused pane. Turn the row
 off to keep them for text fields and menu mnemonics. The arrows always work.
 
 A search box in the reference column starts in Command mode while the list

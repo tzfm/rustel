@@ -502,11 +502,11 @@ impl BindAction {
             Self::SmartAction => ctrl(Char('j')),
             Self::Split => ctrl(Char('e')),
             Self::HopPane => plain(F(10)),
-            // unused: the pane grid's own keys ship unbound; Vim's Ctrl+W
+            Self::SwapPane => ctrl(F(10)),
+            // unused: the remaining pane keys ship unbound; Vim's Ctrl+W
             // mappings, the View menu, or a learnt key reach them
             Self::OpenPane
             | Self::DockTab
-            | Self::SwapPane
             | Self::MoveTabLeft
             | Self::MoveTabRight
             | Self::ResizePane
@@ -870,10 +870,8 @@ impl Reach {
 
 /// One chord: a key and the modifiers that have to be with it.
 ///
-/// Alt is deliberately not part of the model. The studio binds nothing to
-/// it - option is how a Mac types characters - so a chord learnt with alt
-/// held is read without it rather than stored with it, and no binding can
-/// ever take a key the terminal spends on text.
+/// Option composes text on a Mac. The learner rejects Alt chords rather
+/// than storing a different shortcut without the modifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyCombo {
     pub code: KeyCode,
@@ -1297,10 +1295,8 @@ pub enum KeybindCapture {
 }
 
 /// The actions that keep their default where the terminal can send it, and
-/// take no spare key where it cannot. The knobs column opens from View ▸
-/// Knobs too, so a legacy terminal's few spare keys stay with the actions
-/// that have no other door.
-pub const NO_SPARE_KEY: &[BindAction] = &[BindAction::Knobs];
+/// take no spare key where it cannot. Both have View menu entries.
+pub const NO_SPARE_KEY: &[BindAction] = &[BindAction::Knobs, BindAction::SwapPane];
 
 /// The actions the studio ships with no chord, on purpose. Background jobs
 /// and Memory open from their View menu rows, and the memory breakdown from
@@ -1310,7 +1306,7 @@ pub const NO_SPARE_KEY: &[BindAction] = &[BindAction::Knobs];
 /// who wants one learns it in Settings ▸ Keybinds. Save has
 /// the Scene menu, and `:w` in Vim, for the same reason.
 ///
-/// The pane grid's own keys ship with no chord as well. Every Ctrl letter
+/// Most pane grid actions ship with no chord as well. Every Ctrl letter
 /// is taken, and a terminal keeps most chords that would suit them. Vim's
 /// shipped `Ctrl+W` mappings reach them, the View menu has the common ones,
 /// and the mouse moves a border.
@@ -1329,7 +1325,6 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::Format,
     BindAction::OpenPane,
     BindAction::DockTab,
-    BindAction::SwapPane,
     BindAction::MoveTabLeft,
     BindAction::MoveTabRight,
     BindAction::ResizePane,
@@ -1597,6 +1592,16 @@ impl Keybinds {
     /// Reachability for contextual shortcut hints outside the primary row.
     pub fn delivers(&self, combo: &KeyCombo) -> bool {
         self.reach.delivers(&combo.normalized())
+    }
+
+    pub(crate) fn pane_chord_available(&self, code: KeyCode, shift: bool) -> bool {
+        let mut modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        modifiers.set(KeyModifiers::SHIFT, shift);
+        super::terminal::profiles::direct_steals(
+            &self.reach.terminal,
+            &KeyEvent::new(code, modifiers),
+        )
+        .is_none()
     }
 
     fn portable_candidates() -> impl Iterator<Item = KeyCombo> {

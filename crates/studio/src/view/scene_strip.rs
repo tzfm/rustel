@@ -9,6 +9,20 @@ pub struct SceneStripLayout {
 }
 
 impl SceneStripLayout {
+    /// A counter's number and arrow share the same target.
+    pub(crate) fn counter_step(&self, area: Rect, x: u16, y: u16) -> Option<isize> {
+        if y != area.y || !area.contains((x, y).into()) {
+            return None;
+        }
+        if self.before > 0 && x - area.x < STRIP_MARKER {
+            Some(-1)
+        } else if self.after > 0 && area.right() - x <= STRIP_MARKER {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
     fn visible(&self, index: usize) -> Option<Rect> {
         self.hits.get(index).copied().filter(|hit| !hit.is_empty())
     }
@@ -50,8 +64,8 @@ pub struct TabSlide {
     pub grab_x: Option<u16>,
 }
 
-/// Tabs and panes ease out on the same terminal cell grid.
-pub(crate) fn slide_cell(start: u16, end: u16, progress: f32) -> u16 {
+/// Ease out on the terminal cell grid.
+fn slide_cell(start: u16, end: u16, progress: f32) -> u16 {
     let t = 1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(2);
     (f32::from(start) + t * (f32::from(end) - f32::from(start))).round() as u16
 }
@@ -138,17 +152,18 @@ pub(super) fn pane_style(theme: &Theme, colour: Color, focused: bool) -> Style {
 /// Where each chip of the strip lands, computed the same way it is drawn.
 /// A chip is `▶1 name ♪c1/10 ●` followed by the close mark's padding.
 ///
-/// Sixteen scenes need over two hundred columns, so on any ordinary
-/// terminal the strip cannot show them all. It scrolls rather than
-/// clipping, and what it scrolls to is the chip you are on: the whole
-/// point of the strip is to say which scene is lit, and a lit chip that
-/// has fallen off the end says nothing.
-///
-/// The window is derived from the chips themselves rather than kept as
-/// state, so there is nothing to invalidate when a scene is added, closed
-/// or renamed - and a rename that grows a chip cannot leave the strip
-/// scrolled somewhere stale.
+/// By default the strip follows the current chip, without clipping any tab.
 pub fn scene_strip_layout(area: Rect, chips: &[SceneChip]) -> SceneStripLayout {
+    scene_strip_layout_from(area, chips, None)
+}
+
+/// While browsing, start at the requested tab even if that puts the
+/// current score off the strip. Drawing, clicking and dragging all use it.
+pub(crate) fn scene_strip_layout_from(
+    area: Rect,
+    chips: &[SceneChip],
+    start: Option<usize>,
+) -> SceneStripLayout {
     let empty = || SceneStripLayout {
         hits: vec![Rect::default(); chips.len()],
         before: 0,
@@ -194,21 +209,11 @@ pub fn scene_strip_layout(area: Rect, chips: &[SceneChip]) -> SceneStripLayout {
     // Otherwise scroll the least that keeps the current chip on screen,
     // so the strip only moves when it has to and the chips before the
     // current one stay put as long as they can.
-    let mut first = 0usize;
+    let mut first = start.unwrap_or(0).min(chips.len() - 1);
     loop {
         let left = if first == 0 { 0 } else { STRIP_MARKER };
         let (hits, last) = seat(first, left, STRIP_MARKER);
-        let seated_all = last + 1 == chips.len() && !hits[chips.len() - 1].is_empty();
-        if !hits[current].is_empty() || first >= current {
-            let right = if seated_all { 0 } else { STRIP_MARKER };
-            // Re-seat without reserving the right marker when nothing is
-            // after the last chip, so the final chip is not dropped to
-            // make room for a counter of zero.
-            let (hits, last) = if seated_all {
-                (hits, last)
-            } else {
-                seat(first, left, right)
-            };
+        if start.is_some() || !hits[current].is_empty() || first >= current {
             return SceneStripLayout {
                 hits,
                 before: first,
@@ -335,6 +340,7 @@ impl LiftedTab {
 /// one marked, and the chords that drive it at the right.
 pub(super) struct SceneStrip<'a> {
     pub keybinds: &'a crate::keybinds::Keybinds,
+    pub(super) first: Option<usize>,
     pub(super) chips: &'a [SceneChip],
     pub(super) mode: &'a SceneStripMode,
     pub(super) slide: Option<TabSlide>,
@@ -370,7 +376,7 @@ impl Widget for SceneStrip<'_> {
             );
         }
         let area = Rect::new(area.x, area.y, area.width, 1);
-        let mut layout = scene_strip_layout(area, self.chips);
+        let mut layout = scene_strip_layout_from(area, self.chips, self.first);
         let returning = self.lifted.map_or(0.0, |tab| tab.progress);
         let mut moving = self
             .slide
@@ -701,6 +707,7 @@ mod tests {
         let area = Rect::new(0, 1, 120, 1);
         let mut buffer = Buffer::empty(area);
         SceneStrip {
+            first: None,
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Idle,
@@ -743,6 +750,7 @@ mod tests {
 
         let mut renaming = Buffer::empty(area);
         SceneStrip {
+            first: None,
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Renaming("dr".into()),
@@ -775,6 +783,7 @@ mod tests {
     ) -> Buffer {
         let mut buffer = Buffer::empty(area);
         SceneStrip {
+            first: None,
             keybinds: &crate::keybinds::Keybinds::default(),
             chips,
             mode: &SceneStripMode::Idle,
@@ -1009,6 +1018,7 @@ mod tests {
             let area = Rect::new(3, 2, 80, 1);
             let mut buffer = Buffer::empty(area);
             SceneStrip {
+                first: None,
                 keybinds: &crate::keybinds::Keybinds::default(),
                 chips: &chips,
                 mode: &SceneStripMode::Idle,
@@ -1092,6 +1102,7 @@ mod tests {
         let area = Rect::new(0, 1, 120, 1);
         let mut buffer = Buffer::empty(area);
         SceneStrip {
+            first: None,
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Idle,
@@ -1155,6 +1166,7 @@ mod tests {
         let area = Rect::new(0, 0, 200, 1);
         let mut buffer = Buffer::empty(area);
         SceneStrip {
+            first: None,
             keybinds: &bindings,
             chips: &chips,
             mode: &SceneStripMode::Idle,
@@ -1188,6 +1200,7 @@ mod tests {
         }
         let mut buffer = Buffer::empty(area);
         SceneStrip {
+            first: None,
             keybinds: &bindings,
             chips: &chips,
             mode: &SceneStripMode::Idle,
@@ -1242,6 +1255,7 @@ mod tests {
         let area = Rect::new(0, 0, 120, 1);
         let mut buffer = Buffer::empty(area);
         SceneStrip {
+            first: None,
             keybinds: &crate::keybinds::Keybinds::default(),
             chips: &chips,
             mode: &SceneStripMode::Idle,

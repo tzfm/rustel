@@ -527,6 +527,12 @@ fn shortcut_rows_with_keybinds(
     keybinds: &Keybinds,
 ) -> Vec<HelpRow> {
     let hint = |action: BindAction| shortcut_hint(keybinds, action);
+    let arrow_chords = |shift| {
+        [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down]
+            .into_iter()
+            .all(|code| keybinds.pane_chord_available(code, shift))
+    };
+    let resize_keys = arrow_chords(false);
     let scene_switch = |split| {
         join_hints(
             [
@@ -687,7 +693,11 @@ fn shortcut_rows_with_keybinds(
         ),
         HelpRow::new(
             hint(BindAction::Split),
-            "split the editor; in a split, close the focused pane",
+            if keybinds.editor_keybindings() == EditorKeybindings::Vim {
+                "split or close the focused pane. Shift+H closes it in the View menu"
+            } else {
+                "split the editor; in a split, close the focused pane"
+            },
         ),
         HelpRow::new(
             hint(BindAction::HopPane),
@@ -706,15 +716,33 @@ fn shortcut_rows_with_keybinds(
             "arrows or hjkl resize. Drag a divider or lower title's end",
         ),
         HelpRow::new(
-            "Ctrl+Alt+arrows",
-            "when the terminal sends them, resize. Add Shift to swap",
+            if resize_keys {
+                "Ctrl+Alt+arrows"
+            } else {
+                "View > Resize pane"
+            },
+            if !resize_keys {
+                "the terminal can take resize keys. Use arrows or hjkl in Resize pane"
+            } else if !arrow_chords(true) {
+                "resize. The terminal can take Shift with these keys. Use Arrange panes to swap"
+            } else {
+                "when the terminal sends them, resize. Add Shift to swap"
+            },
         ),
         HelpRow::new(
             shortcut_or_menu(keybinds, BindAction::SwapPane, "View > Arrange panes"),
             "Tab or arrows choose a pane. Enter swaps, d docks",
         ),
         HelpRow::new(
-            shortcut_or_menu(keybinds, BindAction::DockTab, "Ctrl+Alt+Enter"),
+            shortcut_or_menu(
+                keybinds,
+                BindAction::DockTab,
+                if capabilities.enhanced && keybinds.pane_chord_available(KeyCode::Enter, false) {
+                    "Ctrl+Alt+Enter"
+                } else {
+                    "Arrange panes, then d"
+                },
+            ),
             "Tab picks a pane, arrows pick a side, Space picks the center, Enter docks",
         ),
         HelpRow::new(

@@ -821,6 +821,36 @@ mod tests {
             }
         }
 
+        #[test]
+        fn option_reported_separately_docks_without_starting_playback() {
+            for vim in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut app = cascade_app(directory.path());
+                app.new_scene(false);
+                use_builtin_synth(&mut app);
+                if vim {
+                    app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+                    app.sync_editor_keybindings();
+                }
+                for side in [ModifierKeyCode::LeftAlt, ModifierKeyCode::RightAlt] {
+                    let option = KeyCode::Modifier(side);
+                    press(&mut app, option, KeyModifiers::ALT);
+                    press(&mut app, KeyCode::Enter, KeyModifiers::CONTROL);
+                    assert!(app.pane_keys.is_some(), "vim={vim}, {side:?}");
+                    assert!(!evaluation_underway(&app));
+                    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+                    app.handle_terminal_event(Event::Key(KeyEvent::new_with_kind(
+                        option,
+                        KeyModifiers::ALT,
+                        KeyEventKind::Release,
+                    )))
+                    .unwrap();
+                }
+                press(&mut app, KeyCode::Enter, KeyModifiers::CONTROL);
+                assert!(evaluation_underway(&app), "Ctrl+Enter still plays");
+            }
+        }
+
         /// Rewind-update moved onto a new chord fires as the transport from
         /// anywhere, and the ^⇧S it was moved off does not fall through to the
         /// legacy reading of ^S, which would make the freed key an update.
@@ -940,6 +970,13 @@ mod tests {
             // And the sheet survived the whole walk: still open, still on its
             // rows, still working.
             assert!(app.settings_sheet.is_some());
+            press(
+                &mut app,
+                KeyCode::Char('3'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            );
+            assert!(app.keybind_learn.is_some());
+            assert!(!app.keybinds.overridden(BindAction::Undo));
         }
 
         /// ctrl+space is refused AND SAID: terminals that never send it whole

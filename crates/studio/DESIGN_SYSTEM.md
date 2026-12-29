@@ -341,7 +341,7 @@ a text that the user can read nowhere else.
 
 | Motion | Owner | Timing |
 | --- | --- | --- |
-| tab and pane slide | `app/tabs.rs`, `view/scene_strip.rs` `slide_cell` | 130 ms |
+| tab slide and pane highlight fade | `app/tabs.rs`, `view/scene_strip.rs`, `view.rs` | 130 ms |
 | toast | `App::toast`, `view/footer.rs` `render_toast` | 1.4 s |
 | focus landing flash | `app/focus.rs` | 300 ms |
 | evaluation flash | `app/evaluation_flash.rs`, `view/eval_effects.rs` | one pulse on success, two on failure |
@@ -577,8 +577,9 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
 - The current chip uses `pane_style`: `fill_text()` on the pane colour,
   BOLD. A chip shown in the other pane has a dim fill of its colour. A
   playing chip elsewhere is `ok`. Other chips are `muted`. Numbers are DIM.
-- Chips are never cut. The strip scrolls to keep the current chip in view
-  and shows `‹N` and `N›` counters.
+- Chips are never cut. Wheel over the strip or click `‹N` or `N›` to
+  browse hidden tabs without moving the score. The strip follows the
+  current chip again when you select a scene or resize the window.
 - Rename mode: the current chip shows the draft and `▏`. The right side
   shows `Enter renames · Esc cancels` in `warn`.
 - Learn mode: the right side shows `hit a pad on your controller · Esc
@@ -600,10 +601,11 @@ from `App::scene_chips` in `app/scene_strip.rs` (`view::SceneChip`).
   Show a destination only for a change. Esc, a missed drop or a drop
   back at the source slides the chip home and restores the original grid.
   With animation off, restore it immediately.
-- `app/render.rs` draws the scores in the proposed layout. The moving
-  score slides over its neighbours with a light wash of its pane colour.
-  The pointer still uses the original grid until release. Enter or a drop
-  applies the layout. Esc cancels. View > Arrange panes starts a swap.
+- `app/render.rs` draws each score and title in its proposed pane.
+  A light wash of the pane colour marks the destination. It fades after
+  Enter or a drop applies the layout. The pointer uses the original grid
+  until release. Esc cancels. Ctrl+F10 or View > Arrange panes
+  starts a swap. The footer shows the active gesture and its keys.
   Its `d` key switches to the same docking preview without a Dock menu row.
 
 ### 4.6 Pane title
@@ -626,7 +628,9 @@ line scrolls that score and the cells on either side resize the panes.
 Otherwise all three cells resize. A docked column shares its left rule
 with the score's scrollbar too. Both grips' arrows fade after the pointer leaves.
 The vertical rule stays visible. View > Resize pane keeps the arrows
-visible and uses arrows or `hjkl` to move the borders.
+visible and uses arrows or `hjkl` to move the borders. A resize keeps a
+visible caret on screen. If the caret is off screen, each pane keeps its
+own scroll position through the resize.
 
 ### 4.7 Editor pane
 
