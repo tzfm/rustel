@@ -163,6 +163,13 @@ impl App {
     /// the imports and the sounds follow the text as before.
     pub(super) fn submit_lint(&mut self) {
         self.lint_pending = false;
+        let scene_id = self.scenes.current().id;
+        if self.unsupported_collab_target(scene_id).is_some() {
+            if self.lint.remove(&scene_id).is_some() {
+                self.dirty_frame = true;
+            }
+            return;
+        }
         let scene = self.scenes.current();
         // The mixer's strips follow the text on the same debounce as the
         // lint: an orbit typed is a strip, an orbit deleted is not.
@@ -238,6 +245,12 @@ impl App {
     /// directly, the way the drain does.
     pub(super) fn absorb_lint(&mut self, result: super::super::lint::LintResult) {
         if self.scenes.get(result.scene).is_none() {
+            return;
+        }
+        if self.unsupported_collab_target(result.scene).is_some() {
+            if self.lint.remove(&result.scene).is_some() {
+                self.dirty_frame = true;
+            }
             return;
         }
         if result.input_channels != self.lint_input_channels() {
@@ -373,6 +386,9 @@ impl App {
         scene_id: SceneId,
         due: impl Fn(Option<&rustel_runtime::samples::SampleLibrary>, &str) -> bool,
     ) {
+        if self.unsupported_collab_target(scene_id).is_some() {
+            return;
+        }
         let Some(scene) = self.scenes.get(scene_id) else {
             return;
         };
@@ -400,6 +416,9 @@ impl App {
     /// Ask the library where every sound a scene names stands - which also
     /// starts fetching the ones it has not got.
     pub(super) fn refresh_readiness(&mut self, scene_id: SceneId) {
+        if self.unsupported_collab_target(scene_id).is_some() {
+            return;
+        }
         let Some(scene) = self.scenes.get(scene_id) else {
             return;
         };

@@ -4,6 +4,10 @@ use super::*;
 impl App {
     pub(super) fn jump_to_first_error(&mut self) {
         self.close_piano_mode();
+        if self.refuse_unsupported_target() {
+            self.error_jump = None;
+            return;
+        }
         let scene = self.scenes.current();
         let target = (scene.id, scene.editor.revision());
         if !self.lint_pending
@@ -42,7 +46,10 @@ impl App {
         }
         self.error_jump = None;
         // A late answer must never navigate another scene or outdated text.
-        if result.scene != self.scenes.current().id || result.revision != self.editor().revision() {
+        if result.scene != self.scenes.current().id
+            || result.revision != self.editor().revision()
+            || self.unsupported_collab_target(result.scene).is_some()
+        {
             return;
         }
         if result.input_channels != self.lint_input_channels() {

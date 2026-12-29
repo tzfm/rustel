@@ -283,6 +283,7 @@ impl App {
         if let Some(position) = self.scenes.index_of(scene) {
             self.scenes.select(position);
         }
+        self.sync_reference_compat();
         self.close_smart_action_on_scene_change();
         self.note_scene_visit(scene);
         self.strip_mode = SceneStripMode::Idle;
