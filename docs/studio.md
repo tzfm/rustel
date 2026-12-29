@@ -124,7 +124,8 @@ still stop playback.
 
 Drop it at an edge to put it beside, above or below a score. The grid has
 up to two rows. Drop it in the center to show it in that pane. If both
-scores are visible, they swap places.
+scores are visible, they swap places. To undo a split, drag the pane
+title back to the tab strip. The score stays open in its original tab.
 
 Press Ctrl+Alt+Enter to dock from the keyboard. On a Mac, Alt is Option.
 Studio previews another row or a swap if a new column would not fit.

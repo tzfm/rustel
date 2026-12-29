@@ -24,8 +24,9 @@ impl Panes {
 }
 
 impl App {
-    pub(in crate::app) fn dock_target_at(&self, x: u16, y: u16) -> Option<DockTarget> {
-        if self.menu.is_some()
+    pub(in crate::app) fn dock_blocked_at(&self, x: u16, y: u16) -> bool {
+        if self.replay_view.is_some()
+            || self.menu.is_some()
             || self.help.is_some()
             || self.panel.is_some()
             || self.set_prompt.is_some()
@@ -38,17 +39,17 @@ impl App {
                 .flatten()
                 .any(super::super::VizPanel::asking)
         {
-            return None;
-        }
-        if !within(self.regions.pane_body, x, y) {
-            return None;
+            return true;
         }
         let mut covers = Vec::new();
         self.add_sheet_rects(&mut covers);
-        if within(self.regions.reference, x, y)
+        within(self.regions.reference, x, y)
             || within(self.regions.sidebar, x, y)
             || covers.into_iter().any(|rect| within(rect, x, y))
-        {
+    }
+
+    pub(in crate::app) fn dock_target_at(&self, x: u16, y: u16) -> Option<DockTarget> {
+        if !within(self.regions.pane_body, x, y) || self.dock_blocked_at(x, y) {
             return None;
         }
         let (index, pane) = self
@@ -85,7 +86,7 @@ impl App {
         source: SceneId,
     ) -> Option<(Panes, view::StudioRegions)> {
         let from = self.panes.position(source)?;
-        if self.panes.len() == 1 || self.panes.zoomed() {
+        if self.panes.len() == 1 {
             return None;
         }
         let mut panes = Panes {
@@ -193,6 +194,23 @@ impl App {
         Ok(Some((panes, regions)))
     }
 
+    fn apply_dock(&mut self, panes: Panes, regions: view::StudioRegions) {
+        self.panes = panes;
+        self.dock_viewports(&regions);
+        self.status.clear();
+        self.focus_pane(self.panes.focused());
+        self.save_manifest_soon();
+    }
+
+    pub(in crate::app) fn undock_pane(&mut self, source: SceneId) -> bool {
+        let Some((panes, regions)) = self.layout_without(source) else {
+            return false;
+        };
+        self.pane_landing = None;
+        self.apply_dock(panes, regions);
+        true
+    }
+
     pub(in crate::app) fn dock_tab(&mut self, source: SceneId, target: DockTarget) -> bool {
         self.dirty_frame = true;
         match self.placement(source, target) {
@@ -201,11 +219,7 @@ impl App {
                     .ui_settings
                     .animation
                     .then(|| (source, std::time::Instant::now()));
-                self.panes = panes;
-                self.dock_viewports(&regions);
-                self.status.clear();
-                self.focus_pane(self.panes.focused());
-                self.save_manifest_soon();
+                self.apply_dock(panes, regions);
                 true
             }
             Ok(None) => false,

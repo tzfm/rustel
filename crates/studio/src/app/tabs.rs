@@ -709,6 +709,20 @@ mod tests {
             app.regions.panes[1].area.y,
             app.regions.panes[0].area.bottom()
         );
+
+        // Return the full-size pane before the first drag event.
+        app.toggle_pane_zoom();
+        paint(&mut app);
+        let title = app.regions.panes[1].title;
+        let (x, y) = (app.regions.scenes.right() - 1, app.regions.scenes.y);
+        let left = MouseButton::Left;
+        mouse(&mut app, MouseEventKind::Down(left), title.x + 1, title.y);
+        mouse(&mut app, MouseEventKind::Up(left), x, y);
+        assert_eq!(app.panes.len(), 1);
+        app.flush_manifest();
+        let reopened = SceneSet::open(dir.path(), "first").unwrap();
+        assert_eq!(reopened.len(), 2);
+        assert!(reopened.pane_layout().0.is_empty());
     }
 
     #[test]
@@ -878,6 +892,50 @@ mod tests {
         let restored = paint_buffer(&mut app);
         assert_eq!(text_in(&restored, strip), text_in(&before, strip));
         assert_eq!(text_in(&restored, body), text_in(&before, body));
+    }
+
+    #[test]
+    fn returning_a_pane_title_to_the_strip_keeps_the_tab_and_the_previewed_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_over(dir.path());
+        four_panes(&mut app);
+        let before = app.panes.scenes();
+        app.panes.mark_playing_scene(before[2]);
+        let home = app.regions.panes[0].title;
+        let strip = app.regions.scenes;
+        let other = app.strip_layout().hits[2];
+        let left = MouseButton::Left;
+        for cancel in [true, false] {
+            mouse(&mut app, MouseEventKind::Down(left), home.x + 1, home.y);
+            let tabs = text_in(&paint_buffer(&mut app), strip);
+            mouse(&mut app, MouseEventKind::Drag(left), other.x, other.y);
+            let preview = paint_at(&mut app, Instant::now() + SLIDE);
+            assert_eq!(app.panes.scenes(), before);
+            if cancel {
+                key(&mut app, KeyCode::Esc);
+            }
+            mouse(&mut app, MouseEventKind::Up(left), other.x, other.y);
+            if cancel {
+                assert_eq!(app.panes.scenes(), before);
+                continue;
+            }
+            assert_eq!(app.panes.scenes(), before[1..]);
+            assert_eq!(text_in(&preview, strip), tabs);
+            assert_eq!(app.scenes.index_of(before[0]), Some(0));
+            assert_eq!(app.scenes.current().id, before[1]);
+            assert_eq!(app.panes[app.panes.playing().unwrap()].scene, before[2]);
+            let after = paint_buffer(&mut app);
+            let grid = &app.regions.panes;
+            assert_eq!(grid[0].area.bottom(), grid[1].area.y);
+            assert_eq!(grid[1].area.y, grid[2].area.y);
+            let top = grid[0].area;
+            assert_eq!(text_in(&after, top), text_in(&preview, top));
+            let center = (top.x + top.width / 2, top.y + top.height / 2);
+            assert_eq!(preview[center].bg, after[center].bg);
+        }
+        let tab = grab(&mut app, 0);
+        mouse(&mut app, MouseEventKind::Up(left), tab.x, tab.y);
+        assert_eq!(app.scenes.current().id, before[0]);
     }
 
     #[test]

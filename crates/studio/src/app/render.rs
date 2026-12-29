@@ -438,7 +438,7 @@ impl App {
         // the composed buffer inside the same scope, before the terminal can
         // swap it.
         let frame = out;
-        let lifted = self.lifted_tab(started);
+        let lifted = self.lifted_tab(started).filter(|_| !self.undocking_pane());
         view::render_with_tab(
             frame,
             &drawing,
@@ -777,6 +777,8 @@ impl App {
     ) -> (FrameInputs, VisualReadings) {
         let status = if self.piano.open {
             self.piano_status()
+        } else if preview.is_some() && self.undocking_pane() {
+            "drop to hide pane · keep tab · Esc cancel".into()
         } else if matches!(self.pane_keys, Some(tabs::PaneKeys::Swap { .. })) {
             "arrange · Tab or arrows target · Enter swap · d dock · Esc cancel".into()
         } else if matches!(self.pane_keys, Some(tabs::PaneKeys::Dock { .. })) {

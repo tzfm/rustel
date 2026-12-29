@@ -620,7 +620,9 @@ Owner: `view/source.rs` `PaneTitle`, with `pane_style` from
 The title and the scene chip use the same `pane_style`, so they always
 match. Prefix: `⚙ ` prebake, `▷ ` replay, `▶ ` playing. A click focuses the
 pane. Its close mark hides the pane and leaves its tab open. Dragging
-its title docks it with the same preview as a tab. The
+its title docks it with the same preview as a tab. Over the tab strip,
+restore the tab in its original slot and preview the remaining panes.
+Release to keep that layout or press Esc to cancel. The
 rightmost four cells of a lower title resize the rows; hovering anywhere
 on that title reveals the grip. A vertical divider shares its line with
 the scrollbar of the score to its left. When a handle is visible, the

@@ -30,10 +30,19 @@ impl TabGrab {
         u32::from(self.press.0.abs_diff(x)) + u32::from(self.press.1.abs_diff(y)) >= 2
     }
 
-    fn on_strip(self, app: &App, x: u16, y: u16) -> bool {
-        self.origin == Origin::Strip
-            && y == app.regions.scenes.y
-            && within(app.regions.scenes, x, y)
+    fn reorders(self, app: &App, x: u16, y: u16) -> bool {
+        self.origin == Origin::Strip && app.on_tab_row(x, y)
+    }
+
+    fn undocks(self, app: &App) -> bool {
+        let Some((x, y)) = self.at else {
+            return false;
+        };
+        self.origin == Origin::Title
+            && app.on_tab_row(x, y)
+            && app.strip_mode == SceneStripMode::Idle
+            && app.tab_counter_at(x, y).is_none()
+            && !app.dock_blocked_at(x, y)
     }
 
     pub(super) fn target(self, app: &App, x: u16, y: u16) -> Option<DockTarget> {
@@ -49,6 +58,14 @@ pub(in crate::app) struct TabReturn {
 }
 
 impl App {
+    fn on_tab_row(&self, x: u16, y: u16) -> bool {
+        y == self.regions.scenes.y && within(self.regions.scenes, x, y)
+    }
+
+    pub(in crate::app) fn undocking_pane(&self) -> bool {
+        matches!(self.pointer, Some(Pointer::Tab(grab)) if grab.undocks(self))
+    }
+
     pub(in crate::app) fn press_tab(&mut self, x: u16, y: u16) {
         if self.replay_view.is_some() {
             return;
@@ -104,7 +121,11 @@ impl App {
             return;
         }
         grab.at = Some((x, y));
-        let to = if grab.on_strip(self, x, y) {
+        let to = if grab.undocks(self) {
+            // The title returns to its own slot, even over another tab.
+            self.tab_slide = None;
+            None
+        } else if grab.reorders(self, x, y) {
             self.tab_slot(from, x)
         } else {
             // With no insertion slot, every trailing chip slides over the gap.
@@ -128,13 +149,15 @@ impl App {
         };
         if grab.at.is_none() && !grab.moved(x, y) {
             self.tab_slide = None;
-            if grab.on_strip(self, x, y) {
+            if grab.reorders(self, x, y) {
                 self.select_scene(from);
             }
             return;
         }
         grab.at = Some((x, y));
-        let placed = if grab.on_strip(self, x, y) {
+        let placed = if grab.undocks(self) {
+            self.undock_pane(grab.source)
+        } else if grab.reorders(self, x, y) {
             self.tab_slot(from, x)
                 .is_some_and(|to| to != from && self.reorder_tab(from, to))
         } else {
@@ -156,7 +179,7 @@ impl App {
 
     fn return_tab(&mut self, grab: TabGrab) {
         self.dirty_frame = true;
-        if !self.ui_settings.animation || grab.at.is_none() {
+        if !self.ui_settings.animation || grab.at.is_none() || grab.undocks(self) {
             self.tab_slide = None;
             return;
         }
@@ -175,7 +198,11 @@ impl App {
             return None;
         };
         let (x, y) = grab.at?;
-        (!grab.on_strip(self, x, y)).then_some(grab.source)
+        // Stay zoomed until the title reaches the tab row.
+        if self.panes.zoomed() && !grab.undocks(self) {
+            return None;
+        }
+        (!grab.reorders(self, x, y)).then_some(grab.source)
     }
 
     pub(in crate::app) fn lifted_tab(&self, now: Instant) -> Option<view::LiftedTab> {

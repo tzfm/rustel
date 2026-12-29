@@ -1319,12 +1319,12 @@ pub(crate) fn render_with_tab(
             continue;
         }
         let strength = if view.pane_preview {
-            // A lifted tab outside the grid has no destination to highlight.
-            f32::from(lifted.is_none_or(|tab| {
-                view.scenes
-                    .get(tab.index)
-                    .is_some_and(|chip| chip.pane.is_some())
-            }))
+            // A title returned to the strip leaves no pane to highlight.
+            let source = match lifted {
+                Some(tab) => view.scenes.get(tab.index),
+                None => view.scenes.iter().find(|chip| chip.current),
+            };
+            f32::from(source.and_then(|chip| chip.pane) == Some(pane.index))
         } else {
             pane_landing
         };
