@@ -1032,6 +1032,7 @@ impl App {
             prebake: scene.prebake(),
             replay: scene.is_replay(),
             collab_label: self.current_collab_header_label(),
+            collab_target: self.collab_target(scene.id),
             set_room: self.set_panel_room(),
             rustel_dialect: self.current_scene_uses_rustel_dialect(),
             web_compat: self.is_current_web_strudel_compat(),
@@ -1261,6 +1262,7 @@ impl App {
                         Decorations {
                             active: &part.marks,
                             mini: &part.mini_spans,
+                            plain_text: false,
                             sliders: &chip_sets[index],
                             errors: &inputs.lint_ranges[index],
                             brackets: &inputs.bracket_ranges[index],
@@ -1283,6 +1285,7 @@ impl App {
                     Decorations {
                         active: &self.marks,
                         mini: &self.mini_spans,
+                        plain_text: false,
                         sliders: &chip_sets[index],
                         errors: &inputs.lint_ranges[index],
                         brackets: &inputs.bracket_ranges[index],
@@ -1301,6 +1304,13 @@ impl App {
                         ..Decorations::default()
                     }
                 };
+                let target = self.collab_target(scene.id);
+                let mut decorations = decorations;
+                decorations.plain_text = target.is_some_and(|(_, playable)| !playable);
+                let name = target.map_or_else(
+                    || scene.name(),
+                    |(kind, _)| format!("{} · {}", scene.name(), view::collab_kind_label(kind)),
+                );
                 let playing = if multi_part {
                     self.is_playing() && part_visual.is_some()
                 } else {
@@ -1314,7 +1324,7 @@ impl App {
                     map,
                     minimap: &scene.minimap,
                     decorations,
-                    name: scene.name(),
+                    name,
                     dirty: scene.dirty,
                     playing,
                     focused: index == panes.focused(),

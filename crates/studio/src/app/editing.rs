@@ -413,7 +413,8 @@ impl App {
     /// Whether the focused text is Strudel: JavaScript that the formatter
     /// and the lane actions can read.
     pub(super) fn holds_strudel(&self) -> bool {
-        self.scenes.current().language() == Language::Strudel
+        let scene = self.scenes.current();
+        scene.language() == Language::Strudel && self.unsupported_collab_target(scene.id).is_none()
     }
 
     /// Format the statements that the selection touches, or the whole text when

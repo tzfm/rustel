@@ -176,6 +176,8 @@ pub struct SliderChip {
 pub struct Decorations<'a> {
     /// User caret shape, before any explicit theme override.
     pub caret_shape: super::terminal::CaretShape,
+    /// A remote pane whose target this Studio does not parse.
+    pub plain_text: bool,
     /// Ranges of events sounding right now.
     pub active: &'a [SourceMark],
     /// Mini-notation spans of the evaluated generation.
@@ -337,6 +339,8 @@ impl RecordingChip {
 /// Live shared-session metadata shown on a scene chip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollabChip {
+    /// Display label for the pane’s Flok target.
+    pub target: String,
     /// Everyone in the scene's pane, this person included.
     pub people: usize,
     pub connected: bool,
@@ -412,6 +416,8 @@ pub struct StudioChrome<'a> {
     pub replay: bool,
     /// Compact shared-session indicator for the active scene, if attached.
     pub collab_label: Option<String>,
+    /// The current Flok pane's target and whether Studio plays it.
+    pub collab_target: Option<(&'a str, bool)>,
     /// The room the set panel's selected score is in.
     pub set_room: Option<super::set_panel::RoomDetails>,
     /// Active `.strudel` scene uses Rustel-only extensions (`rustel` dialect pill).
@@ -1950,6 +1956,27 @@ pub(crate) fn draw_border(buffer: &mut Buffer, area: Rect, style: Style) {
     }
 }
 
+/// A remote target's short label in tabs and pane titles.
+pub(crate) fn collab_kind_label(kind: &str) -> String {
+    let clean: String = kind
+        .chars()
+        .filter(|ch| {
+            !ch.is_control()
+                && !matches!(
+                    *ch,
+                    '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}' | '\u{feff}'
+                )
+        })
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        "unknown".into()
+    } else {
+        ellipsize(clean, 24)
+    }
+}
+
 /// Shortens `text` to `max_width` cells, ending with a single-cell ellipsis
 /// when it does not already fit. Cuts on display width, never on byte or
 /// char count, so a wide character is never split in two; a string that
@@ -2200,6 +2227,7 @@ mod tests {
             build_features: &[],
             replay: false,
             collab_label: None,
+            collab_target: None,
             set_room: None,
             rustel_dialect: false,
             web_compat: false,
