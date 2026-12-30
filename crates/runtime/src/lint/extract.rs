@@ -1266,6 +1266,7 @@ fn mini_words(src: &str, ast: &rustel_mini::Ast, tails: &[Tail], out: &mut Vec<M
         | Ast::Degrade { pat, .. }
         | Ast::Fast { pat, .. }
         | Ast::Slow { pat, .. }
+        | Ast::Segment { pat, .. }
         | Ast::Euclid { pat, .. } => mini_words(src, pat, tails, out),
         Ast::Range { start, end, .. } => {
             let from = out.len();

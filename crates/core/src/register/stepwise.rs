@@ -4,10 +4,71 @@
 //! https://strudel.cc, where an entry carries upstream's words; entries this
 //! port wrote itself say so in their own words.
 
-use super::{Registry, add_step, arg_time, stepwise_amount, stepwise_input_refusal, timed};
+use super::{
+    DeclaredIn, FunctionArgument, Registry, add_full, add_step, arg_function, arg_time,
+    stepwise_amount, stepwise_input_refusal, timed,
+};
 use crate::combinators as c;
 use crate::ops::PatOps;
 use rustel_fraction::Fraction;
+
+const STEP_EARLY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "stepearly",
+    synonyms: &[],
+    summary: "Shift the pattern by a number of steps.",
+    description: "A positive amount moves each event later. On a four-step pattern, stepearly(1) has the same effect as late(0.25).",
+    params: &[crate::reference::ReferenceParam {
+        name: "amount",
+        r#type: "number | Pattern",
+        description: "Number of steps to shift.",
+    }],
+    examples: &["s(\"bd hh sd hh\").stepearly(\"<0 1>\")"],
+    tags: &["stepwise"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+}
+.linked();
+
+const STEP_LATE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "steplate",
+    description: "A positive amount moves each event earlier. On a four-step pattern, steplate(1) has the same effect as early(0.25).",
+    examples: &["s(\"bd hh sd hh\").steplate(\"<0 1>\")"],
+    ..STEP_EARLY
+}
+.linked();
+
+const WITH_STEP: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "withStep",
+    synonyms: &[],
+    summary: "Choose which source step plays at each step.",
+    description: "The function receives the step index and the number of steps per cycle. Return a source index. Indices start at zero and continue across cycles. Notes inside a step keep their order.",
+    params: &[crate::reference::ReferenceParam {
+        name: "select",
+        r#type: "function",
+        description: "Map the current step to a source step.",
+    }],
+    examples: &["note(\"[c3 d3] e3 g3\").withStep(i => -1 - i)"],
+    tags: &["stepwise", "temporal"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+}
+.linked();
+
+const FAIR_SHARE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "fairShare",
+    synonyms: &[],
+    summary: "Reorder steps in a changing sequence.",
+    description: "Select steps in Thue-Morse order. With two steps A and B, the first eight steps are A B B A B A A B.",
+    params: &[],
+    examples: &["s(\"bd hh\").fairShare().fast(4)"],
+    tags: &["stepwise"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+}
+.linked();
 
 const TAKE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "take",
@@ -178,6 +239,50 @@ const GROW: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
 
 pub(super) fn register(r: &mut Registry) {
     // -- stepwise (_steps) ---------------------------------------------------
+    // The score API for stepearly applies a positive delay.
+    add_step(
+        r,
+        &["stepearly"],
+        STEP_EARLY,
+        2,
+        false,
+        crate::native_combinator!(|args, pat| timed("stepearly", || Ok(c::step_shift(
+            pat,
+            arg_time(args, 0)?,
+            PatOps::late
+        )))),
+    );
+    add_step(
+        r,
+        &["steplate"],
+        STEP_LATE,
+        2,
+        false,
+        crate::native_combinator!(|args, pat| timed("steplate", || Ok(c::step_shift(
+            pat,
+            arg_time(args, 0)?,
+            PatOps::early
+        )))),
+    );
+    add_full(
+        r,
+        DeclaredIn::PatternModule,
+        &["withStep"],
+        WITH_STEP,
+        2,
+        false,
+        FunctionArgument::Step,
+        crate::native_combinator!(|args, pat| c::with_step(pat, arg_function(args, 0))),
+    );
+    add_step(
+        r,
+        &["fairShare"],
+        FAIR_SHARE,
+        1,
+        false,
+        crate::native_combinator!(|_args, pat| c::fair_share(pat)),
+    );
+
     add_step(
         r,
         &["take"],

@@ -14,8 +14,8 @@
 //! object, through the reflection capabilities of `Object`, `Reflect` and the
 //! `__define*__` methods, or through a host function. A name that a member
 //! write or a class field spells statically is listed, on whatever object
-//! the text reaches. The host `register` is listed only when the text calls
-//! it directly, by its global name or as a member of a name for the global
+//! the text reaches. Direct calls to `register` and `stepRegister` count
+//! when called by global name or as a member of a name for the global
 //! object. Every other way to write, and every way to reach code that no
 //! report covers, such as `eval`, `Function`, `register` reached any other
 //! way or a computed property key, makes the report unbounded.
@@ -79,9 +79,6 @@ const HOLDERS: &[&str] = &[
     "rustelScope",
     "strudelScope",
 ];
-
-/// The host function that defines a Pattern method by name.
-const REGISTER: &str = "register";
 
 /// The callee of every mini-notation literal the transpiler writes.
 const MINI_CALLEE: &str = "m";
@@ -169,15 +166,15 @@ impl WriteCollector<'_> {
         }
     }
 
-    /// Whether `expression` names the host `register`: the global, or a
-    /// member of a holder.
+    /// Whether the expression names a global registration function or one on a holder.
     fn is_register(&self, expression: &Expression<'_>) -> bool {
         match expression.without_parentheses() {
             Expression::Identifier(identifier) => {
-                identifier.name == REGISTER && self.is_global(identifier)
+                crate::is_register_name(identifier.name.as_str()) && self.is_global(identifier)
             }
             Expression::StaticMemberExpression(member) => {
-                member.property.name == REGISTER && self.is_holder(&member.object)
+                crate::is_register_name(member.property.name.as_str())
+                    && self.is_holder(&member.object)
             }
             _ => false,
         }
@@ -187,7 +184,7 @@ impl WriteCollector<'_> {
     /// object. A direct `register` call on a holder is taken before the walk
     /// reaches its callee.
     fn check_member_name(&mut self, name: &str) {
-        if CAPABILITIES.contains(&name) || name == REGISTER {
+        if CAPABILITIES.contains(&name) || crate::is_register_name(name) {
             self.unbounded();
         }
     }
@@ -287,7 +284,8 @@ impl<'a> Visit<'a> for WriteCollector<'_> {
         let name = identifier.name.as_str();
         // Every allowed use of a holder or of `register` is taken before the
         // walk reaches the bare name.
-        if CAPABILITIES.contains(&name) || HOLDERS.contains(&name) || name == REGISTER {
+        if CAPABILITIES.contains(&name) || HOLDERS.contains(&name) || crate::is_register_name(name)
+        {
             self.unbounded();
         }
     }
@@ -308,7 +306,7 @@ impl<'a> Visit<'a> for WriteCollector<'_> {
         let name = member.property.name.as_str();
         self.check_member_name(name);
         if self.is_holder(&member.object) {
-            if HOLDERS.contains(&name) || name == REGISTER {
+            if HOLDERS.contains(&name) {
                 self.unbounded();
             }
             // One named member of a holder: the holder itself is not
@@ -547,6 +545,8 @@ mod tests {
             ("rustelScope.register('k', (p) => p)", &["k", "_k"]),
             ("strudelScope.register('k', (p) => p)", &["k", "_k"]),
             ("window.register('k', (p) => p)", &["k", "_k"]),
+            ("stepRegister('k', (p) => p)", &["k", "_k"]),
+            ("window.stepRegister('k', (p) => p)", &["k", "_k"]),
         ] {
             assert_eq!(surface_writes(source), bounded(members, &[]), "{source}");
         }
@@ -555,6 +555,8 @@ mod tests {
             "register(`a${b}`, (p) => p)",
             "register(['a', name], (p) => p)",
             "const r = register",
+            "const step = stepRegister",
+            "stepRegister(name, (p) => p)",
             "register.call(null, 'k', (p) => p)",
             "globalThis.register",
             "new register('k', (p) => p)",

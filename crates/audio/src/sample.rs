@@ -168,6 +168,8 @@ pub struct SampleControls {
     /// `cut` - choke group: this trigger fades the group's previous voice
     /// to silence over 10 ms starting at this trigger's (nudged) start.
     pub cut: Option<f32>,
+    /// `scut` fades the previous chord in this group, keeping equal onsets together.
+    pub stack_cut: Option<f32>,
 }
 
 impl SampleControls {

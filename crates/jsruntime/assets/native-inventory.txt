@@ -169,6 +169,7 @@ global fTranspose combinator ftrans
 global fadeInTime control
 global fadeOutTime control
 global fadeTime control
+global fairShare combinator fairShare
 global fanchor control
 global fast combinator fast
 global fastChunk combinator fastchunk
@@ -725,8 +726,10 @@ global scaleTranspose combinator scaleTranspose
 global scram control
 global scramble combinator scramble
 global scsynth combinator scsynth
+global scut control
 global sdbus combinator sdbus
 global seconds control
+global secondsPer signal
 global seed combinator seed
 global seg combinator segment
 global segment combinator segment
@@ -749,6 +752,7 @@ global slowChunk combinator chunk
 global slowcat list SlowCat
 global slowchunk combinator chunk
 global smear control
+global smooth combinator smooth
 global someCycles combinator someCycles
 global someCyclesBy combinator someCyclesBy
 global sometimes combinator sometimes
@@ -758,6 +762,7 @@ global sound control
 global source control
 global sparsity combinator slow
 global speed control
+global sper signal
 global spread control
 global sq combinator sq
 global square signal
@@ -765,7 +770,10 @@ global square2 signal
 global squiz control
 global src control
 global stack list Stack
+global stackCut control
 global stepcat stepcat
+global stepearly combinator stepearly
+global steplate combinator steplate
 global stepsPerOctave control
 global strans combinator scaleTranspose
 global stretch control
@@ -856,6 +864,7 @@ global wchooseCycles wchoose cycles
 global when combinator when
 global whenKey combinator whenKey
 global withBase combinator withBase
+global withStep combinator withStep
 global within combinator within
 global wrandcat wchoose cycles
 global wt control
@@ -1069,6 +1078,7 @@ method fTranspose registered ftrans
 method fadeInTime control fadeInTime
 method fadeOutTime control fadeTime
 method fadeTime control fadeTime
+method fairShare registered fairShare
 method fanchor control fanchor
 method fast registered fast
 method fastChunk registered fastchunk
@@ -1649,6 +1659,7 @@ method scope visual
 method scram control scram
 method scramble registered scramble
 method scsynth registered scsynth
+method scut control scut
 method sdbus registered sdbus
 method seconds control seconds
 method seed registered seed
@@ -1665,6 +1676,7 @@ method slow registered slow
 method slowChunk registered chunk
 method slowchunk registered chunk
 method smear control smear
+method smooth registered smooth
 method soft distort soft
 method someCycles registered someCycles
 method someCyclesBy registered someCyclesBy
@@ -1683,6 +1695,9 @@ method squeeze shortcut set squeeze
 method squeezeout shortcut set squeezeout
 method squiz control squiz
 method src control source
+method stackCut control scut
+method stepearly registered stepearly
+method steplate registered steplate
 method steps registered pace
 method stepsPerOctave control stepsPerOctave
 method strans registered scaleTranspose
@@ -1774,6 +1789,7 @@ method wavetableWarpMode control warpmode
 method when registered when
 method whenKey registered whenKey
 method withBase registered withBase
+method withStep registered withStep
 method within registered within
 method wordfall visual
 method wt control wt

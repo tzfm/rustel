@@ -111,7 +111,7 @@ const SOMETIMES_BY: crate::reference::ReferenceEntry = crate::reference::Referen
     name: "sometimesBy",
     synonyms: &[],
     summary: "Randomly applies the given function by the given probability.",
-    description: "Randomly applies the given function by the given probability.\nSimilar to `someCyclesBy`",
+    description: "With a fixed probability, the function runs once on the source pattern to check for errors. It runs again on the selected events when the score plays. With a pattern of probabilities, the check waits for the query.",
     params: &[
         crate::reference::ReferenceParam {
             name: "probability",
@@ -268,12 +268,12 @@ const ALMOST_ALWAYS: crate::reference::ReferenceEntry = crate::reference::Refere
 const NEVER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "never",
     synonyms: &[],
-    summary: "Shorthand for `.sometimesBy(0, fn)` (never calls fn)",
-    description: "Shorthand for `.sometimesBy(0, fn)` (never calls fn)",
+    summary: "Leave the pattern unchanged.",
+    description: "Skip the function entirely, including the initial check that sometimesBy performs.",
     params: &[crate::reference::ReferenceParam {
         name: "function",
         r#type: "function",
-        description: "the transformation to apply - never called; the pattern passes through unchanged",
+        description: "The function to skip.",
     }],
     examples: &["s(\"hh*8\").never(x=>x.speed(\"0.5\"))"],
     tags: &["temporal"],

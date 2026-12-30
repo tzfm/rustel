@@ -413,6 +413,17 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         true,
     ),
     pattern_helper_ref(
+        "firstNCycles",
+        "Queries the first n cycles.",
+        "Returns the events from cycle 0 up to n. Pass true to keep the source locations.",
+        &[
+            param("n", "number", "number of cycles"),
+            param("withContext", "boolean", "keep the source context"),
+        ],
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
         "firstCycleValues",
         "Array of event values in the pattern's first cycle.",
         "Getter returning `this.firstCycle().map((hap) => hap.value)`.",
@@ -518,6 +529,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         &[
             param("pulses", "number", "number of ones"),
             param("steps", "number", "length of the array"),
+            param("rotation", "number", "optional offset in steps"),
         ],
         &["rhythm"],
         false,
@@ -1739,8 +1751,11 @@ fn install_js_pattern_helpers<'js>(
                     });
                 }
                 def("firstCycle", function firstCycle(withContext = false) {
+                    return this.firstNCycles(1, withContext);
+                });
+                def("firstNCycles", function firstNCycles(n, withContext = false) {
                     const self = withContext ? this : this.stripContext();
-                    return self.query(new State(new TimeSpan(Fraction(0), Fraction(1))));
+                    return self.query(new State(new TimeSpan(Fraction(0), Fraction(n))));
                 });
                 Object.defineProperty(proto, "firstCycleValues", {
                     get() {

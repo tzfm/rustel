@@ -138,7 +138,7 @@ pub(super) const FREQ: ControlRow = ControlRow {
         name: "freq",
         synonyms: &[],
         summary: "Set a pitched source's frequency in hertz.",
-        description: "Overrides note on pitched oscillators, supersaw, pulse, bytebeat, wavetables, and sbd. For samples and `gm_*` soundfonts it supplies the target pitch for bank selection/transposition, not a time-stretch. ZZFX uses it unless a raw zzfx array supplies its parameters. It is absent by default: note supplies pitch, with C2 as the ordinary synth fallback, F1 for sbd, and C3 for `gm_*` zones. Synth freq(0) falls back to note; a sample requires a positive frequency. Standalone noise, live input, and buses do not change pitch with freq.",
+        description: "Overrides note on pitched oscillators, supersaw, pulse, bytebeat, wavetables, sbd, and goabd. For samples and `gm_*` soundfonts it supplies the target pitch for bank selection/transposition, not a time-stretch. ZZFX uses it unless a raw zzfx array supplies its parameters. It is absent by default: note supplies pitch, with C2 as the ordinary synth fallback, F1 for sbd, C1 for goabd, and C3 for `gm_*` zones. Synth freq(0) falls back to note; a sample requires a positive frequency. Standalone noise, live input, and buses do not change pitch with freq.",
         params: &[
             ReferenceParam {
                 name: "frequency",
@@ -189,7 +189,7 @@ pub(super) const PDECAY: ControlRow = ControlRow {
         name: "pdecay",
         synonyms: &["pdec"],
         summary: "Pitch-envelope decay time in seconds.",
-        description: "Setting this field enables the pitch envelope with penv default 1 semitone. Values are floored at 0.001 s. Naming pdecay without psustain selects sustain 0.001. For sbd this is instead its dedicated pitch-decay time, default 0.5 s, with penv default 36 semitones. Retunes basic oscillators, supersaw, pulse, wavetables, and samples including `gm_*` zones. Bytebeat, ZZFX, standalone noise, live input, and buses ignore it.",
+        description: "Setting this field enables the pitch envelope with penv default 1 semitone. Values are floored at 0.001 s. Naming pdecay without psustain selects sustain 0.001. The two kicks use pdecay for their own pitch sweeps. It defaults to 0.5 s for sbd and 1 s for goabd. Retunes basic oscillators, supersaw, pulse, wavetables, and samples including `gm_*` zones. Bytebeat, ZZFX, standalone noise, live input, and buses ignore it.",
         params: &[
             ReferenceParam {
                 name: "time",
@@ -264,7 +264,7 @@ pub(super) const PENV: ControlRow = ControlRow {
         name: "penv",
         synonyms: &[],
         summary: "Pitch-envelope range in semitones.",
-        description: "The envelope activates when penv or any pitch ADSR field is set; its amount defaults to 1 semitone. Negative amounts reverse the sweep. With penv alone the ADSR is attack 0.2 s, decay 0.001 s, sustain 1, release 0.001 s. See psustain for conditional defaults, and panchor for the range relative to the base note. The sbd synth instead uses its own decay sweep: penv defaults to 36 semitones and pdecay to 0.5 s. Retunes basic oscillators, supersaw, pulse, wavetables, and samples including `gm_*` zones. Bytebeat, ZZFX, standalone noise, live input, and buses ignore it.",
+        description: "The envelope activates when penv or any pitch ADSR field is set; its amount defaults to 1 semitone. Negative amounts reverse the sweep. With penv alone the ADSR is attack 0.2 s, decay 0.001 s, sustain 1, release 0.001 s. See psustain for conditional defaults, and panchor for the range relative to the base note. The two kicks have their own sweeps. The defaults for penv and pdecay are 36 semitones and 0.5 s for sbd, or 84 semitones and 1 s for goabd. Retunes basic oscillators, supersaw, pulse, wavetables, and samples including `gm_*` zones. Bytebeat, ZZFX, standalone noise, live input, and buses ignore it.",
         params: &[
             ReferenceParam {
                 name: "semitones",
@@ -288,13 +288,13 @@ pub(super) const PCURVE: ControlRow = ControlRow {
     reference: ReferenceEntry {
         name: "pcurve",
         synonyms: &[],
-        summary: "Pitch-envelope curve: 0 linear or 1 exponential.",
-        description: "Defaults to 0. Requires penv or a pitch ADSR field; pcurve alone does not activate the envelope. Only 1 selects exponential; other values select linear. The sbd sweep ignores this control. Retunes basic oscillators, supersaw, pulse, wavetables, and samples including `gm_*` zones. Bytebeat, ZZFX, standalone noise, live input, and buses ignore it.",
+        summary: "Shape of the pitch envelope.",
+        description: "For goabd, use any value from 0 to 1. Higher values drop faster. The default is 0.85. The sbd sweep ignores this control. Other sources require penv or a pitch ADSR field. Only 1 selects exponential. Other values select linear, the default. Retunes basic oscillators, supersaw, pulse, wavetables, and samples including `gm_*` zones. Bytebeat, ZZFX, standalone noise, live input, and buses ignore it.",
         params: &[
             ReferenceParam {
                 name: "type",
                 r#type: "number | Pattern",
-                description: "0 = linear, 1 = exponential",
+                description: "0 to 1 for goabd. For other pitch envelopes, 0 is linear and 1 is exponential.",
             },
         ],
         examples: &[
@@ -364,7 +364,7 @@ pub(super) const OCTAVE: ControlRow = ControlRow {
         name: "octave",
         synonyms: &["oct"],
         summary: "Transpose supported pitched synths by an octave offset.",
-        description: "Defaults to 0. Each +1 doubles frequency and each -1 halves it; fractional offsets work too. Applies after freq or note resolution to basic oscillators, supersaw, pulse, bytebeat, wavetables, and sbd. Recorded samples, `gm_*` soundfont zones, and ZZFX ignore this multiplier, as do standalone noise, live input, and buses. Use note or freq to repitch samples and ZZFX.",
+        description: "Defaults to 0. Each +1 doubles frequency and each -1 halves it; fractional offsets work too. Applies after freq or note resolution to basic oscillators, supersaw, pulse, bytebeat, wavetables, sbd, and goabd. Recorded samples, `gm_*` soundfont zones, and ZZFX ignore this multiplier, as do standalone noise, live input, and buses. Use note or freq to repitch samples and ZZFX.",
         params: &[
             ReferenceParam {
                 name: "octave",

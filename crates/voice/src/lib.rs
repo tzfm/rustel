@@ -171,25 +171,18 @@ mod classification_tests {
         // A dedicated synth name under a bank follows the sample path both
         // ways: the bank's asset plays when it has one, and the normal
         // unknown-sound refusal names the bank when it does not.
-        let event = detailed(
-            &json!({ "s": "supersaw", "bank": "my_bank" }),
-            &Lookup::Found,
-        )
-        .expect("the banked asset resolves");
-        assert!(event.sample.is_some(), "the found asset is the sound");
-        assert!(
-            event.synth.is_none(),
-            "the synth the plain name names does not take over"
-        );
-        assert_eq!(
-            refusal(
-                &json!({ "s": "supersaw", "bank": "my_bank" }),
-                &Lookup::Unknown
-            ),
-            VoiceError::UnknownSound(
-                "my_bank_supersaw is not loaded - that layer stays silent, the rest plays".into(),
-            )
-        );
+        for name in ["supersaw", "goabd"] {
+            let value = json!({ "s": name, "bank": "my_bank" });
+            let event = detailed(&value, &Lookup::Found).expect("the banked asset resolves");
+            assert!(event.sample.is_some(), "expected the bank's {name}");
+            assert!(event.synth.is_none(), "{name} took over the banked sound");
+            assert_eq!(
+                refusal(&value, &Lookup::Unknown),
+                VoiceError::UnknownSound(format!(
+                    "my_bank_{name} is not loaded - that layer stays silent, the rest plays"
+                ))
+            );
+        }
     }
 
     #[test]
@@ -723,8 +716,8 @@ mod tests {
     fn native_synth_names_match_the_generator_surface() {
         for name in [
             "white", "pink", "blue", "brown", "crackle", "bytebeat", "bus", "supersaw", "pulse",
-            "sbd", "sine", "sin", "triangle", "tri", "square", "sqr", "sawtooth", "saw", "user",
-            "TRIANGLE", "one",
+            "sbd", "goabd", "sine", "sin", "triangle", "tri", "square", "sqr", "sawtooth", "saw",
+            "user", "TRIANGLE", "one",
         ] {
             assert!(super::is_native_synth_sound(name), "missed {name:?}");
         }
@@ -908,6 +901,8 @@ mod tests {
         // The source's own default still applies underneath the fallback.
         let sbd = hz(serde_json::json!({ "s": "sbd", "note": 0 }));
         assert!((sbd - f1).abs() < 0.01, "sbd falsy note gave {sbd} Hz");
+        let goabd = hz(serde_json::json!({ "s": "goabd", "note": 0 }));
+        assert!((goabd - c2 / 2.0).abs() < 0.01, "goabd gave {goabd} Hz");
 
         // A real note is untouched, including a legitimately low one.
         let c4 = 440.0 * 2f32.powf((60.0 - 69.0) / 12.0);
@@ -1974,6 +1969,7 @@ mod tests {
             // carrier 220 × fmh 2.
             ("fmh", 440.0, one),
             ("fmi2", 5.0, two),
+            ("fmi2", 5.0, r#""fmi10": 3, "fmi21": 5, "#),
             // carrier 220 × fmh2 4.
             ("fmh2", 880.0, two),
         ] {
@@ -2512,6 +2508,7 @@ pub const NATIVE_SYNTH_SOUNDS: &[&str] = &[
     "supersaw",
     "pulse",
     "sbd",
+    "goabd",
     "white",
     "pink",
     "blue",
@@ -2565,6 +2562,7 @@ const DEDICATED_SYNTH_SOUNDS: &[&str] = &[
     "supersaw",
     "pulse",
     "sbd",
+    "goabd",
 ];
 
 /// True when a sound name names a dedicated synth source, so an explicit
@@ -3275,26 +3273,7 @@ fn resolve_voice_at(
                             if !samples.has_supercollider_synth(name, target_time) {
                                 return false;
                             }
-                            let is_builtin_osc = matches!(
-                                name.to_ascii_lowercase().as_str(),
-                                "sine"
-                                    | "sin"
-                                    | "triangle"
-                                    | "tri"
-                                    | "square"
-                                    | "sqr"
-                                    | "sawtooth"
-                                    | "saw"
-                                    | "user"
-                            );
-                            if is_builtin_osc {
-                                return false;
-                            }
-                            if synth_source(object, duration_secs, target_time)
-                                .ok()
-                                .flatten()
-                                .is_some()
-                            {
+                            if is_native_synth_sound(name) {
                                 return false;
                             }
                             matches!(samples.resolve(name, 0.0, 60.0), SampleResolution::Unknown)
@@ -3397,13 +3376,14 @@ fn resolve_voice_at(
                         // through to the note path.
                         Some(freq) if freq != 0.0 => checked_frequency(freq)?,
                         _ => {
-                            // `n` selects a sound variant; this path takes pitch
-                            // from `note`. The default is MIDI 29 (F1) for `sbd`
-                            // and MIDI 36 (C2) for other synths.
-                            let is_sbd =
-                                object.get("s").and_then(serde_json::Value::as_str) == Some("sbd");
-                            let default_note =
-                                serde_json::Value::from(if is_sbd { 29.0 } else { 36.0 });
+                            // `n` selects a sound variant. Only `note` sets the pitch here.
+                            let sound = object.get("s").and_then(serde_json::Value::as_str);
+                            let default_midi = match sound {
+                                Some("sbd") => 29.0,
+                                Some("goabd") => 24.0,
+                                _ => 36.0,
+                            };
+                            let default_note = serde_json::Value::from(default_midi);
                             // Preserve `note || defaultNote` truthiness: a zero,
                             // empty or false note selects the synth's default.
                             // The sampler handles numeric MIDI 0 literally.
@@ -3495,12 +3475,17 @@ fn resolve_voice_at(
                     // the synth its unbanked name names: `s("supersaw").bank("my_bank")`
                     // plays the bank's supersaw when the bank has one. A sample
                     // named `one` already followed this rule.
-                    synth_source(object, duration_secs, target_time)?.filter(|_| sample.is_none())
+                    synth_source(object, duration_secs, target_time, frequency)?
+                        .filter(|_| sample.is_none())
                 };
-                let orbit = optional_f64(object.get("orbit"), "orbit")?.unwrap_or(1.0);
-                if !(0.0..16.0).contains(&orbit) {
-                    return Err(format!("orbit {orbit} is outside the orbits 0 to 15").into());
-                }
+                // The Goa kick's gain node rounds once, after applying velocity.
+                let (gain, velocity) = if matches!(synth, Some(rustel_audio::SynthSource::GoaBd(_)))
+                {
+                    (gain * velocity, 1.0)
+                } else {
+                    (gain, velocity)
+                };
+                let orbit = orbit_number(object)?;
                 let kabel_continuation = effects::kabel_continuation(object);
                 let modulator_release = optional_f64(object.get("release"), "release")?
                     .unwrap_or(if kabel_continuation.is_some() {
@@ -3519,6 +3504,7 @@ fn resolve_voice_at(
                         kabel.end_secs = kabel_end;
                     }
                 }
+                let route = channel_route(object)?;
                 let controls = rustel_audio::OscillatorControls {
                     kabel,
                     kabel_continuation,
@@ -3548,7 +3534,8 @@ fn resolve_voice_at(
                         }
                         other => other.map(|bus| bus as u8),
                     },
-                    channels: channel_route(object)?,
+                    channels: route.pair,
+                    extra_channels: route.extra,
                     busgain: checked_f32(
                         optional_f64(object.get("busgain"), "busgain")?.unwrap_or(1.0),
                         "busgain",
@@ -3619,7 +3606,7 @@ fn resolve_voice_at(
                     dry,
                     stretch,
                     fm,
-                    orbit: orbit as u8,
+                    orbit,
                     insert_chain: None,
                     effects,
                     instrument,
@@ -3645,7 +3632,10 @@ fn resolve_voice_at(
                         }),
                         _ => None,
                     },
-                    pitch_env: pitch_env_controls(object)?,
+                    pitch_env: match synth {
+                        Some(rustel_audio::SynthSource::GoaBd(_)) => None,
+                        _ => pitch_env_controls(object)?,
+                    },
                     djf: optional_f64(object.get("djf"), "djf")?
                         .map(|v| checked_f32(v, "djf"))
                         .transpose()?,
@@ -3924,6 +3914,30 @@ fn checked_f64(value: f64, name: &str) -> Result<f64, String> {
     }
 }
 
+fn orbit_number(object: &serde_json::Map<String, serde_json::Value>) -> Result<u8, String> {
+    let orbit = optional_f64(object.get("orbit"), "orbit")?.unwrap_or(1.0);
+    if !(0.0..16.0).contains(&orbit) {
+        return Err(format!("orbit {orbit} is outside the orbits 0 to 15"));
+    }
+    Ok(orbit as u8)
+}
+
+/// Count the outputs a score needs without loading samples or building voices.
+pub fn output_count(object: &serde_json::Map<String, serde_json::Value>) -> Result<u8, String> {
+    let route = channel_route(object)?;
+    Ok(rustel_audio::render::route_width(
+        orbit_number(object)?,
+        route.pair,
+        route.extra,
+    ))
+}
+
+#[derive(Default)]
+struct ChannelRoute {
+    pair: Option<[u8; 2]>,
+    extra: rustel_audio::render::ExtraChannels,
+}
+
 /// `channels` selects the output destination for each source channel.
 ///
 /// Output numbers start at 1. A source channel without an entry is dropped;
@@ -3936,11 +3950,12 @@ fn checked_f64(value: f64, name: &str) -> Result<f64, String> {
 /// 1 to 255, the range the stored form holds.
 fn channel_route(
     object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<Option<[u8; 2]>, String> {
+) -> Result<ChannelRoute, String> {
     let Some(value) = object.get("channels").filter(|value| !value.is_null()) else {
-        return Ok(None);
+        return Ok(ChannelRoute::default());
     };
     let mut destinations = [0u8; 2];
+    let mut extra = rustel_audio::render::ExtraChannels::default();
     let mut push = |index: usize, channel: f64| -> Result<(), String> {
         if !channel.is_finite() || !(1.0..=f64::from(u8::MAX)).contains(&channel) {
             return Err(format!(
@@ -3948,10 +3963,10 @@ fn channel_route(
                 u8::MAX
             ));
         }
-        // Only the source channels that actually exist can be routed; a
-        // longer list simply has nothing left to wire.
         if index < destinations.len() {
             destinations[index] = channel as u8;
+        } else {
+            extra.add(index, channel as u8);
         }
         Ok(())
     };
@@ -3972,7 +3987,10 @@ fn channel_route(
         }
         _ => return Err("channels must be a number or a list of numbers".into()),
     }
-    Ok(Some(destinations))
+    Ok(ChannelRoute {
+        pair: Some(destinations),
+        extra,
+    })
 }
 
 fn checked_f32(value: f64, name: &str) -> Result<f32, String> {
@@ -4092,7 +4110,7 @@ mod unplayable_tests {
 mod channel_control_tests {
     fn route(value: serde_json::Value) -> Result<Option<[u8; 2]>, String> {
         let object = serde_json::json!({ "s": "bd", "channels": value });
-        super::channel_route(object.as_object().expect("object"))
+        super::channel_route(object.as_object().expect("object")).map(|route| route.pair)
     }
 
     /// The stored form is `destination + 1`, so 0 reads as "this source
@@ -4100,7 +4118,8 @@ mod channel_control_tests {
     #[test]
     fn channels_parses_a_number_or_a_list_and_refuses_an_output_below_one() {
         assert_eq!(
-            super::channel_route(serde_json::json!({ "s": "bd" }).as_object().unwrap()),
+            super::channel_route(serde_json::json!({ "s": "bd" }).as_object().unwrap())
+                .map(|route| route.pair),
             Ok(None),
             "no control means plain stereo"
         );
@@ -4114,9 +4133,11 @@ mod channel_control_tests {
         assert_eq!(route(serde_json::json!([2, 1])), Ok(Some([2, 1])));
         assert_eq!(route(serde_json::json!([1, 1])), Ok(Some([1, 1])));
 
-        // A list longer than the source has channels leaves the rest
-        // unwired.
+        // A stereo mix still uses just the first pair.
         assert_eq!(route(serde_json::json!([1, 2, 3])), Ok(Some([1, 2])));
+
+        let wide = serde_json::json!({"channels": [1, 2, 35]});
+        assert_eq!(super::output_count(wide.as_object().unwrap()), Ok(32));
 
         // Below 1 would map to -1, which WebAudio throws on.
         assert!(

@@ -829,11 +829,13 @@ fn an_unprovable_nested_arrow_keeps_the_whole_callback() {
         r#"y => y.fast((x) => x)"#,
         r#"y => y.when(1, z1 => z1.when(1, z2 => z2.when(1, z3 => z3.when(1, z4 => z4))))"#,
     ] {
-        let source = format!(r#"globalThis.k = 2; s("bd*4").sometimesBy(1, {callback})"#);
-        assert_sessions_agree(&[Text::Score(&source)]);
-        // A snapshot taken before any query: recognition declined, so the
-        // evaluation compiled nothing. Queries afterwards run the kept
-        // JavaScript, which bridges its nested arrows again per run.
+        let scalar = format!(r#"globalThis.k = 2; s("bd*4").sometimesBy(1, {callback})"#);
+        assert_sessions_agree(&[Text::Score(&scalar)]);
+        // A scalar probability checks the callback immediately, so its inner
+        // arrows may already have compiled. Defer the call to isolate whether
+        // the outer arrow compiled during construction.
+        let source =
+            format!(r#"globalThis.k = 2; s("bd*4").sometimesBy(fastcat(1, 1), {callback})"#);
         let (_, stats) = stats_after(AUTO, &source);
         assert_eq!(stats.lowered, 0, "{callback}: {stats:?}");
     }

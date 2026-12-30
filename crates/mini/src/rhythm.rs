@@ -1775,6 +1775,11 @@ impl Plans {
 
     /// Extract a plain integer atom and its source span.
     fn integer_atom(&self, values: &[Value], id: Id) -> Option<(i32, At)> {
+        // A one-step sequence can share its atom's plan, but the join of a
+        // pattern argument carries source locations in a different order.
+        if !self.facts(id).word {
+            return None;
+        }
         let Kind::Atom { value, begin, len } = self.kind(id) else {
             return None;
         };
@@ -5888,6 +5893,14 @@ impl<'a> Build<'a> for Planner<'a, '_> {
             Postfix::Fast(factor) => plans.faster(values, pattern?, factor?),
             Postfix::Slow(factor) => plans.slower(values, pattern?, factor?),
             Postfix::Replicate(amount) => plans.repeated(pattern?, amount),
+            Postfix::Segment(rate) => {
+                let pattern = pattern?;
+                let (count, _) = plans.integer_atom(values, rate?.0)?;
+                if !(1..=MAX_STEPS as i32).contains(&count) || !plans.covers_whole_cycle(pattern) {
+                    return None;
+                }
+                plans.repeated(pattern, f64::from(count))
+            }
             Postfix::Euclid {
                 pulses,
                 steps,

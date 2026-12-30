@@ -242,6 +242,7 @@ const ROWS: &[ControlRow] = &[
     effects::PHASERDEPTH,
     osc::CHANNEL,
     samples::CUT,
+    samples::SCUT,
     samples::GROUP,
     filter::CUTOFF,
     filter::LPENV,
@@ -550,16 +551,12 @@ pub fn reference_entries() -> impl Iterator<Item = &'static ReferenceEntry> {
     CONTROLS.iter().map(|row| &row.reference)
 }
 
-/// FM spellings omitted from the reference because neither Rustel's nor
-/// Strudel's FM resolver reads them. Unsupported features remain documented
-/// so readers can find the native limitations.
+/// Unused FM spellings omitted from the reference. Operator 0 receives
+/// modulation but cannot send it.
 ///
 /// Names match each entry's `name`; aliases follow the same visibility.
 pub const REFERENCE_HIDDEN: &[&str] = &[
-    // Both FM resolvers read sources 1..8. Source 0 does not exist, and
-    // adjacent source/destination pairs use fmi, fmi2, ..., fmi8 instead.
     "fmi00", "fmi01", "fmi02", "fmi03", "fmi04", "fmi05", "fmi06", "fmi07", "fmi08",
-    "fmi10", "fmi21", "fmi32", "fmi43", "fmi54", "fmi65", "fmi76", "fmi87",
 ];
 
 /// Whether a control's reference entry shows in the reference.

@@ -1,4 +1,8 @@
-//! Offline interleaved stereo PCM render helper.
+//! Offline interleaved PCM render helper.
+
+mod multichannel;
+
+pub use multichannel::{ExtraChannels, Interleaved, output_count, route_width};
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -233,7 +237,7 @@ pub struct RenderTick<'a> {
     /// Frames on disk once this block is, this block included.
     pub frames_written: usize,
     pub frames_total: usize,
-    /// The block, interleaved stereo, as it goes to the file.
+    /// The interleaved block as it goes to the file. Stereo unless exporting multiple channels.
     pub block: &'a [f32],
 }
 
@@ -321,7 +325,7 @@ pub fn write_wav_events_controlled(
         events,
         control,
         format,
-        None,
+        Tracks::Stereo,
     )
 }
 
@@ -387,7 +391,7 @@ pub fn write_stems_wav_events_controlled(
         events,
         control,
         format,
-        Some(&mut tracks),
+        Tracks::Stems(&mut tracks),
     );
     if rendered.is_err() {
         // Dropping the tracks removes what never sounded; an empty folder
@@ -502,6 +506,40 @@ impl Drop for StemTracks {
     }
 }
 
+enum Tracks<'a> {
+    Stereo,
+    Stems(&'a mut StemTracks),
+    Multichannel(u16),
+}
+
+/// Write orbit taps to one WAV with 2 to 32 channels, before the stereo limiter.
+/// Each orbit uses its first voice's outputs. Larger destinations wrap.
+#[allow(clippy::too_many_arguments)]
+pub fn write_multichannel_wav_events_controlled(
+    path: &Path,
+    backend: &mut dyn AudioBackend,
+    sample_rate: u32,
+    frames: usize,
+    events: impl IntoIterator<Item = OnsetEvent>,
+    control: RenderControl<'_, '_>,
+    format: WavSampleFormat,
+    channels: u16,
+) -> Result<usize, String> {
+    if !(2..=32).contains(&channels) || backend.stems().is_none() {
+        return Err("multichannel WAV needs orbit taps and 2 to 32 outputs".into());
+    }
+    write_render_wav_events(
+        path,
+        backend,
+        sample_rate,
+        frames,
+        events,
+        control,
+        format,
+        Tracks::Multichannel(channels),
+    )
+}
+
 /// The render loop every writer above funnels into, with the orbit stems a
 /// bounce keeps beside the main file, when it has any.
 #[allow(clippy::too_many_arguments)]
@@ -513,7 +551,7 @@ fn write_render_wav_events(
     events: impl IntoIterator<Item = OnsetEvent>,
     control: RenderControl<'_, '_>,
     format: WavSampleFormat,
-    stems: Option<&mut StemTracks>,
+    tracks: Tracks<'_>,
 ) -> Result<usize, String> {
     let mut events = events.into_iter();
     write_render_wav_events_inner(
@@ -524,7 +562,7 @@ fn write_render_wav_events(
         &mut events,
         control,
         format,
-        stems,
+        tracks,
     )
 }
 
@@ -537,9 +575,14 @@ fn write_render_wav_events_inner(
     events: &mut dyn Iterator<Item = OnsetEvent>,
     control: RenderControl<'_, '_>,
     format: WavSampleFormat,
-    mut stems: Option<&mut StemTracks>,
+    tracks: Tracks<'_>,
 ) -> Result<usize, String> {
     const CHANNELS: u16 = 2;
+    let (mut stems, mut multi, channels) = match tracks {
+        Tracks::Stereo => (None, None, CHANNELS),
+        Tracks::Stems(files) => (Some(files), None, CHANNELS),
+        Tracks::Multichannel(n) => (None, Some(Interleaved::new(n)), n),
+    };
     let RenderControl {
         mut observer,
         cancelled,
@@ -548,7 +591,7 @@ fn write_render_wav_events_inner(
         limiter,
         fader,
     } = control;
-    let mut limiter = limiter.map(|config| {
+    let mut limiter = limiter.filter(|_| multi.is_none()).map(|config| {
         let processor = crate::Limiter::new(
             sample_rate,
             config.settings.threshold_db,
@@ -574,7 +617,7 @@ fn write_render_wav_events_inner(
     let mut fade_from: Option<usize> = None;
     let bytes_per_sample = format.bytes_per_sample();
 
-    let data_bytes = wav_data_bytes(frames, CHANNELS, bytes_per_sample)?;
+    let data_bytes = wav_data_bytes(frames, channels, bytes_per_sample)?;
 
     backend.init(sample_rate)?;
     // The file starts at this backend frame. The backend renders up to
@@ -596,7 +639,9 @@ fn write_render_wav_events_inner(
     // and handing it over only one block early erases that onset prehistory
     // from streamed WAVs.
     let scheduler_lookahead = (sample_rate as usize / 10).max(1);
-    let mut admit = |backend: &mut dyn AudioBackend, input_offset: usize| {
+    let mut admit = |backend: &mut dyn AudioBackend,
+                     input_offset: usize,
+                     mut multi: Option<&mut Interleaved>| {
         let admit_before = input_offset
             .saturating_add(scheduler_lookahead)
             .saturating_add(2 * BLOCK) as u64;
@@ -604,7 +649,10 @@ fn write_render_wav_events_inner(
             .peek()
             .is_some_and(|event| event.onset_frame < admit_before)
         {
-            let event = queued.next().expect("peeked event");
+            let mut event = queued.next().expect("peeked event");
+            if let Some(out) = multi.as_deref_mut() {
+                out.route(&mut event);
+            }
             backend.prepare_note(&event)?;
             backend.note(event);
         }
@@ -616,7 +664,7 @@ fn write_render_wav_events_inner(
     // go nowhere: no limiter, observer, silence test, file or stem.
     let mut input_offset = 0usize;
     while input_offset < preroll {
-        admit(backend, input_offset)?;
+        admit(backend, input_offset, multi.as_mut())?;
         let count = (preroll - input_offset).min(BLOCK);
         backend.process_block(&mut pcm[..count * CHANNELS as usize], count);
         input_offset += count;
@@ -635,7 +683,7 @@ fn write_render_wav_events_inner(
     let raw_file =
         File::create(path).map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     let mut file = BufWriter::with_capacity(WAV_WRITE_BUFFER_BYTES, raw_file);
-    write_wav_header(&mut file, sample_rate, frames, CHANNELS, format)?;
+    write_wav_header(&mut file, sample_rate, frames, channels, format)?;
 
     // Silence only ends a render once the music has actually started: a score
     // that fades in, or opens on a rest, would otherwise stop before its first
@@ -643,19 +691,19 @@ fn write_render_wav_events_inner(
     let mut heard_sound = false;
     let mut silent_frames = 0usize;
     let mut stem_pcm = [0.0f32; BLOCK * CHANNELS as usize];
-    let mut encoded = [0u8; BLOCK * CHANNELS as usize * 4];
+    let mut encoded = vec![0u8; BLOCK * usize::from(channels) * usize::from(bytes_per_sample)];
     let mut offset = 0usize;
     while offset < frames {
         // Checked per block, not per progress tick: a 2 s reporting interval
         // would make Ctrl-C feel ignored for exactly as long.
         if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
-            finalise_partial_wav(&mut file, offset, CHANNELS, bytes_per_sample)?;
+            finalise_partial_wav(&mut file, offset, channels, bytes_per_sample)?;
             if let Some(stems) = stems.as_deref_mut() {
                 stems.finalise(offset, bytes_per_sample)?;
             }
             return Err(RENDER_CANCELLED.to_owned());
         }
-        admit(backend, input_offset)?;
+        admit(backend, input_offset, multi.as_mut())?;
         let input_count = (frames - offset + skip).min(BLOCK);
         let render_count = input_count.min(rendered_frames.saturating_sub(input_offset));
         if render_count > 0 {
@@ -665,24 +713,25 @@ fn write_render_wav_events_inner(
         // requested end.
         pcm[render_count * CHANNELS as usize..input_count * CHANNELS as usize].fill(0.0);
         input_offset += input_count;
+        let pcm = if let Some(out) = &mut multi {
+            out.mix(backend.stems().expect("checked orbit taps"), input_count)
+        } else {
+            &mut pcm[..input_count * CHANNELS as usize]
+        };
         if let Some(steps) = fader {
             // Steps count file frames, which start after the pre-roll.
             let first = input_offset - input_count - preroll;
-            for (index, frame) in pcm[..input_count * CHANNELS as usize]
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
+            for (index, frame) in pcm.chunks_exact_mut(usize::from(channels)).enumerate() {
                 let gain = fader_gain(steps, first + index, sample_rate);
-                frame[0] *= gain;
-                frame[1] *= gain;
+                for sample in frame {
+                    *sample *= gain;
+                }
             }
         }
         if let Some((processor, makeup)) = &mut limiter {
-            processor.process_stereo(&mut pcm[..input_count * CHANNELS as usize]);
+            processor.process_stereo(pcm);
             if *makeup != 1.0 {
-                for sample in &mut pcm[..input_count * CHANNELS as usize] {
+                for sample in pcm.iter_mut() {
                     *sample *= *makeup;
                 }
             }
@@ -737,20 +786,22 @@ fn write_render_wav_events_inner(
             }
             fade_from = Some(offset);
         }
+        let block = &mut pcm[..count * usize::from(channels)];
         let mut finished_at: Option<usize> = None;
         if let Some(from) = fade_from {
-            for frame in 0..count {
+            for (frame, samples) in block.chunks_exact_mut(usize::from(channels)).enumerate() {
                 let position = (offset + frame).saturating_sub(from);
                 let gain = fade_gain(position, fade_frames);
-                pcm[frame * 2] *= gain;
-                pcm[frame * 2 + 1] *= gain;
+                for sample in samples {
+                    *sample *= gain;
+                }
                 if position + 1 >= fade_frames && finished_at.is_none() {
                     finished_at = Some(offset + frame + 1);
                 }
             }
         }
         if let Some(stop) = stop_when_silent {
-            let peak = pcm[..count * CHANNELS as usize]
+            let peak = block
                 .iter()
                 .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
             if peak >= stop.floor {
@@ -765,11 +816,11 @@ fn write_render_wav_events_inner(
                     // End the file where the silence began, not after the hold
                     // interval used to confirm it.
                     let keep = (offset + count).saturating_sub(silent_frames);
-                    finalise_partial_wav(&mut file, keep, CHANNELS, bytes_per_sample)?;
+                    finalise_partial_wav(&mut file, keep, channels, bytes_per_sample)?;
                     if let Some(stems) = stems.as_deref_mut() {
                         stems.finalise(keep, bytes_per_sample)?;
                     }
-                    return Ok(keep * CHANNELS as usize * bytes_per_sample as usize);
+                    return Ok(keep * usize::from(channels) * bytes_per_sample as usize);
                 }
             }
         }
@@ -779,12 +830,12 @@ fn write_render_wav_events_inner(
             observer(RenderTick {
                 frames_written: offset + count,
                 frames_total: frames,
-                block: &pcm[..count * CHANNELS as usize],
+                block,
             });
         }
         let width = usize::from(bytes_per_sample);
-        encode_samples(&pcm[..count * CHANNELS as usize], &mut encoded, format);
-        file.write_all(&encoded[..count * CHANNELS as usize * width])
+        encode_samples(block, &mut encoded, format);
+        file.write_all(&encoded[..block.len() * width])
             .map_err(|error| error.to_string())?;
         // The stems take the main file's finish fade, so all files land the
         // same length.
@@ -812,11 +863,11 @@ fn write_render_wav_events_inner(
         offset += count;
         if let Some(keep) = finished_at {
             // The fade has run its course: the file ends here, a success.
-            finalise_partial_wav(&mut file, keep, CHANNELS, bytes_per_sample)?;
+            finalise_partial_wav(&mut file, keep, channels, bytes_per_sample)?;
             if let Some(stems) = stems.as_deref_mut() {
                 stems.finalise(keep, bytes_per_sample)?;
             }
-            return Ok(keep * CHANNELS as usize * bytes_per_sample as usize);
+            return Ok(keep * usize::from(channels) * bytes_per_sample as usize);
         }
     }
     file.flush().map_err(|error| error.to_string())?;
@@ -875,7 +926,7 @@ fn write_wav_header(
     writer.write_all(&header).map_err(|error| error.to_string())
 }
 
-/// Encode interleaved stereo into `encoded`, whose chunk width matches the
+/// Encode interleaved samples into `encoded`, whose chunk width matches the
 /// format.
 fn encode_samples(samples: &[f32], encoded: &mut [u8], format: WavSampleFormat) {
     match format {

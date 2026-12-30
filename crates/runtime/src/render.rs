@@ -1555,7 +1555,7 @@ pub fn write_scalar_wav_controlled(
         DspDispatch::automatic(),
         rustel_audio::MAX_POLYPHONY,
         None,
-        false,
+        WavLayout::Stereo,
         stop,
     )
     .map(|(bytes, ..)| bytes)
@@ -1658,6 +1658,49 @@ pub(crate) fn onsets_need_sample_library(
     needed
 }
 
+/// How a WAV export groups the sounding orbits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WavExport {
+    /// A stereo master.
+    #[default]
+    Stereo,
+    /// A stereo master plus a separate WAV for each sounding orbit.
+    Stems,
+    /// One file with up to 32 channels, before the master limiter.
+    Multichannel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WavLayout {
+    Stereo,
+    Stems,
+    Multichannel(u16),
+}
+
+impl WavLayout {
+    /// Size the file before streaming its first block. A bad route is reported
+    /// with the other voice refusals when the render reaches the note.
+    pub(crate) fn multichannel(onsets: &[OnsetEventJson]) -> Self {
+        let highest = onsets
+            .iter()
+            .filter(|onset| plays_locally(onset))
+            .filter_map(|onset| match &onset.value {
+                crate::ValueJson::Raw(raw) => rustel_voice::output_count(raw.as_object()?).ok(),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(2);
+        Self::Multichannel(u16::from(highest))
+    }
+
+    pub(crate) fn channels(self) -> u16 {
+        match self {
+            Self::Stereo | Self::Stems => 2,
+            Self::Multichannel(n) => n,
+        }
+    }
+}
+
 /// [`write_scalar_wav_controlled`] with the prepared kernel selection and
 /// voice budget. Answers the bytes written, the distinct voices, plugin
 /// calls and plugin copies the render refused, and the plugin lines that
@@ -1683,7 +1726,7 @@ pub(crate) fn write_scalar_wav_controlled_with_dispatch(
     dispatch: DspDispatch,
     max_polyphony: usize,
     csound: Option<&crate::csound::State>,
-    stems: bool,
+    layout: WavLayout,
     stop: &RenderStop,
 ) -> io::Result<(usize, Vec<String>, Vec<String>)> {
     write_scalar_wav_controlled_with_dispatch_inner(
@@ -1699,7 +1742,7 @@ pub(crate) fn write_scalar_wav_controlled_with_dispatch(
         dispatch,
         max_polyphony,
         csound,
-        stems,
+        layout,
         stop,
     )
 }
@@ -1722,7 +1765,7 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
     dispatch: DspDispatch,
     max_polyphony: usize,
     csound: Option<&crate::csound::State>,
-    stems: bool,
+    layout: WavLayout,
     stop: &RenderStop,
 ) -> io::Result<(usize, Vec<String>, Vec<String>)> {
     let render_csound = csound.map(crate::csound::State::for_render);
@@ -1805,9 +1848,9 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
         rustel_audio::WavSampleFormat::Pcm16 => 2,
         rustel_audio::WavSampleFormat::Float32 => 4,
     };
-    riff_data_bytes(duration_secs, sample_rate, 2, sample_bytes)?;
+    riff_data_bytes(duration_secs, sample_rate, layout.channels(), sample_bytes)?;
     // A folder the stems door refuses builds no plugin copy.
-    if stems {
+    if layout == WavLayout::Stems {
         rustel_audio::check_stems_folder(path).map_err(io::Error::other)?;
     }
     // The plan comes before the choice of the door, so both doors play the
@@ -1874,7 +1917,7 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
     stop.check()?;
     let mut backend = scalar_backend(dispatch, library, max_polyphony, csound, &plan, stop);
     backend.scalar.set_preroll(preroll);
-    if stems {
+    if layout != WavLayout::Stereo {
         backend.scalar.capture_stems();
     }
     let rustel_audio::RenderControl {
@@ -1928,8 +1971,8 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
         limiter,
         fader,
     };
-    let written = if stems {
-        rustel_audio::write_stems_wav_events_controlled(
+    let written = match layout {
+        WavLayout::Stems => rustel_audio::write_stems_wav_events_controlled(
             path,
             &mut backend,
             sample_rate,
@@ -1937,9 +1980,20 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
             events,
             control,
             format,
-        )
-    } else {
-        rustel_audio::write_wav_events_controlled(
+        ),
+        WavLayout::Multichannel(channels) => {
+            rustel_audio::render::write_multichannel_wav_events_controlled(
+                path,
+                &mut backend,
+                sample_rate,
+                frames as usize,
+                events,
+                control,
+                format,
+                channels,
+            )
+        }
+        WavLayout::Stereo => rustel_audio::write_wav_events_controlled(
             path,
             &mut backend,
             sample_rate,
@@ -1947,7 +2001,7 @@ fn write_scalar_wav_controlled_with_dispatch_inner(
             events,
             control,
             format,
-        )
+        ),
     };
     print_notice_tally(notices);
     // The lines of the copies go out also for a render or a writer that
@@ -2288,6 +2342,7 @@ mod stretch_chain_tests {
                 0.4,
             ),
             (serde_json::json!({ "s": "sbd" }), 0.0),
+            (serde_json::json!({ "s": "goabd", "pdecay": 0.02 }), 0.3),
             (serde_json::json!({ "s": "white", "stretch": 0 }), 0.0),
         ] {
             let plain = render_with(value.clone(), time, 0);

@@ -1,6 +1,7 @@
 //! Scalar synthesis, sample playback and effects for offline and live audio.
 
 mod effects;
+mod goabd;
 mod inserts;
 mod kabelsalat;
 mod modulation;
@@ -428,10 +429,10 @@ struct Voice {
     /// biquad chain processes each channel independently.
     filters_right: Option<FilterChain>,
     end: VoiceEnd,
-    /// Free-running LFO modulator phases,
-    /// one per `controls.lfos` slot, advanced once per rendered frame.
+    /// One phase per `controls.lfos` slot. Seed on the first active frame
+    /// when each LFO's modulated rate becomes known.
     /// f64: see [`lfo_phase0`].
-    mod_lfo_phases: [f64; crate::backend::MAX_VOICE_MODS],
+    mod_lfo_phases: Option<[f64; crate::backend::MAX_VOICE_MODS]>,
     /// The detune ratio a sample plays this block at.
     ///
     /// A buffer source's `detune` and `playbackRate` are k-rate: the browser
@@ -452,9 +453,8 @@ struct Voice {
     /// Tremolo LFO phase, seeded on first use like [`Self::phaser_phase`].
     /// f64: see [`lfo_phase0`].
     tremolo_phase: Option<f64>,
-    /// Modulation of other modulators, latched per quantum: both the LFO
-    /// and envelope modulators read their params once per quantum.
-    mod_param_hold: ModParamAdds,
+    /// Envelope parameters hold the first value of each render quantum.
+    env_param_hold: [EnvParamAdds; crate::backend::MAX_VOICE_MODS],
     /// The transient shaper's followers, when the voice has one.
     transient: Option<TransientState>,
     /// The main stage's gain, held back until after the `.FX()` stages.
@@ -499,6 +499,7 @@ struct Voice {
     /// Event/sample choke group. Keeping it on the live voice means groups
     /// cannot exhaust a separate lifetime registry and strand held notes.
     cut_group: Option<u32>,
+    stack_cut: Option<StackCut>,
     id: u64,
     /// Per-voice compressor delay + detector, leased from the backend's
     /// pre-allocated pool (never allocated in the callback).
@@ -507,6 +508,13 @@ struct Voice {
     /// pool for the same reason: the ring is kilobytes and the callback
     /// allocates nothing.
     limiter: Option<Box<crate::limiter::InlineLimiter>>,
+}
+
+/// Keep the original nudge for a later chord whose effects start it early.
+#[derive(Debug, Clone, Copy)]
+struct StackCut {
+    group: f32,
+    nudge_frames: u32,
 }
 
 /// The mark of a voice that a takeover kept: the incoming generation plays
@@ -970,8 +978,7 @@ struct LfoParamAdds {
     dcoffset: f32,
 }
 
-/// What a modulator can move on the wavetable source: its a-rate params plus
-/// its own position LFO, the latter already latched for the quantum.
+/// Per-sample modulation of the wavetable source and its LFOs.
 #[derive(Clone, Copy, Debug, Default)]
 struct WavetableAdds {
     position: f32,
@@ -994,8 +1001,7 @@ struct WtLfoAdds {
     skew: f32,
 }
 
-/// Modulation of the pulse oscillator's own width LFO. Both params are read
-/// through `parameters.x[0]`, so these values are quantum-held.
+/// Modulation of the pulse oscillator's own width LFO.
 #[derive(Clone, Copy, Debug, Default)]
 struct PulseWidthLfoAdds {
     rate: f32,
@@ -1012,8 +1018,7 @@ struct EnvParamAdds {
     release: f32,
 }
 
-/// Everything a modulator can aim at ANOTHER modulator. Latched per render
-/// quantum, because LFO and envelope params are block-rate.
+/// Modulation of LFOs and envelopes, summed before their targets run.
 #[derive(Clone, Copy, Debug, Default)]
 struct ModParamAdds {
     /// Indexed by `FilterLfoKind::index` - lowpass, highpass, bandpass.
@@ -1038,15 +1043,6 @@ struct FxParamHold {
     crush: f32,
     shape: f32,
     shape_vol: f32,
-    /// The phaser's LFO params. `frequency` and `depth` are block-latched
-    /// too, so a modulator on the rate moves in quantum steps - and the
-    /// rate matters more than the rest, because phase integrates it and a
-    /// per-sample rate would drift the phase.
-    phaser_rate: f32,
-    phaser_sweep: f32,
-    trem_rate: f32,
-    trem_skew: f32,
-    trem_shape: f32,
 }
 
 /// Sidechain automation on one orbit's output gain: hold the current value
@@ -1112,7 +1108,9 @@ enum VoiceSource {
     /// `s("bus")` - the voice's source is bus N's mix rather than a generator.
     /// Receivers are evaluated after the senders, so the
     /// sum for this sample is already complete when it is read.
-    Bus { bus: u8 },
+    Bus {
+        bus: u8,
+    },
     /// ZzFX's generate loop, streamed (see `crate::zzfx`). The ring is the
     /// `zdelay` history - leased from the pool only when the voice needs one,
     /// and an exhausted pool plays the voice undelayed rather than not at all.
@@ -1199,6 +1197,7 @@ enum VoiceSource {
         envf: f64,
         env: f64,
     },
+    GoaBd(goabd::Kick),
     /// `sbd`: triangle osc with an exponential pitch envelope into its sampled
     /// WaveShaper curve and amplitude envelope, plus a 25 ms brown-noise
     /// attack. It bypasses the standard ADSR by design - the drum's own

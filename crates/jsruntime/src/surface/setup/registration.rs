@@ -4,6 +4,8 @@ use rquickjs::{Coerced, FromJs};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RegistrationMode {
     Public,
+    Step,
+    Joined,
     Canonical,
     RawOnly,
 }
@@ -787,12 +789,43 @@ fn defaulted_bool<'js>(
     }
 }
 
-#[derive(Clone)]
-struct RegistrationOptions<'js> {
+/// Aliases share one curried function. The method still names the alias
+/// that a score called when it reports an error.
+struct Registration<'js> {
+    function: Function<'js>,
+    registered: Function<'js>,
+    curried: rquickjs::Value<'js>,
+    arity: f64,
+    preserve_steps: bool,
+}
+
+fn pattern_function<'js>(
+    ctx: &Ctx<'js>,
+    state: &rquickjs::Class<'js, SetupState<'js>>,
     function: Function<'js>,
     patternify: bool,
     preserve_steps: bool,
     join: Option<rquickjs::Value<'js>>,
+) -> rquickjs::Result<(Function<'js>, f64)> {
+    let length: rquickjs::Value = function.get("length")?;
+    let arity = Coerced::<f64>::from_js(ctx, length)?.0;
+    let registered = rquickjs::Class::instance(
+        ctx.clone(),
+        NativeRegistered {
+            state: state.clone(),
+            function,
+            join,
+            arity,
+            patternify,
+            preserve_steps,
+        },
+    )?
+    .into_value()
+    .into_function()
+    .expect("a callable class is a function");
+    js_util::reconfigure_function(&registered, "pfunc", 0, true)?;
+
+    Ok((registered, arity))
 }
 
 /// Install one name - or a whole name array, recursively - and return its
@@ -808,7 +841,7 @@ fn register_one<'js>(
     state: &rquickjs::Class<'js, SetupState<'js>>,
     mode: RegistrationMode,
     name: rquickjs::Value<'js>,
-    options: RegistrationOptions<'js>,
+    registration: &Registration<'js>,
     remaining: &Cell<usize>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if js_util::truthy(ctx, name.clone())? {
@@ -837,7 +870,7 @@ fn register_one<'js>(
             let key = js_util::to_string(ctx, item.clone())?;
             result.set(
                 key.as_str(),
-                register_one(ctx, state, mode, item, options.clone(), remaining)?,
+                register_one(ctx, state, mode, item, registration, remaining)?,
             )?;
         }
         return Ok(result.into_value());
@@ -849,36 +882,18 @@ fn register_one<'js>(
     }
     let publish = mode == RegistrationMode::Public;
     let install_method = mode != RegistrationMode::RawOnly;
-    let publish_raw = publish || mode != RegistrationMode::Public;
     if publish {
         notice_builtin_replacement(ctx, state, &name);
         remember_displaced(ctx, state, &name)?;
     }
-    let length: rquickjs::Value = options.function.get("length")?;
-    let arity = Coerced::<f64>::from_js(ctx, length)?.0;
-    let registered = rquickjs::Class::instance(
-        ctx.clone(),
-        NativeRegistered {
-            state: state.clone(),
-            function: options.function.clone(),
-            join: options.join,
-            arity,
-            patternify: options.patternify,
-            preserve_steps: options.preserve_steps,
-        },
-    )?
-    .into_value()
-    .into_function()
-    .expect("a callable class is a function");
-    js_util::reconfigure_function(&registered, "pfunc", 0, true)?;
-
+    let arity = registration.arity;
     let proto = state.borrow().proto.clone();
     if install_method {
         let method = rquickjs::Class::instance(
             ctx.clone(),
             NativeRegisteredMethod {
                 state: state.clone(),
-                registered: registered.clone(),
+                registered: registration.registered.clone(),
                 arity,
                 name: name.clone(),
             },
@@ -889,12 +904,12 @@ fn register_one<'js>(
         js_util::reconfigure_function(&method, "", 0, true)?;
         proto.set(name.as_str(), method)?;
     }
-    if publish_raw && arity > 1.0 {
+    if arity > 1.0 {
         let target = rquickjs::Class::instance(
             ctx.clone(),
             NativeRawMethod {
-                function: options.function.clone(),
-                preserve_steps: options.preserve_steps,
+                function: registration.function.clone(),
+                preserve_steps: registration.preserve_steps,
             },
         )?
         .into_value()
@@ -905,11 +920,13 @@ fn register_one<'js>(
         let raw = raw_proxy(ctx, target, handler)?;
         proto.set(format!("_{name}"), raw)?;
     }
-    let curried = curry(ctx, registered, arity, Vec::new())?;
     if publish {
-        state.borrow().scope.set(name.as_str(), curried.clone())?;
+        state
+            .borrow()
+            .scope
+            .set(name.as_str(), &registration.curried)?;
     }
-    Ok(curried)
+    Ok(registration.curried.clone())
 }
 
 #[derive(Trace, JsLifetime)]
@@ -919,11 +936,52 @@ struct NativeRegister<'js> {
     mode: RegistrationMode,
 }
 
+fn check_options<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    options: &rquickjs::Object<'js>,
+    allowed: &[&str],
+) -> rquickjs::Result<()> {
+    for key in options.keys::<String>() {
+        let key = key?;
+        if !allowed.contains(&key.as_str()) {
+            return Err(rquickjs::Exception::throw_message(
+                ctx,
+                &format!("{name}: unknown option {key}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn throw_unknown_args<'js>(
+    ctx: Ctx<'js>,
+    name: String,
+    options: rquickjs::Object<'js>,
+) -> rquickjs::Result<()> {
+    check_options(&ctx, &name, &options, &[])
+}
+
+fn step_join<'js>(
+    ctx: Ctx<'js>,
+    value: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    js_util::call_method(&ctx, value, "stepJoin", [])
+}
+
 impl_callable_js_class!(NativeRegister<'js>, "NativeRegister", |this, params| {
     let (state, mode) = {
         let register = this.borrow();
         (register.state.clone(), register.mode)
     };
+    if mode == RegistrationMode::Joined {
+        let function = params
+            .arg(0)
+            .and_then(rquickjs::Value::into_function)
+            .ok_or_else(|| throw_type_error(params.ctx(), "func is not a function"))?;
+        return pattern_function(params.ctx(), &state, function, true, false, params.arg(1))
+            .map(|(function, _)| function.into_value());
+    }
     let name = params
         .arg(0)
         .unwrap_or_else(|| js_util::undefined(params.ctx()));
@@ -931,42 +989,59 @@ impl_callable_js_class!(NativeRegister<'js>, "NativeRegister", |this, params| {
         .arg(1)
         .and_then(rquickjs::Value::into_function)
         .ok_or_else(|| throw_type_error(params.ctx(), "func is not a function"))?;
-    let patternify = defaulted_bool(
-        params.ctx(),
+    let arg = |index| {
         params
-            .arg(2)
-            .unwrap_or_else(|| js_util::undefined(params.ctx())),
-        true,
-    )?;
-    let preserve_steps = defaulted_bool(
-        params.ctx(),
-        params
-            .arg(3)
-            .unwrap_or_else(|| js_util::undefined(params.ctx())),
-        false,
-    )?;
-    let raw_join = params
-        .arg(4)
-        .unwrap_or_else(|| js_util::undefined(params.ctx()));
-    let join = (!raw_join.is_undefined()).then_some(raw_join);
+            .arg(index)
+            .unwrap_or_else(|| js_util::undefined(params.ctx()))
+    };
+    let config = arg(2);
+    let (patternify, preserve_steps, raw_join) = if let Some(options) = config.as_object()
+        && !config.is_function()
+    {
+        check_options(
+            params.ctx(),
+            "register",
+            options,
+            &["patternify", "preserveSteps", "join"],
+        )?;
+        (
+            options.get("patternify")?,
+            options.get("preserveSteps")?,
+            options.get("join")?,
+        )
+    } else {
+        (config, arg(3), arg(4))
+    };
+    let patternify = defaulted_bool(params.ctx(), patternify, true)?;
+    let preserve_steps = defaulted_bool(params.ctx(), preserve_steps, false)?;
+    let (mode, join) = if mode == RegistrationMode::Step {
+        let join = Function::new(params.ctx().clone(), step_join)?;
+        (RegistrationMode::Public, Some(join.into_value()))
+    } else {
+        (mode, (!raw_join.is_undefined()).then_some(raw_join))
+    };
     // One budget for this call's whole name tree: `register_one` recurses into
     // nested name arrays, and every level's declared length draws on the same
     // heap-ceiling cap so a depth-D sparse chain cannot run D × cap
     // uninterruptible registrations.
     let remaining = Cell::new(js_element_cap::<rquickjs::Value<'js>>(params.ctx())?);
-    register_one(
+    // The raw method and pattern wrapper both hold the score's function.
+    let (registered, arity) = pattern_function(
         params.ctx(),
         &state,
-        mode,
-        name,
-        RegistrationOptions {
-            function,
-            patternify,
-            preserve_steps,
-            join,
-        },
-        &remaining,
-    )
+        function.clone(),
+        patternify,
+        preserve_steps,
+        join,
+    )?;
+    let registration = Registration {
+        function,
+        curried: curry(params.ctx(), registered.clone(), arity, Vec::new())?,
+        registered,
+        arity,
+        preserve_steps,
+    };
+    register_one(params.ctx(), &state, mode, name, &registration, &remaining)
 });
 
 fn registrar<'js>(
@@ -1054,6 +1129,22 @@ pub(super) fn install<'js>(
         },
     )
     .map_err(|error| error.to_string())?;
+
+    for (name, mode) in [
+        ("stepRegister", RegistrationMode::Step),
+        ("makeJoinedPatternFunction", RegistrationMode::Joined),
+    ] {
+        let helper = registrar(ctx, state.clone(), mode, name, 2, true)
+            .map_err(|error| error.to_string())?;
+        ctx.globals()
+            .set(name, helper)
+            .map_err(|error| error.to_string())?;
+    }
+    let validate =
+        Function::new(ctx.clone(), throw_unknown_args).map_err(|error| error.to_string())?;
+    ctx.globals()
+        .set("throwUnknownArgs", validate)
+        .map_err(|error| error.to_string())?;
 
     let register = registrar(
         ctx,

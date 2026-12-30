@@ -959,6 +959,10 @@ pub(crate) enum Command {
         /// export limiter so they sum back to the unmastered main. WAV only.
         #[arg(long)]
         stems: bool,
+        /// Write one WAV with a stereo pair per orbit. Use channels to
+        /// select outputs 1 to 32. The first pair also carries orbit 0.
+        #[arg(long, conflicts_with = "stems")]
+        multichannel: bool,
         /// The sample rate in Hz.
         #[arg(long, default_value_t = 48000, value_name = "HZ")]
         sample_rate: u32,

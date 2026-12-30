@@ -352,11 +352,6 @@ impl ModAdds {
             crush: self.crush,
             shape: self.shape,
             shape_vol: self.shape_vol,
-            phaser_rate: self.phaser_rate,
-            phaser_sweep: self.phaser_sweep,
-            trem_rate: self.trem_rate,
-            trem_skew: self.trem_skew,
-            trem_shape: self.trem_shape,
         }
     }
 
@@ -497,10 +492,6 @@ impl ModAdds {
     /// voice. Those have to be summed BEFORE the modulators they aim at are
     /// evaluated, the way a node feeding an AudioParam is processed before the
     /// node that owns it.
-    ///
-    /// One level deep. A modulator of a modulator of a modulator would need
-    /// a real topological order, which two passes do not provide;
-    /// three-deep chains are refused.
     pub(super) fn targets_another_modulator(target: crate::backend::ModTarget) -> bool {
         use crate::backend::ModTarget;
         matches!(

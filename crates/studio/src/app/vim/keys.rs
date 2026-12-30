@@ -888,6 +888,31 @@ mod tests {
             "Space toggles the limiter"
         );
 
+        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+        assert_eq!(sheet(&app).field, Field::Layout);
+        press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+        assert_eq!(
+            sheet(&app).settings.layout,
+            rustel_runtime::WavExport::Stems
+        );
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert_eq!(
+            sheet(&app).settings.layout,
+            rustel_runtime::WavExport::Multichannel
+        );
+        press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+        assert_eq!(
+            sheet(&app).field,
+            Field::Format,
+            "skip the bypassed limiter"
+        );
+        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+        assert_eq!(
+            sheet(&app).settings.layout,
+            rustel_runtime::WavExport::Stems
+        );
+
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert!(
             app.export_sheet.is_none(),

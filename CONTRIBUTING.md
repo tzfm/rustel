@@ -41,6 +41,16 @@ refactor before working around the design. Keep the codebase native Rust unless
 performance and context clearly justify another language, and check with a
 maintainer before adding vendored or third-party code.
 
+Prefer native score evaluation for new score features. A session that uses
+only native scores can run without starting QuickJS, the JavaScript engine,
+or allocating its heap. Keep the JavaScript fallback for expressions the
+native evaluator cannot handle. Both paths must preserve timing and sound.
+
+To verify native support, evaluate and query a representative score in a
+fresh session. Check that `session.score_engine()` returns
+`Some(ScoreEngine::Native)` and `session.script_engine_started()` stays
+`false`. See the [score comparisons](crates/runtime/tests/native_tier.rs).
+
 In Studio, every new feature must work in Vim mode following the existing Vim
 patterns. Reuse and improve existing TUI components rather than adding parallel
 ones.

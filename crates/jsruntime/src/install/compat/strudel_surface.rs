@@ -42,6 +42,7 @@ const EXTRA_RAW_METHODS: &[&str] = &[
     "defragmentHaps",
     "discreteOnly",
     "firstCycle",
+    "firstNCycles",
     "onsetsOnly",
     "removeUndefineds",
     "setContext",

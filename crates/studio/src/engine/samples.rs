@@ -1495,6 +1495,7 @@ mod tests {
                     reversed: false,
                     nudge_secs: 0.0,
                     cut: None,
+                    stack_cut: None,
                 }),
                 wavetable: None,
                 synth: None,

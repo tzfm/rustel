@@ -44,41 +44,52 @@ fn a_callback_returned_graph_keeps_its_own_callbacks_alive() {
     rt.clear_active();
 }
 
-/// `sometimesBy` has an INTERNAL `fmap(...).innerJoin()` even when its
-/// probability is scalar. The callback is therefore not an eager register
-/// argument: it must survive score construction and GC, then run once for each
-/// queried carrier cycle. This also kills a tempting false fix that prebuilds
-/// the stack and merely splits its finished graph.
+/// The first call checks the edit. Each queried cycle must still run the
+/// callback on its own carrier, even after the bridge has collected garbage.
 #[test]
-fn scalar_sometimes_callback_is_lazy_and_survives_gc() {
+fn scalar_sometimes_checks_the_edit_then_calls_each_carrier_after_gc() {
     let rt = runtime();
     eval(
         &rt,
         r#"globalThis.__sometimesCalls = 0;
            pure('c3').sometimesBy(1, x => {
-             globalThis.__sometimesCalls++;
+             if (++globalThis.__sometimesCalls === 1) return pure('discarded');
              return x.late(1/4);
            })"#,
     );
     assert_eq!(
         rt.get_number("__sometimesCalls"),
-        Some(0.0),
-        "pinned scalar fmap is lazy during construction"
+        Some(1.0),
+        "the callback checks the score during construction"
     );
 
     rt.run_gc();
     rt.run_gc();
     let expected = "[ -3/4 ⇜ (0/1 → 1/4) | c3 ];[ (1/4 → 1/1) ⇝ 5/4 | c3 ];[ 1/4 ⇜ (1/1 → 5/4) | c3 ];[ (5/4 → 2/1) ⇝ 9/4 | c3 ]";
     assert_eq!(shown(&rt, 2), expected);
-    assert_eq!(rt.get_number("__sometimesCalls"), Some(2.0));
+    assert_eq!(rt.get_number("__sometimesCalls"), Some(3.0));
 
     rt.run_gc();
     rt.run_gc();
     assert_eq!(shown(&rt, 2), expected);
-    assert_eq!(rt.get_number("__sometimesCalls"), Some(4.0));
+    assert_eq!(rt.get_number("__sometimesCalls"), Some(5.0));
     assert_eq!(rustel_jsruntime::bridge_scratch_len(), 0);
     assert_eq!(rustel_jsruntime::bridge_frame_depth(), 0);
     assert_eq!(rt.query_depth(), 0);
+    rt.clear_active();
+}
+
+#[test]
+fn scalar_sometimes_checks_the_original_pattern_at_zero_probability() {
+    let rt = runtime();
+    eval(
+        &rt,
+        r#"pure('original').sometimesBy(0, p => {
+             globalThis.__received = p.firstCycleValues.join(',');
+             return p;
+           })"#,
+    );
+    assert_eq!(rt.get_string("__received").as_deref(), Some("original"));
     rt.clear_active();
 }
 
@@ -88,20 +99,20 @@ fn scalar_sometimes_stops_after_the_first_throwing_carrier() {
     eval(
         &rt,
         r#"globalThis.__sometimesThrowCalls = 0;
-           pure('c3').sometimesBy(1, () => {
-             globalThis.__sometimesThrowCalls++;
+           pure('c3').sometimesBy(1, x => {
+             if (++globalThis.__sometimesThrowCalls === 1) return x;
              throw new Error('phase sentinel');
            })"#,
     );
-    assert_eq!(rt.get_number("__sometimesThrowCalls"), Some(0.0));
+    assert_eq!(rt.get_number("__sometimesThrowCalls"), Some(1.0));
     assert!(
         shown(&rt, 2).is_empty(),
         "queryArc catches the callback throw"
     );
     assert_eq!(
         rt.get_number("__sometimesThrowCalls"),
-        Some(1.0),
-        "pinned fmap unwinds instead of visiting the later carrier cycle"
+        Some(2.0),
+        "fmap unwinds instead of visiting the later carrier cycle"
     );
     assert_eq!(rustel_jsruntime::bridge_scratch_len(), 0);
     assert_eq!(rustel_jsruntime::bridge_frame_depth(), 0);
@@ -463,6 +474,8 @@ fn an_eager_callback_throw_is_an_exception_at_the_calling_method() {
         "s('bd sd').every(2, T)",
         "every(2, T, s('bd sd'))",
         "s('bd sd').jux(T)",
+        "s('bd sd').sometimesBy(0, T)",
+        "sometimesBy(1, T, s('bd sd'))",
         "s('bd sd').off(0.25, T)",
         "s('bd sd').superimpose(T)",
         "s('bd sd').layer(T)",

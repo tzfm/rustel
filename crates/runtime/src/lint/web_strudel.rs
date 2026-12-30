@@ -1,8 +1,8 @@
 //! Compatibility checks for the Strudel web page, and Rustel-dialect detection.
 //!
 //! A single catalog defines which callable names and built-in sounds exist
-//! only in Rustel (shipped extensions, native plugins/engines, hardware I/O,
-//! multi-operator FM matrix, and Rustel-only synth voices). Both strict
+//! only in Rustel (shipped extensions, native plugins/engines, hardware I/O
+//! and native input sounds). Both strict
 //! web-Strudel linting and Studio's dialect / reference indicators read from
 //! this same source of truth so they never drift apart.
 
@@ -52,11 +52,15 @@ const RUSTEL_ONLY_HOST_NAMES: &[&str] = &[
 
 /// Built-in sound names that exist in Rustel's native voice engine but not
 /// on the upstream Strudel web page.
-const RUSTEL_ONLY_SOUNDS: &[&str] = &[
-    // Native blue noise generator
-    "blue", // Native audio input channel
-    "in",
-];
+const RUSTEL_ONLY_SOUNDS: &[&str] = &["in"];
+
+/// The shared score environment exposes both matrix names as methods only.
+fn matrix_method(name: &str) -> bool {
+    matches!(
+        name.as_bytes(),
+        [b'f', b'm', b'0'..=b'8', b'0'..=b'8'] | [b'f', b'm', b'i', b'0'..=b'8', b'0'..=b'8']
+    )
+}
 
 /// Standard web-Strudel names that must never be classified as Rustel-only
 /// even if a catalog entry shares metadata with native docs.
@@ -98,25 +102,6 @@ fn rustel_only_name_set() -> &'static HashSet<String> {
                     .is_some_and(|entry| entry.declared_in.is_extension())
                 {
                     names.insert(name.to_owned());
-                }
-            }
-        }
-
-        // Multi-operator FM matrix controls (`fm_matrix` and operators 2..=8).
-        for row in rustel_core::controls_generated::CONTROLS {
-            let is_fm_matrix = row.reference.tags.contains(&"fm_matrix");
-            let is_multi_op_fm = row.reference.tags.contains(&"fm")
-                && row
-                    .reference
-                    .name
-                    .ends_with(|c: char| ('2'..='8').contains(&c));
-            if is_fm_matrix || is_multi_op_fm {
-                for &name in row.names.iter().chain(row.aliases.iter()) {
-                    names.insert(name.to_owned());
-                }
-                names.insert(row.reference.name.to_owned());
-                for &synonym in row.reference.synonyms {
-                    names.insert(synonym.to_owned());
                 }
             }
         }
@@ -355,7 +340,7 @@ fn collect_rustel_only_diagnostics(
         }
         let name = call.name;
         if in_graph(call.start)
-            || !rustel_names.contains(name)
+            || (!rustel_names.contains(name) && (call.method || !matrix_method(name)))
             || own(name)
             || JAVASCRIPT_GLOBALS.contains(&name)
         {
@@ -390,7 +375,7 @@ fn collect_rustel_only_diagnostics(
                 break;
             }
             if in_graph(span.start)
-                || !rustel_names.contains(name.as_str())
+                || (!rustel_names.contains(name.as_str()) && !matrix_method(&name))
                 || own(name.as_str())
                 || diagnostics
                     .iter()
@@ -532,12 +517,12 @@ $: note("c3 e3").csound("1").vsti("Surge XT").limit(-6)"#;
     }
 
     #[test]
-    fn flags_rustel_only_sounds_blue_and_in() {
-        let source = r#"$: s("blue in")"#;
+    fn flags_audio_input_but_accepts_blue_noise_and_goa_kicks() {
+        let source = r#"$: s("blue goabd in")"#;
         assert!(uses_rustel_only_features(source, Language::Strudel));
         let diags = lint_with(source, Language::Strudel, None, &compat_ctx());
         let flagged: Vec<&str> = diags.iter().map(|d| &source[d.from..d.to]).collect();
-        assert_eq!(flagged, vec!["blue", "in"]);
+        assert_eq!(flagged, ["in"]);
     }
 
     #[test]
@@ -573,12 +558,11 @@ $: note("c3 e3").csound("1").vsti("Surge XT").limit(-6)"#;
     }
 
     #[test]
-    fn flags_multi_operator_fm_matrix_controls() {
-        let source = r#"$: note("c3").s("sine").fmi20(2).fmh2(1.5)"#;
-        assert!(uses_rustel_only_features(source, Language::Strudel));
+    fn accepts_fm_methods_but_keeps_matrix_names_out_of_global_scope() {
+        let source = r#"$: note("c3").s("sine").fmi20(2).fmh2(1.5).fm21(3)"#;
+        assert!(!uses_rustel_only_features(source, Language::Strudel));
         let diags = lint_with(source, Language::Strudel, None, &compat_ctx());
-        let flagged: Vec<&str> = diags.iter().map(|d| &source[d.from..d.to]).collect();
-        assert!(flagged.contains(&"fmi20"));
-        assert!(flagged.contains(&"fmh2"));
+        assert!(diags.is_empty(), "{diags:?}");
+        assert!(uses_rustel_only_features("fmi20(2)", Language::Strudel));
     }
 }

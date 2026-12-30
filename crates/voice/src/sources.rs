@@ -7,6 +7,7 @@ pub(super) fn synth_source(
     object: &serde_json::Map<String, serde_json::Value>,
     duration_secs: f64,
     target_time: f64,
+    base_hz: f64,
 ) -> Result<Option<rustel_audio::SynthSource>, String> {
     let Some(name) = object.get("s").and_then(|s| s.as_str()) else {
         return Ok(None);
@@ -218,6 +219,39 @@ pub(super) fn synth_source(
                 stop_secs: checked_f32(stop.max(0.011), "clip")?,
             }))
         }
+        "goabd" => {
+            let number = |key: &str, default| {
+                optional_f64(object.get(key), key).map(|v| v.unwrap_or(default))
+            };
+            let attack = number("attack", 0.0)?.max(0.0);
+            let hold = number("hold", 0.2)?.max(0.0);
+            let body = attack + hold + number("decay", 0.25)?.max(0.0);
+            let sustain = number("sustain", 0.0)?.max(0.0);
+            let release = number("release", 0.0)?.max(0.0);
+            let release_end = if sustain > 0.0 {
+                body.max(duration_secs) + release
+            } else {
+                body
+            };
+            checked_f32(release_end, "goabd duration")?;
+            let stop = optional_f64(object.get("clip"), "clip")?.map_or(release_end, |clip| {
+                (clip.max(0.0) * duration_secs).min(release_end)
+            });
+            let start_hz = base_hz * (number("penv", 84.0)? / 12.0).exp2();
+            Ok(Some(rustel_audio::SynthSource::GoaBd(
+                rustel_audio::GoaBd {
+                    attack_secs: attack,
+                    hold_secs: hold,
+                    release_secs: release,
+                    release_end_secs: release_end,
+                    stop_secs: stop,
+                    pdecay_secs: number("pdecay", 1.0)?.max(0.0),
+                    sustain: checked_f32(sustain, "sustain")?,
+                    start_hz: checked_f32(start_hz, "penv")?,
+                    pcurve: checked_f32(number("pcurve", 0.85)?, "pcurve")?,
+                },
+            )))
+        }
         _ => Ok(None),
     }
 }
@@ -315,9 +349,6 @@ pub(super) const FM_HARMONICITY_KEYS: [&str; 9] = [
 const FM_ENV_KEYS: [&str; 9] = [
     "fmenv", "fmenv2", "fmenv3", "fmenv4", "fmenv5", "fmenv6", "fmenv7", "fmenv8", "fmenv9",
 ];
-pub(super) const FM_INDEX_KEYS: [&str; 9] = [
-    "fmi", "fmi2", "fmi3", "fmi4", "fmi5", "fmi6", "fmi7", "fmi8", "fmi9",
-];
 
 pub(super) struct FilterLfoKeys {
     pub(super) rate: &'static str,
@@ -371,19 +402,36 @@ pub(super) const fn filter_lfo_keys(kind: rustel_audio::FilterLfoKind) -> Filter
     }
 }
 
+/// A short FM index takes precedence over the matrix spelling, even at zero.
+pub(super) fn fm_route(
+    object: &serde_json::Map<String, serde_json::Value>,
+    source: u8,
+    target: u8,
+) -> Option<(&str, &serde_json::Value)> {
+    const { assert!(rustel_audio::MAX_FM_OPERATORS <= 9) };
+    let key = [b'f', b'm', b'i', b'0' + source, b'0' + target];
+    let name = std::str::from_utf8(&key).expect("FM route keys are ASCII");
+    if source == target + 1 {
+        let short = &name[..if source == 1 { 3 } else { 4 }];
+        if let Some((key, value)) = object.get_key_value(short)
+            && !value.is_null()
+        {
+            return Some((key, value));
+        }
+    }
+    object
+        .get_key_value(name)
+        .map(|(key, value)| (key.as_str(), value))
+}
+
 pub(super) fn fm_controls(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Option<rustel_audio::FmControls>, String> {
-    const { assert!(rustel_audio::MAX_FM_OPERATORS <= 9) };
     // Non-FM notes are the common case; skip the 8×9 matrix probe when no
     // `fmi*` key is present.
     if !object.keys().any(|key| key.starts_with("fmi")) {
         return Ok(None);
     }
-    // `applyFM` walks the whole i x j matrix. The diagonal `i == j + 1` is
-    // spelled `fmi{i}` - the plain chain, operator i into the one below - and
-    // everything else is `fmi{i}{j}`, an arbitrary connection. Operator 1 is
-    // unsuffixed throughout, and target 0 is the carrier's own frequency.
 
     // `fmwave{n}` names the modulator's own shape: any oscillator type or
     // noise name, defaulting to sine. An unknown name is a score error
@@ -415,19 +463,10 @@ pub(super) fn fm_controls(
     let mut count = 0usize;
     for i in 1..=(rustel_audio::MAX_FM_OPERATORS as u8) {
         for j in 0..=(rustel_audio::MAX_FM_OPERATORS as u8) {
-            let diagonal = i == j + 1;
-            // The fixed operator range makes every route key at most five
-            // ASCII bytes; absent routes need no temporary String allocation.
-            let mut key = *b"fmi00";
-            key[3] = b'0' + i;
-            key[4] = b'0' + j;
-            let len = if diagonal {
-                if i == 1 { 3 } else { 4 }
-            } else {
-                5
+            let Some((control, value)) = fm_route(object, i, j) else {
+                continue;
             };
-            let control = std::str::from_utf8(&key[..len]).expect("FM route keys are ASCII");
-            let Some(amount) = optional_f64(object.get(control), control)? else {
+            let Some(amount) = optional_f64(Some(value), control)? else {
                 continue;
             };
             // `if (!amt) continue` - a zero connection is never made.
@@ -446,7 +485,7 @@ pub(super) fn fm_controls(
                 amount: checked_f32(amount, control)?,
                 // Only the diagonal has an `fmi{n}` name a modulator can
                 // address, so only it carries a modulation slot.
-                mod_slot: diagonal.then_some(i - 1),
+                mod_slot: (i == j + 1).then_some(i - 1),
             });
             count += 1;
             // An operator is built the first time a route names it, at
@@ -940,6 +979,7 @@ pub(super) fn speech_controls(
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         }));
     }
     let rate = speed.abs();
@@ -981,6 +1021,9 @@ pub(super) fn speech_controls(
         nudge_secs: 0.0,
         cut: optional_f64(object.get("cut"), "cut")?
             .map(|cut| checked_f32(cut, "cut"))
+            .transpose()?,
+        stack_cut: optional_f64(object.get("scut"), "scut")?
+            .map(|group| checked_f32(group, "scut"))
             .transpose()?,
     }))
 }
@@ -1237,7 +1280,7 @@ pub(super) fn sample_controls(
             }
         };
     // A soundfont zone plays at its note's pitch, from its start: `speed`,
-    // `begin`/`end`, `unit`, `cut` and `nudge` do not reach it.
+    // `begin`/`end`, `unit`, `cut`, `scut` and `nudge` do not reach it.
     let sampler_control = |key: &str| object.get(key).filter(|_| !soundfont);
     let speed = optional_f64(sampler_control("speed"), "speed")?.unwrap_or(1.0);
     // The reference returns before loading or inspecting any other sample
@@ -1257,6 +1300,7 @@ pub(super) fn sample_controls(
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         }));
     }
     // A hap-level `transpose` control is not read: transpose derives from
@@ -1383,6 +1427,9 @@ pub(super) fn sample_controls(
         reversed: speed < 0.0,
         cut: optional_f64(sampler_control("cut"), "cut")?
             .map(|cut| checked_f32(cut, "cut"))
+            .transpose()?,
+        stack_cut: optional_f64(sampler_control("scut"), "scut")?
+            .map(|group| checked_f32(group, "scut"))
             .transpose()?,
         // Negative nudge would need the source to start before the hap
         // frame; clamp to 0 (the envelope timing is unchanged either way).

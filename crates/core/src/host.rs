@@ -45,6 +45,10 @@ pub trait CallbackHost {
 
     /// `fmap`-style: transform one value.
     fn call_value(&self, id: CallbackId, v: &Value) -> Result<Value, String>;
+    /// `withStep` passes the absolute step index and the cycle's step count.
+    fn call_step(&self, id: CallbackId, _step: f64, _steps: Fraction) -> Result<f64, String> {
+        Err(format!("callback {id} cannot select a step"))
+    }
     fn call_ref(&self, id: CallbackId) -> Result<Pattern, String> {
         Err(format!("callback {id} is not a ref accessor"))
     }
@@ -504,17 +508,26 @@ pub(crate) fn host_installed() -> bool {
 }
 
 pub(crate) fn host_call_value(id: CallbackId, v: &Value) -> Value {
+    value_callback(id, |host| host.call_value(id, v)).unwrap_or(Value::Undefined)
+}
+
+pub(crate) fn host_call_step(id: CallbackId, step: f64, steps: Fraction) -> Option<f64> {
+    value_callback(id, |host| host.call_step(id, step, steps))
+}
+
+fn value_callback<T>(
+    id: CallbackId,
+    call: impl FnOnce(&dyn CallbackHost) -> Result<T, String>,
+) -> Option<T> {
     CURRENT_HOST.with(|h| match h.get() {
         // SAFETY: set only by `with_callback_host`, which outlives this call.
         // As with `host_call_pattern`: a throw inside the user's function is
         // a query error, not a reason to abort the process.
-        Some(p) => match measure_host_callback(CallbackQueryKind::Value, || {
-            unsafe { &*p }.call_value(id, v)
-        }) {
-            Ok(value) => value,
+        Some(p) => match measure_host_callback(CallbackQueryKind::Value, || call(unsafe { &*p })) {
+            Ok(value) => Some(value),
             Err(error) => {
                 signal_query_error(move || format!("callback {id} failed: {error}"));
-                Value::Undefined
+                None
             }
         },
         None => panic!(

@@ -879,6 +879,9 @@ impl BuiltinGlobal {
             "list FastCat" => Self::List(ListKind::FastCat),
             "tempo minute" => Self::Tempo { per_minute: true },
             "tempo second" => Self::Tempo { per_minute: false },
+            "signal" if matches!(name, "secondsPer" | "sper") => {
+                Self::Signal(rustel_core::signal::seconds_per())
+            }
             "signal" => {
                 // Built once: a signal read by two scores is one pattern.
                 static SIGNALS: std::sync::OnceLock<Vec<(&'static str, Pattern)>> =

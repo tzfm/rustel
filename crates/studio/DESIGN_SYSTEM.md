@@ -891,7 +891,7 @@ Owner: `export::ExportSheetView`. State: `export::ExportSheet` in
 │ cycles   16                                               │
 │ format   ● wav   ○ mp3   ○ midi                           │
 │ limiter  ○ off   ● on   -1 dB · transparent               │
-│ stems    ● off   ○ on                                     │
+│ layout   ● stereo   ○ stems   ○ multichannel              │
 │ to       …exports/first.wav▏                              │
 │ Tab or click moves · ←/→ or typing changes · Enter renders │
 ╰───────────────────────────────────────────────────────────╯
@@ -903,9 +903,12 @@ Owner: `export::ExportSheetView`. State: `export::ExportSheet` in
 - Render face: `rendering first · 42%`, a `█░` bar in `accent`, a scope line
   and `^⇧X ends it early and keeps the file · Esc runs on in the header`.
 - Keys: `Tab`, `Shift+Tab`, `Up` and `Down` move between fields. `Left` and `Right`
-  change a value. `Space` moves to the next format. Typing edits a number or
+  change a value. `Space` cycles through choices. Typing edits a number or
   the path. `Enter` renders. `Esc` closes. During a bounce `Esc` closes the sheet
   and the bounce runs on.
+- Layout choices use the format row's radios. A narrow sheet shortens
+  `multichannel` to `multi`. For MIDI or multichannel output the limiter
+  reads `bypassed` and navigation skips it.
 - Vim: the hint starts with `VIM NORMAL` or `VIM INSERT`. `j` and `k` move,
   `h` and `l` change, `i` types.
 

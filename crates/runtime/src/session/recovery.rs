@@ -479,6 +479,7 @@ impl Session {
         }
         fresh.stop_when_silent = self.stop_when_silent;
         fresh.default_samples_on_demand = self.default_samples_on_demand;
+        fresh.wav_export = self.wav_export;
         fresh.export_limiter = self.export_limiter;
         fresh.export_fader = self.export_fader.clone();
         fresh.render_tail_secs = self.render_tail_secs;

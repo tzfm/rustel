@@ -1853,6 +1853,7 @@ mod tests {
                 reversed: false,
                 nudge_secs: 0.0,
                 cut: None,
+                stack_cut: None,
             });
             assert!(channel.publish(offer));
             assert!(shared.ring.push_queued(queued.clone()));
@@ -1923,6 +1924,7 @@ mod tests {
                     reversed: false,
                     nudge_secs: 0.0,
                     cut: None,
+                    stack_cut: None,
                 });
                 queued.expected_sample_identity = expected_known.then_some(replacement_identity);
                 assert!(channel.publish(offer));
@@ -2150,6 +2152,7 @@ mod tests {
                         reversed: false,
                         nudge_secs: 0.0,
                         cut: None,
+                        stack_cut: None,
                     });
                 } else {
                     queued.event.controls.reverb = Some(crate::ReverbControls {
@@ -2244,6 +2247,7 @@ mod tests {
                             reversed: false,
                             nudge_secs: 0.0,
                             cut: None,
+                            stack_cut: None,
                         }),
                         synth: None,
                         wavetable: None,
@@ -2340,6 +2344,7 @@ mod tests {
                     reversed: false,
                     nudge_secs: 0.0,
                     cut: None,
+                    stack_cut: None,
                 }),
                 synth: None,
                 wavetable: None,

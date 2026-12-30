@@ -2,8 +2,8 @@
 
 use super::effects::{canonical_plugin_key, diode_algorithm, distort_controls};
 use super::sources::{
-    FM_HARMONICITY_KEYS, FM_INDEX_KEYS, banked_source_name, filter_lfo_keys, fm_controls,
-    pulse_width, supersaw_detune,
+    FM_HARMONICITY_KEYS, banked_source_name, filter_lfo_keys, fm_controls, fm_route, pulse_width,
+    supersaw_detune,
 };
 use super::*;
 
@@ -787,10 +787,8 @@ pub(super) fn modulator_controls_with_samples(
                 let slot = rustel_audio::fm_operator_slot(&name[3..])?;
                 let slot_index = usize::from(slot);
                 if is_index {
-                    let index = object
-                        .get(FM_INDEX_KEYS[slot_index])
-                        .and_then(serde_json::Value::as_f64)
-                        .filter(|index| *index != 0.0)?;
+                    let (_, amount) = fm_route(object, slot + 1, slot)?;
+                    let index = numeric(amount).filter(|index| *index != 0.0)?;
                     Some((rustel_audio::ModTarget::FmIndex(slot), index, false))
                 } else {
                     fm_controls(object).ok().flatten()?.operators[slot_index]?;
@@ -1141,6 +1139,7 @@ pub(super) fn modulator_controls_with_samples(
             target,
             frequency_hz: checked_f32(frequency_hz, "filter lfo rate")?,
             phase0: checked_f32(phase0, "filter lfo phase")?,
+            time_secs: checked_f32(musical_time, "filter lfo time")?,
             depth: checked_f32(mod_depth, "filter lfo depth")?,
             dcoffset: checked_f32(lfo.dc, "filter lfo dcoffset")?,
             skew: checked_f32(lfo.skew.unwrap_or(0.5), "filter lfo skew")?,
@@ -1403,6 +1402,7 @@ pub(super) fn modulator_controls_with_samples(
                         target,
                         frequency_hz: checked_f32(frequency, "lfo rate")?,
                         phase0: checked_f32(phase0, "lfo phase")?,
+                        time_secs: checked_f32(time, "lfo time")?,
                         depth: checked_f32(depth, "lfo depth")?,
                         dcoffset: checked_f32(dcoffset, "lfo dcoffset")?,
                         skew: checked_f32(number("skew")?.unwrap_or(0.5), "lfo skew")?,
@@ -1577,15 +1577,20 @@ mod lfo_time_base_tests {
         .expect("resolve");
         let controls = &event.controls;
         let stage = controls.fx_stages[0].as_ref().expect("stage");
-        let phase0 = |pick: &dyn Fn(&rustel_audio::LfoMod) -> bool| {
-            let lfo = controls.lfos.iter().flatten().find(|lfo| pick(lfo));
-            lfo.expect("lfo").phase0
+        let seed = |pick: &dyn Fn(&rustel_audio::LfoMod) -> bool| {
+            let lfo = controls
+                .lfos
+                .iter()
+                .flatten()
+                .find(|lfo| pick(lfo))
+                .expect("lfo");
+            (lfo.phase0, lfo.time_secs)
         };
 
         // frac(1.5 * 7) and frac(1.5 * 3) are 0.5. A `retrig` starts at 0.
-        assert_eq!(phase0(&|lfo| lfo.id == Some(0)), 0.5);
-        assert_eq!(phase0(&|lfo| lfo.id == Some(1)), 0.0);
-        assert_eq!(phase0(&|lfo| lfo.filter.is_some()), 0.5);
+        assert_eq!(seed(&|lfo| lfo.id == Some(0)), (0.5, 1.5));
+        assert_eq!(seed(&|lfo| lfo.id == Some(1)), (0.0, 0.0));
+        assert_eq!(seed(&|lfo| lfo.filter.is_some()), (0.5, 1.5));
         assert_eq!(controls.tremolo.expect("tremolo").time_secs, 1.5);
         assert_eq!(stage.tremolo.expect("stage tremolo").time_secs, 1.5);
 

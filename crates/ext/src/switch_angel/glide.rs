@@ -138,10 +138,10 @@ fn glide_frequency(value: &Value) -> Result<f64, String> {
     let object = value
         .as_object()
         .ok_or_else(|| "getFrequencyFromValue expects an object".to_owned())?;
-    let default_midi = if object.get("s").and_then(Value::as_str) == Some("sbd") {
-        29.0
-    } else {
-        36.0
+    let default_midi = match object.get("s").and_then(Value::as_str) {
+        Some("sbd") => 29.0,
+        Some("goabd") => 24.0,
+        _ => 36.0,
     };
     let mut frequency = rustel_core::util::midi_to_freq(rustel_core::util::value_to_midi(
         value,

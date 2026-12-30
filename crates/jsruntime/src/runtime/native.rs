@@ -42,6 +42,7 @@ use rustel_transpiler::{
 };
 
 mod memo;
+mod step_index;
 
 pub(super) use memo::Memo;
 
@@ -673,6 +674,15 @@ const MAX_DEPTH: usize = 128;
 
 /// The most expressions the native tier evaluates for one score.
 const MAX_STEPS: usize = 1 << 16;
+
+fn arithmetic(op: BinaryOp, lhs: f64, rhs: f64) -> f64 {
+    match op {
+        BinaryOp::Add => lhs + rhs,
+        BinaryOp::Sub => lhs - rhs,
+        BinaryOp::Mul => lhs * rhs,
+        BinaryOp::Div => lhs / rhs,
+    }
+}
 
 #[derive(Default)]
 struct TurnScratch<'p> {
@@ -2052,12 +2062,7 @@ impl<'p> Turn<'p> {
                 else {
                     return None;
                 };
-                Native::Number(match op {
-                    BinaryOp::Add => lhs + rhs,
-                    BinaryOp::Sub => lhs - rhs,
-                    BinaryOp::Mul => lhs * rhs,
-                    BinaryOp::Div => lhs / rhs,
-                })
+                Native::Number(arithmetic(*op, lhs, rhs))
             }
             ScoreExpr::Negate(inner) => {
                 let Native::Number(value) = self.evaluate(names, self.held.at(*inner), runtime)?
@@ -2663,6 +2668,10 @@ impl<'p> Turn<'p> {
                     )))
                 } else if arguments.len() == registration.arity {
                     let (receiver_expr, leading_exprs) = arguments.split_last()?;
+                    if registration.function_argument == FunctionArgument::Step {
+                        let receiver = self.pattern_argument(names, receiver_expr, runtime)?;
+                        return self.with_step(receiver, leading_exprs);
+                    }
                     let builtin = BuiltinMethod::Registered(registration);
                     let (values, _) =
                         self.method_arguments(names, &builtin, leading_exprs, runtime)?;
@@ -3842,6 +3851,9 @@ impl<'p> Turn<'p> {
         if let BuiltinMethod::Registered(registration) = &builtin
             && arguments.len() == registration.arity.saturating_sub(1)
         {
+            if registration.function_argument == FunctionArgument::Step {
+                return self.with_step(receiver, arguments);
+            }
             match (registration.names.first().map(|s| &**s), arguments) {
                 (Some("fast"), [ScoreExpr::Number(n)])
                     if let Some(factor) = fast_pos_fraction(*n) =>

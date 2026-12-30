@@ -226,6 +226,27 @@ pub(super) const CUT: ControlRow = ControlRow {
     },
 };
 
+pub(super) const SCUT: ControlRow = ControlRow {
+    names: &["scut"],
+    aliases: &["stackCut"],
+    reference: ReferenceEntry {
+        name: "scut",
+        synonyms: &["stackCut"],
+        summary: "Fade the previous sample chord in the same group.",
+        description: "Samples that start together keep playing together. The next hit in the same group fades them out over 10 ms. A nudge delays the fade. Groups are independent of cut. Synths and soundfonts ignore this control.",
+        params: &[ReferenceParam {
+            name: "group",
+            r#type: "number | Pattern",
+            description: "sample group number",
+        }],
+        examples: &["s(\"[oh, cp] hh\").scut(1)"],
+        tags: &["audio", "samples"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
 pub(super) const GROUP: ControlRow = ControlRow {
     names: &["group"],
     aliases: &[],

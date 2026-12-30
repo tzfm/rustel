@@ -23,6 +23,7 @@ draw
 drawLine
 firstCycle
 firstCycleValues
+firstNCycles
 flux
 fluxBy
 fluxby

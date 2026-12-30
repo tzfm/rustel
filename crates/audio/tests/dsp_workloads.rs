@@ -243,6 +243,7 @@ fn benchmark_lfo(target: ModTarget, frequency_hz: f32, depth: f32, shape: u8) ->
         target,
         frequency_hz,
         phase0: 0.25,
+        time_secs: 0.0,
         depth,
         dcoffset: 0.0,
         skew: 0.5,

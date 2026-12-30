@@ -101,6 +101,10 @@ The output extension selects MP3, JSON, or MIDI. Use `--format` to choose explic
 Ctrl+C stops a WAV or MP3 export. A WAV export keeps a partial file once
 writing has started.
 
+If several lanes set `cps` at the same time, WAV and MP3 exports use the
+highest value. Playback uses the last value in score order. Set the tempo
+in one lane to keep both in sync.
+
 `--stems` writes a `<name> stems` folder beside the file: the same bounce as
 `main.wav`, plus one stereo WAV per sounding orbit, named by its orbit number
 (`1.wav` for the default orbit, `0.wav` for `o(0)`), in the export format.
@@ -108,6 +112,17 @@ The stems are tapped after each orbit's delay, reverb, filter, duck and fader,
 before the master, so they sum back to an unmastered main and mastering stays
 in the DAW. Stems need a WAV format and refuse to overwrite an existing
 folder.
+
+Use `--multichannel` to write one WAV with up to 32 outputs before the master
+limiter. Orbits 0 and 1 share outputs 1 and 2. Orbit 2 uses outputs 3 and 4.
+Each extra orbit adds a pair. The first note in an orbit can select outputs
+with `channels`. For example, `channels("1:2:5:6")` sends the same stereo pair
+to outputs 1 and 2 and outputs 5 and 6. Unused outputs stay silent.
+Choose either `--stems` or `--multichannel`.
+
+```sh
+rustel export -e 'stack(s("goabd*4"), note("c3 e3").orbit(2))' --cycles 2 --multichannel -o parts.wav
+```
 
 A MIDI export writes a Type 1 MIDI file. `--ppq` sets the ticks per quarter note
 (default 480). `--meter N/D` sets the meter (default 4/4). MIDI carries notes,

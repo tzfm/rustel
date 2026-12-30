@@ -4424,6 +4424,7 @@ mod tests {
                 reversed: false,
                 nudge_secs: 0.0,
                 cut: None,
+                stack_cut: None,
             });
             event.expected_sample_identity = Some(sample.identity());
             assert!(channel.publish(offer));
@@ -5090,6 +5091,7 @@ mod tests {
                     reversed: false,
                     nudge_secs: 0.0,
                     cut: None,
+                    stack_cut: None,
                 }),
                 synth: None,
                 wavetable: None,

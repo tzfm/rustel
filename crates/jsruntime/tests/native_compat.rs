@@ -44,16 +44,23 @@ fn assert_plays_like(runtime: &JsRuntime, free: &str, method: &str) {
 #[test]
 fn scalar_registered_methods_reject_function_arguments() {
     let runtime = runtime();
-    runtime
-        .evaluate_score(
-            r#"s("sd:3")
-                .seg(8)
-                .struct("~ x ~ x")
-                .sometimesBy(1, x => x.ply(2, (i, n) => x.vel(1)))"#,
-            &TranspileOptions::default(),
-        )
-        .expect("the callback is invoked while querying");
+    let score = r#"s("sd:3")
+        .seg(8)
+        .struct("~ x ~ x")
+        .sometimesBy(1, x => x.ply(2, (i, n) => x.vel(1)))"#;
+    let error = runtime
+        .evaluate_score(score, &TranspileOptions::default())
+        .expect_err("a scalar probability checks the callback before playback");
+    assert!(
+        error.contains(".ply() does not accept a function"),
+        "{error}"
+    );
 
+    // A patterned probability runs the check when the pattern is queried.
+    let patterned = score.replace("sometimesBy(1,", "sometimesBy(seq(1, 1),");
+    runtime
+        .evaluate_score(&patterned, &TranspileOptions::default())
+        .expect("the probability is still a pattern");
     let haps = runtime
         .query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
         .expect("queryArc-compatible user errors become silence");

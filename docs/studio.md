@@ -1338,8 +1338,8 @@ starts in Insert mode.
 
 The theme picker and the export sheet use the same modes. `j` and `k` move
 the list or the form, `i` or `a` type, and Esc returns to Command. On the
-export sheet, `h` and `l` change a choice or a number, and Space toggles a
-choice. In Command mode, `p` puts Vim's register into the search or form
+export sheet, `h` and `l` change a choice or a number, and Space moves to the
+next choice. In Command mode, `p` puts Vim's register into the search or form
 and enters Insert. Insert types every letter at once, `j` and `k` included,
 as Vim's own command line does. The insert mappings of the score, such as the
 shipped `jk`, do not reach these fields. Esc leaves Insert.
@@ -1686,9 +1686,13 @@ folder, and your bank renames. Live playback continues.
 If the export cannot find or load a sound, or the engine refuses a note, the
 export fails and names the refusal. The file is still written. The check covers
 every note the export schedules, also notes after an early end.
-Use Tab and arrows to choose the length, WAV, MP3, or MIDI format, stems, and
-output path. Space moves to the next format. Left and Right move to the format
-beside the current one.
+Use Tab and arrows to choose the length, format, limiter, layout and output
+path. Space cycles through the choices on the current row. You can also click
+a choice.
+
+Use one lane for tempo changes. When several lanes set `cps` at the same
+time, WAV and MP3 exports use the highest value. Playback uses the last
+value in score order.
 
 A MIDI export writes a Type 1 file with 480 ticks per quarter note and a 4/4
 meter. It needs a fixed cycle length. Until-silence and the limiter apply to
@@ -1709,14 +1713,17 @@ the export dialog affects that export only. CLI exports do not inherit the set
 limiter. Match limiter, duration, sample rate, and voice limit when comparing
 an export with another render.
 
-Turn stems on to write a `<name> stems` folder beside the take instead of the
-one file. It holds `main.wav` with the same bounce, plus one stereo WAV for
-each orbit that sounds, named by its orbit number (`1.wav` for the default
-orbit). Each stem is tapped after its
-orbit's delay, reverb, filter, duck and fader, before the master limiter, so
-the stems sum back to an unmastered main and mastering stays in the DAW. Stems
-need the WAV format: turning them on takes the format back to WAV, and MP3
-turns them off. The status names the folder, because the take lands inside it.
+The `layout` row starts on `stereo`. Choosing `stems` or `multichannel`
+switches the format to WAV. Choosing MP3 or MIDI clears that choice.
+
+- `Stems` writes a `<name> stems` folder. The status names that folder.
+  It holds the stereo mix in `main.wav` and one stereo WAV per sounding orbit
+  (`1.wav` for the default orbit). Each stem includes the orbit's delay,
+  reverb, filter, duck and fader. Only the mix goes through the master limiter.
+- `Multichannel` writes one WAV with up to 32 outputs. Orbits 0 and 1 share
+  outputs 1 and 2. Orbit 2 uses outputs 3 and 4, and each further orbit gets
+  the next pair. Use `channels` on an orbit's first note to route it elsewhere.
+  Unused outputs stay silent. This layout bypasses the stereo master limiter.
 
 For an audio export, press Ctrl+Shift+X again to end early. Studio adds a fade
 and keeps the audio already rendered. Use Transport ▸ Reveal last export or take to

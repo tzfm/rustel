@@ -146,6 +146,39 @@ pub static SOUND_REFERENCE: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "goabd",
+        synonyms: &[],
+        summary: "A Goa trance kick with a fast pitch drop.",
+        description: "A sine wave sweeps down to C1 by default. Use note or freq to tune it. The hit holds its peak for 0.2 seconds and decays for 0.25 seconds. Set sustain above zero to keep the hit open through the note, then use release to fade it out. Use clip to shorten the hit.",
+        params: &[
+            sound_param(
+                "penv",
+                "number | Pattern",
+                "Pitch drop in semitones. Default 84.",
+            ),
+            sound_param(
+                "pdecay",
+                "number | Pattern",
+                "Pitch sweep time in seconds. Default 1.",
+            ),
+            sound_param(
+                "pcurve",
+                "number | Pattern",
+                "From 0 to 1. Higher values drop faster. Default 0.85.",
+            ),
+            sound_param(
+                "hold",
+                "number | Pattern",
+                "Time at peak level in seconds. Default 0.2.",
+            ),
+        ],
+        examples: &["s(\"goabd*4\").pcurve(\"0.2 0.85\")"],
+        tags: &["sound", "drum"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "white",
         synonyms: &[],
         summary: "white noise - every frequency at equal energy",

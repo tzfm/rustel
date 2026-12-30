@@ -264,8 +264,8 @@ pub use producer::{
     ProducerTurnOutcome,
 };
 pub use render::{
-    MP3_EXPORT, RENDER_ENDED_BEFORE_AUDIO, RenderFormat, write_onset_dump, write_scalar_wav,
-    write_silent_wav,
+    MP3_EXPORT, RENDER_ENDED_BEFORE_AUDIO, RenderFormat, WavExport, write_onset_dump,
+    write_scalar_wav, write_silent_wav,
 };
 pub use rustel_audio::TakeoverCut;
 pub use rustel_jsruntime::{MAX_PREBAKE_JOBS, forget_mini_literals, outline_node_is_native};

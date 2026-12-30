@@ -1044,6 +1044,7 @@ fn run_command(
             ppq,
             meter,
             stems,
+            multichannel,
             sample_rate,
             // Folded into the run's one JSON switch at parse time.
             json: _,
@@ -1065,14 +1066,14 @@ fn run_command(
                         .into(),
                 ));
             }
-            if stems
+            if (stems || multichannel)
                 && !matches!(
                     format,
                     RenderCliFormat::ScalarWav | RenderCliFormat::ScalarF32
                 )
             {
                 return Err(RuntimeError::Message(
-                    "--stems writes WAV stems beside a WAV export, so it needs a WAV format".into(),
+                    "--stems and --multichannel require a WAV format".into(),
                 ));
             }
             let output = match output {
@@ -1181,7 +1182,13 @@ fn run_command(
                 session.stop_export_when_silent(floor, std::time::Duration::from_secs_f64(hold));
                 session.set_render_tail(RENDER_TAIL_CEILING_SECS);
             }
-            session.set_stems_export(stems);
+            session.set_wav_export(if multichannel {
+                rustel_runtime::WavExport::Multichannel
+            } else if stems {
+                rustel_runtime::WavExport::Stems
+            } else {
+                rustel_runtime::WavExport::Stereo
+            });
             let report = session.render(duration, &output, format.into())?;
             for message in &report.unknown_chords {
                 notice(
@@ -1233,6 +1240,10 @@ fn run_command(
                         _ => seconds * score_cps,
                     };
                     let format_text = match format {
+                        RenderCliFormat::ScalarWav if multichannel => "16-bit multichannel WAV",
+                        RenderCliFormat::ScalarF32 if multichannel => {
+                            "32-bit float multichannel WAV"
+                        }
                         RenderCliFormat::ScalarWav => "16-bit stereo WAV",
                         RenderCliFormat::ScalarF32 => "32-bit float stereo WAV",
                         RenderCliFormat::Mp3 => "320 kbps MP3",

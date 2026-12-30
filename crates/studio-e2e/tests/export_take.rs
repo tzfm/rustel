@@ -237,15 +237,15 @@ fn stems_write_the_main_and_one_wav_a_sounding_orbit() {
 
     studio.set_score("$: s(\"bd\").orbit(0)\n$: s(\"bd\").orbit(1)");
     studio.chord("ctrl+shift+x");
-    // Down Down Down Down: Length → First → Format → Limiter → Stems.
+    // Down Down Down Down: Length → First → Format → Limiter → Layout.
     for _ in 0..4 {
         studio.press(KeyCode::Down, KeyModifiers::NONE);
     }
     studio.press(KeyCode::Right, KeyModifiers::NONE);
     let row = row_containing(&studio.rows(), "stems");
     assert!(
-        studio.rows()[row].contains("on"),
-        "the stems choice turned on: {}",
+        studio.rows()[row].contains("● stems"),
+        "the layout is stems: {}",
         studio.rows()[row]
     );
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
@@ -304,6 +304,36 @@ fn stems_write_the_main_and_one_wav_a_sounding_orbit() {
             "{name} carries more than a bare WAV header"
         );
     }
+}
+
+#[test]
+fn multichannel_layout_bypasses_the_limiter_and_writes_one_wav() {
+    let mut studio = hermetic();
+    let exports = studio.set_directory().join("exports");
+    studio.set_score("$: s(\"sine\").orbit(2)");
+    studio.chord("ctrl+shift+x");
+    studio.press(KeyCode::Down, KeyModifiers::NONE);
+    studio.press(KeyCode::Char('1'), KeyModifiers::NONE);
+    for _ in 0..3 {
+        studio.press(KeyCode::Down, KeyModifiers::NONE);
+    }
+    studio.press(KeyCode::Right, KeyModifiers::NONE);
+    studio.press(KeyCode::Right, KeyModifiers::NONE);
+    row_containing(&studio.rows(), "● multichannel");
+    row_containing(&studio.rows(), "bypassed");
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    wait_for_export(&mut studio);
+    assert!(
+        studio.status().starts_with("exported first - "),
+        "{}",
+        studio.status()
+    );
+    let mut files = std::fs::read_dir(exports).expect("exports directory");
+    let path = files.next().expect("one file").expect("entry").path();
+    assert!(files.next().is_none());
+    assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("wav"));
+    let wav = std::fs::read(path).expect("multichannel WAV");
+    assert_eq!(&wav[22..24], &4u16.to_le_bytes());
 }
 
 /// Samples from outside the default library sound in the bounce: a folder

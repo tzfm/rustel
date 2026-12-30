@@ -1507,6 +1507,7 @@ mod sample_lifetime_tests {
                     reversed: false,
                     nudge_secs: 0.0,
                     cut: None,
+                    stack_cut: None,
                 }),
                 synth: None,
                 wavetable: None,

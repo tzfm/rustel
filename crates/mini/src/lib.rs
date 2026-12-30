@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! sequence/group/stack/feet, polymeter, slow alternation, weighted steps,
-//! replicate, patterned fast/slow, Euclid, deterministic choice/degrade,
+//! replicate, patterned fast/slow, segment, Euclid, deterministic choice/degrade,
 //! nested lists, ranges, rests, source locations, and ^ step metadata.
 //! ```
 //!
@@ -14,6 +14,7 @@
 //! that ownership while [`leaf_locations`] exposes the editor-highlight view.
 
 use rustel_core::register::default_registry;
+use rustel_core::xen::js_number;
 use rustel_core::{
     Pattern, QueryLimit, Value, choose_cycles, fastcat, pure, query_error_pattern,
     query_limit_pattern, silence, stack,
@@ -100,14 +101,15 @@ pub enum Ast {
         factor: Box<Ast>,
         span: Span,
     },
+    /// Sample the pattern at the given rate, as in `<a b>(2)`.
+    Segment {
+        pat: Box<Ast>,
+        factor: Box<Ast>,
+        span: Span,
+    },
     Euclid {
         pat: Box<Ast>,
-        /// Krill retains the complete `slice_with_ops`, including `@`, even
-        /// though `patternifyAST` enters only the slice's source and ignores
-        /// every postfix option when the slice is a Euclid argument. `Step`
-        /// keeps the syntax tree and source paired for `mini2ast`; public
-        /// evaluation and `getLeafLocations` both enter only the base source,
-        /// through [`euclid_argument_source`].
+        /// Each argument can be a sequence with its own operators.
         pulses: Box<Step>,
         steps: Box<Step>,
         rotation: Option<Box<Step>>,
@@ -168,6 +170,7 @@ impl Ast {
             | Ast::Feet { span, .. }
             | Ast::Fast { span, .. }
             | Ast::Slow { span, .. }
+            | Ast::Segment { span, .. }
             | Ast::Euclid { span, .. }
             | Ast::Degrade { span, .. }
             | Ast::Tail { span, .. }
@@ -320,6 +323,7 @@ pub(crate) enum Postfix<N, S> {
     Slow(N),
     /// `!`, with the count that the operators of the slice add up to.
     Replicate(f64),
+    Segment(S),
     Euclid {
         pulses: S,
         steps: S,
@@ -435,6 +439,11 @@ impl<'a> Build<'a> for Tree {
                 span,
             },
             Postfix::Replicate(amount) => Ast::Replicated { pat, amount, span },
+            Postfix::Segment(rate) => Ast::Segment {
+                pat,
+                factor: Box::new(rate.ast),
+                span,
+            },
             Postfix::Euclid {
                 pulses,
                 steps,
@@ -478,6 +487,7 @@ struct Parsed<N> {
 /// its element ends.
 pub(crate) struct Slice<S> {
     step: S,
+    weighted: bool,
     depth: u32,
     end: usize,
 }
@@ -551,7 +561,6 @@ enum PegExpectation {
     SubcycleFeetTail,
     SlowSequenceTail,
     PolymeterTail,
-    EuclidComma,
     EuclidClose,
     EuclidRotation,
     EuclidRotationClose,
@@ -600,9 +609,6 @@ impl PegExpectation {
             }
             Self::PolymeterTail => {
                 r##""!", "(", "*", ",", "..", "/", ":", "<", "?", "[", "{", "}", [@_], a letter, a number, "-", "#", ".", "^", "_", or whitespace"##
-            }
-            Self::EuclidComma => {
-                r##""!", "(", "*", ",", "..", "/", ":", "?", [@_], a letter, a number, "-", "#", ".", "^", "_", or whitespace"##
             }
             Self::EuclidClose => {
                 r##""!", "(", ")", "*", ",", "..", "/", ":", "<", "?", "[", "{", [@_], a letter, a number, "-", "#", ".", "^", "_", or whitespace"##
@@ -701,15 +707,8 @@ impl<'a, B: Build<'a>> Parser<'a, B> {
             }
             (expectation, _) => expectation,
         };
-        let number_expected = self.expected_number_at == Some(self.pos);
-        let mut alternatives = if number_expected
-            && matches!(expectation, PegExpectation::EuclidComma)
-        {
-            r##""!", "(", "*", ",", "..", "/", ":", "?", [@_], number, or whitespace"##.to_owned()
-        } else {
-            expectation.alternatives().to_owned()
-        };
-        if number_expected && !matches!(expectation, PegExpectation::EuclidComma) {
+        let mut alternatives = expectation.alternatives().to_owned();
+        if self.expected_number_at == Some(self.pos) {
             alternatives = alternatives.replace(", or whitespace", ", number, or whitespace");
         }
         self.err(&format!(
@@ -992,15 +991,45 @@ impl<'a, B: Build<'a>> Parser<'a, B> {
         self.parse_atom()
     }
 
-    fn parse_required_step(&mut self) -> Result<Slice<B::Step>, ParseError> {
-        // op_bjorklund has an explicit `ws` before each slice_with_ops, so
-        // those bytes belong to the operator grammar, not ElementStub.
+    /// Parentheses contain comma-separated sequences. Keep scalar arguments
+    /// as single steps so the rhythm planner can read their values directly.
+    fn rhythm_argument(&mut self) -> Result<Slice<B::Step>, ParseError> {
         self.ws();
-        let element_start = self.pos;
-        if !self.can_start_slice() {
-            return self.expected(PegExpectation::SliceStart);
+        self.depth += 1;
+        let run = self.parse_run(b",)");
+        self.depth -= 1;
+        let run = run?;
+        if !run.steps_source
+            && let [only] = &self.steps[run.first..]
+            && !only.weighted
+        {
+            return Ok(self.steps.pop().expect("one rhythm argument"));
         }
-        self.parse_step_at(element_start)
+        let steps = self.steps.drain(run.first..).map(|slice| slice.step);
+        let node = self
+            .builder
+            .sequence(steps, run.steps_source, run.span.clone());
+        Ok(Slice {
+            step: self.builder.step(node, run.span, 1.0),
+            weighted: false,
+            depth: run.depth,
+            end: self.pos,
+        })
+    }
+
+    fn optional_rhythm_argument(&mut self) -> Result<Option<Slice<B::Step>>, ParseError> {
+        if self.peek() != Some(b',') {
+            return Ok(None);
+        }
+        self.pos += 1;
+        self.ws();
+        if matches!(self.peek(), Some(b')' | b',')) {
+            return Ok(None);
+        }
+        if !self.can_start_slice() {
+            return self.expected(PegExpectation::EuclidRotation);
+        }
+        self.rhythm_argument().map(Some)
     }
 
     /// One sequence element plus its postfix operators.
@@ -1111,48 +1140,33 @@ impl<'a, B: Build<'a>> Parser<'a, B> {
                 }
                 Some(b'(') => {
                     self.pos += 1;
-                    let pulses = self.parse_required_step()?;
-                    self.ws();
-                    if self.peek() != Some(b',') {
-                        return self.expected(PegExpectation::EuclidComma);
-                    }
-                    self.pos += 1;
-                    let steps = self.parse_required_step()?;
-                    self.ws();
-                    // The tail is `ws comma? ws r:slice_with_ops? ws ")"`, so
-                    // the comma and the rotation are independent optionals:
-                    // `a(3,8 5)` rotates like `a(3,8,5)`. A refusal lists the
-                    // comma only while it has not been consumed.
-                    let had_comma = self.peek() == Some(b',');
-                    if had_comma {
-                        self.pos += 1;
-                        self.ws();
-                    }
-                    let rotation = if self.peek() == Some(b')') {
-                        None
-                    } else if !self.can_start_slice() {
-                        return self.expected(if had_comma {
-                            PegExpectation::EuclidRotation
+                    let pulses = self.rhythm_argument()?;
+                    let steps = self.optional_rhythm_argument()?;
+                    let rotation = self.optional_rhythm_argument()?;
+                    if self.peek() != Some(b')') {
+                        return self.expected(if rotation.is_some() {
+                            PegExpectation::EuclidRotationClose
                         } else {
                             PegExpectation::EuclidClose
                         });
-                    } else {
-                        Some(self.parse_step_at(self.pos)?)
-                    };
-                    self.ws();
-                    if self.peek() != Some(b')') {
-                        return self.expected(PegExpectation::EuclidRotationClose);
                     }
                     self.pos += 1;
                     element_end = self.pos;
-                    let deepest = rotation.as_ref().map_or(0, |rotation| rotation.depth);
-                    let deepest = deepest.max(pulses.depth).max(steps.depth);
-                    let euclid = Postfix::Euclid {
-                        pulses: pulses.step,
-                        steps: steps.step,
-                        rotation: rotation.map(|rotation| rotation.step),
+                    let mut deepest = pulses.depth;
+                    let operator = if let Some(steps) = steps {
+                        deepest = deepest.max(steps.depth);
+                        if let Some(arg) = &rotation {
+                            deepest = deepest.max(arg.depth);
+                        }
+                        Postfix::Euclid {
+                            pulses: pulses.step,
+                            steps: steps.step,
+                            rotation: rotation.map(|arg| arg.step),
+                        }
+                    } else {
+                        Postfix::Segment(pulses.step)
                     };
-                    push_op(&mut first_op, &mut extra_ops, (euclid, deepest));
+                    push_op(&mut first_op, &mut extra_ops, (operator, deepest));
                 }
                 Some(b'?') => {
                     self.pos += 1;
@@ -1219,6 +1233,7 @@ impl<'a, B: Build<'a>> Parser<'a, B> {
         };
         Ok(Slice {
             step: self.builder.step(node, private_span, weight),
+            weighted: weight != 1.0,
             depth,
             end: element_end,
         })
@@ -1624,6 +1639,7 @@ fn collect_leaf_spans(ast: &Ast, output: &mut Vec<Span>) {
         Ast::Fast { .. }
         | Ast::Slow { .. }
         | Ast::Replicated { .. }
+        | Ast::Segment { .. }
         | Ast::Euclid { .. }
         | Ast::Degrade { .. }
         | Ast::Tail { .. }
@@ -1639,6 +1655,7 @@ fn collect_step_source(ast: &Ast, output: &mut Vec<Span>) {
     match ast {
         Ast::Fast { pat, .. }
         | Ast::Slow { pat, .. }
+        | Ast::Segment { pat, .. }
         | Ast::Euclid { pat, .. }
         | Ast::Degrade { pat, .. }
         | Ast::Tail { pat, .. } => collect_step_source(pat, output),
@@ -1654,7 +1671,9 @@ fn collect_step_source(ast: &Ast, output: &mut Vec<Span>) {
 /// Enter postfix arguments in their source order, after sibling sources.
 fn collect_step_options(ast: &Ast, output: &mut Vec<Span>) {
     match ast {
-        Ast::Fast { pat, factor, .. } | Ast::Slow { pat, factor, .. } => {
+        Ast::Fast { pat, factor, .. }
+        | Ast::Slow { pat, factor, .. }
+        | Ast::Segment { pat, factor, .. } => {
             collect_step_options(pat, output);
             collect_leaf_spans(factor, output);
         }
@@ -1667,10 +1686,10 @@ fn collect_step_options(ast: &Ast, output: &mut Vec<Span>) {
             ..
         } => {
             collect_step_options(pat, output);
-            collect_step_source(&pulses.ast, output);
-            collect_step_source(&steps.ast, output);
+            collect_leaf_spans(&pulses.ast, output);
+            collect_leaf_spans(&steps.ast, output);
             if let Some(rotation) = rotation {
-                collect_step_source(&rotation.ast, output);
+                collect_leaf_spans(&rotation.ast, output);
             }
         }
         Ast::Degrade { pat, .. } => collect_step_options(pat, output),
@@ -2392,6 +2411,16 @@ fn compile(ast: &Ast) -> Built {
                 });
             Built::Graph(apply_patterned_fast(build_validated(pat), reciprocal))
         }
+        Ast::Segment { pat, factor, .. } => {
+            let pattern = build_validated(pat);
+            let rate = build_validated(factor);
+            Built::Graph(
+                default_registry()
+                    .get("segment")
+                    .expect("native segment registration")
+                    .call(&[rate], pattern),
+            )
+        }
         Ast::Euclid {
             pat,
             pulses,
@@ -2400,23 +2429,19 @@ fn compile(ast: &Ast) -> Built {
             ..
         } => Built::Graph({
             if let (Some(pulses_value), Some(steps_value), true) = (
-                static_number_fraction(euclid_argument_source(&pulses.ast)),
-                static_number_fraction(euclid_argument_source(&steps.ast)),
+                static_number_fraction(&pulses.ast),
+                static_number_fraction(&steps.ast),
                 rotation
                     .as_ref()
                     .is_none_or(|rotation| euclid_argument_is_pure_atom(&rotation.ast)),
             ) {
                 let rotation_value = rotation
                     .as_deref()
-                    .and_then(|rotation| {
-                        static_number_fraction(euclid_argument_source(&rotation.ast))
-                    })
+                    .and_then(|rotation| static_number_fraction(&rotation.ast))
                     .unwrap_or(Fraction::ZERO);
-                let s0 = argument_context_inline(euclid_argument_source(&pulses.ast));
-                let s1 = argument_context_inline(euclid_argument_source(&steps.ast));
-                let s2 = rotation
-                    .as_deref()
-                    .map(|r| argument_context_inline(euclid_argument_source(&r.ast)));
+                let s0 = argument_context_inline(&pulses.ast);
+                let s1 = argument_context_inline(&steps.ast);
+                let s2 = rotation.as_deref().map(|r| argument_context_inline(&r.ast));
                 let mut stack_spans = [(0usize, 0usize); 8];
                 let mut stack_len = 0usize;
                 let mut heap_spans: Option<Vec<(usize, usize)>> = None;
@@ -2457,13 +2482,10 @@ fn compile(ast: &Ast) -> Built {
                     pat_out.with_added_context_slice(spans)
                 }
             } else {
-                let mut arguments =
-                    build_validated(euclid_argument_source(&pulses.ast)).fmap_collect();
-                arguments =
-                    arguments.app_left_collect(build_validated(euclid_argument_source(&steps.ast)));
+                let mut arguments = build_validated(&pulses.ast).fmap_collect();
+                arguments = arguments.app_left_collect(build_validated(&steps.ast));
                 if let Some(rotation) = rotation {
-                    arguments = arguments
-                        .app_left_collect(build_validated(euclid_argument_source(&rotation.ast)));
+                    arguments = arguments.app_left_collect(build_validated(&rotation.ast));
                 }
                 let base = build_validated(pat);
                 arguments
@@ -2471,19 +2493,13 @@ fn compile(ast: &Ast) -> Built {
                         let Value::List(values) = value else {
                             return silence();
                         };
-                        let (Some(pulses), Some(steps)) = (
-                            values
-                                .first()
-                                .and_then(rustel_core::register::value_to_fraction),
-                            values
-                                .get(1)
-                                .and_then(rustel_core::register::value_to_fraction),
-                        ) else {
-                            rustel_core::signal_query_error(|| "Invalid array length".into());
+                        let [pulses, steps, ..] = values.as_ref() else {
                             return silence();
                         };
+                        // Euclid uses numeric arithmetic. A colon list such
+                        // as 2:1.3 is NaN here, so slice uses rotation zero.
                         let (pulses, steps) =
-                            match checked_euclid_extents(pulses.to_f64(), steps.to_f64()) {
+                            match checked_euclid_extents(js_number(pulses), js_number(steps)) {
                                 Ok(extents) => extents,
                                 Err(EuclidExtentError::InvalidArrayLength) => {
                                     rustel_core::signal_query_error(|| {
@@ -2499,11 +2515,7 @@ fn compile(ast: &Ast) -> Built {
                                     return silence();
                                 }
                             };
-                        let rotation = values
-                            .get(2)
-                            .and_then(rustel_core::register::value_to_fraction)
-                            .unwrap_or(Fraction::ZERO)
-                            .to_f64() as i32;
+                        let rotation = values.get(2).map_or(0, |v| js_number(v) as i32);
                         euclid_pattern(base.clone(), pulses, steps, rotation)
                     })
                     .inner_join()
@@ -2881,27 +2893,9 @@ fn static_number_fraction(ast: &Ast) -> Option<Fraction> {
     }
 }
 
-/// The pinned `applyOptions` implementation calls `enter(argument)` on a
-/// Euclid `slice_with_ops`. Entering that element immediately enters its
-/// `source_`; it never applies the element's own `options_`. The parser keeps
-/// those options as ordinary AST wrappers so locations and the private AST do
-/// not lie, but public construction must peel them here.
-fn euclid_argument_source(ast: &Ast) -> &Ast {
-    match ast {
-        Ast::Fast { pat, .. }
-        | Ast::Slow { pat, .. }
-        | Ast::Replicated { pat, .. }
-        | Ast::Euclid { pat, .. }
-        | Ast::Degrade { pat, .. }
-        | Ast::Tail { pat, .. } => euclid_argument_source(pat),
-        Ast::Range { start, .. } => euclid_argument_source(start),
-        other => other,
-    }
-}
-
 fn euclid_argument_is_pure_atom(ast: &Ast) -> bool {
     matches!(
-        euclid_argument_source(ast),
+        ast,
         Ast::Atom { value, .. } if !matches!(value.as_str(), "-" | "~")
     )
 }
@@ -3127,7 +3121,9 @@ fn validate_build_weights(src: &str, ast: &Ast) -> Result<(), ParseError> {
             }
             Ok(())
         }
-        Ast::Fast { pat, factor, .. } | Ast::Slow { pat, factor, .. } => {
+        Ast::Fast { pat, factor, .. }
+        | Ast::Slow { pat, factor, .. }
+        | Ast::Segment { pat, factor, .. } => {
             validate_build_weights(src, pat)?;
             validate_build_weights(src, factor)
         }
@@ -3139,12 +3135,10 @@ fn validate_build_weights(src: &str, ast: &Ast) -> Result<(), ParseError> {
             ..
         } => {
             validate_build_weights(src, pat)?;
-            // patternifyAST deliberately enters only each Euclid argument's
-            // base source; postfix weights/options remain private structure.
-            validate_build_weights(src, euclid_argument_source(&pulses.ast))?;
-            validate_build_weights(src, euclid_argument_source(&steps.ast))?;
+            validate_build_weights(src, &pulses.ast)?;
+            validate_build_weights(src, &steps.ast)?;
             if let Some(rotation) = rotation {
-                validate_build_weights(src, euclid_argument_source(&rotation.ast))?;
+                validate_build_weights(src, &rotation.ast)?;
             }
             Ok(())
         }
@@ -3187,7 +3181,9 @@ fn validate_construct(src: &str, ast: &Ast) -> Result<(), ParseError> {
             }
             Ok(())
         }
-        Ast::Fast { pat, factor, .. } | Ast::Slow { pat, factor, .. } => {
+        Ast::Fast { pat, factor, .. }
+        | Ast::Slow { pat, factor, .. }
+        | Ast::Segment { pat, factor, .. } => {
             // `patternifyAST` enters the receiver before its postfix argument.
             validate_construct(src, pat)?;
             validate_direct_factor(src, factor)?;
@@ -3201,26 +3197,18 @@ fn validate_construct(src: &str, ast: &Ast) -> Result<(), ParseError> {
             ..
         } => {
             validate_construct(src, pat)?;
-            validate_construct(src, euclid_argument_source(&pulses.ast))?;
-            validate_construct(src, euclid_argument_source(&steps.ast))?;
+            validate_construct(src, &pulses.ast)?;
+            validate_construct(src, &steps.ast)?;
             if let Some(rotation) = rotation {
-                validate_construct(src, euclid_argument_source(&rotation.ast))?;
+                validate_construct(src, &rotation.ast)?;
             }
-            // `patternifyAST` enters every argument SOURCE before the eager
-            // scalar Euclid constructor runs. A nested error in a later source
-            // therefore wins over an invalid-array-length error in `pulses`;
-            // postfix options on the argument itself remain unentered.
             if euclid_argument_is_pure_atom(&pulses.ast)
                 && euclid_argument_is_pure_atom(&steps.ast)
                 && rotation
                     .as_ref()
                     .is_none_or(|rotation| euclid_argument_is_pure_atom(&rotation.ast))
             {
-                validate_euclid_extents(
-                    src,
-                    euclid_argument_source(&pulses.ast),
-                    euclid_argument_source(&steps.ast),
-                )?;
+                validate_euclid_extents(src, &pulses.ast, &steps.ast)?;
             }
             Ok(())
         }
@@ -6641,9 +6629,10 @@ fn flat_euclid_core(
         let (rot, r_span) = if after < limit && bytes[after] == b')' {
             (0i32, None)
         } else {
-            if after < limit && bytes[after] == b',' {
-                after = score_whitespace_end(bytes, after + 1).min(limit);
+            if after >= limit || bytes[after] != b',' {
+                return None;
             }
+            after = score_whitespace_end(bytes, after + 1).min(limit);
             let r_start = after;
             let neg = after < limit && bytes[after] == b'-';
             if neg {
@@ -8277,40 +8266,22 @@ fn step_metadata(ast: &Ast) -> Option<StepMetadata> {
                 sourced: children.iter().any(|child| child.sourced),
             })
         }
-        Ast::Euclid {
-            pat,
-            pulses,
-            steps,
-            rotation,
-            ..
-        } => {
-            let receiver = step_metadata(pat)?;
-            let eager = static_number_fraction(euclid_argument_source(&pulses.ast)).is_some()
-                && static_number_fraction(euclid_argument_source(&steps.ast)).is_some()
-                && rotation
-                    .as_ref()
-                    .is_none_or(|rotation| euclid_argument_is_pure_atom(&rotation.ast));
-            Some(StepMetadata {
-                // The dynamic register path has no step count. An ordinary
-                // mask counts all steps across its cycles. Legato has one.
-                steps: if eager {
-                    let pulses = static_number_fraction(euclid_argument_source(&pulses.ast))
-                        .expect("eager Euclid pulses");
-                    let steps = static_number_fraction(euclid_argument_source(&steps.ast))
-                        .expect("eager Euclid steps");
-                    if pulses == Fraction::ZERO || steps <= Fraction::ZERO {
-                        Fraction::ONE
+        Ast::Euclid { pat, steps, .. } => Some(StepMetadata {
+            steps: static_number_fraction(&steps.ast)
+                .and_then(|n| {
+                    if n < Fraction::ZERO {
+                        n.checked_neg()
                     } else {
-                        let cycles = (pulses.to_f64().abs() / steps.to_f64()).ceil() as i128;
-                        steps.checked_mul(Fraction::int(cycles))?
+                        Some(n)
                     }
-                } else {
-                    Fraction::ZERO
-                },
-                // applyOptions restores only the receiver's private marker.
-                sourced: receiver.sourced,
-            })
-        }
+                })
+                .unwrap_or(Fraction::ZERO),
+            sourced: step_metadata(pat)?.sourced,
+        }),
+        Ast::Segment { pat, factor, .. } => Some(StepMetadata {
+            steps: static_fraction_site(factor).unwrap_or(Fraction::ZERO),
+            sourced: step_metadata(pat)?.sourced,
+        }),
         Ast::Fast { pat, .. }
         | Ast::Slow { pat, .. }
         | Ast::Degrade { pat, .. }
@@ -8432,6 +8403,10 @@ mod tests {
 
     #[test]
     fn a_pathologically_nested_pattern_is_refused_rather_than_aborting() {
+        let Err(error) = mini(&"a(".repeat(200_000)) else {
+            panic!("200k open rhythm arguments must be refused");
+        };
+        assert_eq!(error.phase, ErrorPhase::NativeLimit);
         let Err(error) = mini(&"[".repeat(200_000)) else {
             panic!("200k open brackets must be refused");
         };
@@ -8646,11 +8621,8 @@ mod tests {
         }
     }
 
-    /// A Euclid rotation may follow the steps after whitespace alone and plays
-    /// like the comma spelling; exactly one rotation fits, and refusals keep
-    /// krill's expectation sets.
     #[test]
-    fn euclid_rotation_without_a_comma_matches_the_comma_spelling() {
+    fn mini_parentheses_accept_sequences_and_distinguish_segment_from_euclid() {
         let first_cycle = |source: &str| {
             mini(source)
                 .unwrap_or_else(|error| panic!("{source} did not parse: {error:?}"))
@@ -8662,23 +8634,32 @@ mod tests {
         let a = || rustel_core::Value::Str("a".into());
 
         assert_eq!(
-            first_cycle("a(3,8 5)"),
+            first_cycle("a(3,8,5)"),
             vec![
                 (Fraction::ZERO, Fraction::new(1, 8), a()),
                 (Fraction::new(3, 8), Fraction::new(1, 2), a()),
                 (Fraction::new(5, 8), Fraction::new(3, 4), a()),
             ]
         );
-        for (commaless, comma) in [
-            ("a(3,8 5)", "a(3,8,5)"),
-            ("a(3, 8 5)", "a(3, 8, 5)"),
-            ("a(3,8  5 )", "a(3,8 , 5)"),
-            ("a(3,8 <1 2>)", "a(3,8,<1 2>)"),
+        for (source, expanded) in [
+            ("a(3 5,8 16)", "a([3 5],[8 16])"),
+            ("a(3, 8 5)", "a(3,[8 5])"),
+            ("a(3,8 5,6)", "a(3,[8 5],6)"),
+            ("a(3,8,1 2)", "a(3,8,[1 2])"),
+            ("a(3,8,2:1.3)", "a(3,8,0)"),
             ("a(3,8)", "a(3,8,)"),
+            ("[a(<3 5>/2,<8 16>)]*4", "a(3,8) a(3,16) a(5,8) a(5,16)"),
+            ("<a b>(2)*2", "a a b b"),
+            ("[a <b c>/2(1) a a]*4", "a b a a a b a a a c a a a c a a"),
+            ("a(2 4)", "a [a a]"),
+            ("a(3@2 5,8)", "a([3@2 5],8)"),
         ] {
-            assert_eq!(first_cycle(commaless), first_cycle(comma), "{commaless}");
+            assert_eq!(first_cycle(source), first_cycle(expanded), "{source}");
         }
 
+        for source in ["a(3@1e999,8)", "a(2@1e999)"] {
+            assert!(mini(source).is_err(), "{source}");
+        }
         for (source, message) in [
             (
                 "a(3,8%2)",
@@ -8689,7 +8670,7 @@ mod tests {
                 r##"Expected ")", "<", "[", "{", a letter, a number, "-", "#", ".", "^", "_", or whitespace but "%" found."##,
             ),
             (
-                "a(3,8 5,6)",
+                "a(3,8,5,6)",
                 r##"Expected "!", "(", ")", "*", "..", "/", ":", "?", [@_], a letter, a number, "-", "#", ".", "^", "_", or whitespace but "," found."##,
             ),
         ] {
@@ -8698,10 +8679,6 @@ mod tests {
             };
             assert_eq!(error.message, message, "{source}");
         }
-        assert!(
-            mini("a(3,8 5 6)").is_err(),
-            "a second rotation must not parse"
-        );
     }
 
     /// Weights that sum to zero are silence, not a division by zero. A zero
@@ -9093,6 +9070,17 @@ mod tests {
         "[~ ~] a",
         "<~ a>",
         "a(3,8) b",
+        "a(3)",
+        "[a,b](3)",
+        "a(3@2)",
+        "a(3@2,8)",
+        "a([3],8)",
+        "<a b>(2)*2",
+        "a(3 5,8 16)",
+        "a(3,8 5)",
+        "a(<3 5>/2,<8 16>)",
+        "a(3,8,2 3)",
+        "a(3!,8)",
         "a(3,8)",
         "a(3,8,2)",
         "a(5,8,-3) b",

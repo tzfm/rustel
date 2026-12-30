@@ -80,16 +80,13 @@ macro_rules! fmi_diag {
                 $ident,
                 $s,
                 $d,
-                concat!("operator ", $s, " into ", $target, " - spelled ", $short, " here"),
+                concat!("Send operator ", $s, " into ", $target, "."),
                 [
-                    "This cell is the diagonal the resolver reads under the short spelling ",
+                    "Sets the same route as ",
                     $short,
-                    ": operator 1 is unsuffixed throughout, so the fmi",
-                    $s,
-                    $d,
-                    " form is pinned for surface compatibility but never read. The behaviour is the ",
+                    ". If you set both, ",
                     $short,
-                    " entry's."
+                    " takes precedence, even at zero."
                 ],
                 $example
             );
@@ -183,14 +180,14 @@ fmi_zero!(
 );
 
 fmi_diag!(
-    (FMI10, 1, 0, "the carrier", "fmi", "note(\"c2 e2\").s(\"sine\").fmi(\"<0 2 4 8>\")"),
-    (FMI21, 2, 1, "operator 1", "fmi2", "note(\"c2 e2\").s(\"sine\").fm(2).fmi2(\"<0 2 4 8>\")"),
-    (FMI32, 3, 2, "operator 2", "fmi3", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fmi3(\"<0 2 4 8>\")"),
-    (FMI43, 4, 3, "operator 3", "fmi4", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fmi4(\"<0 2 4 8>\")"),
-    (FMI54, 5, 4, "operator 4", "fmi5", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fmi5(\"<0 2 4 8>\")"),
-    (FMI65, 6, 5, "operator 5", "fmi6", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fmi6(\"<0 2 4 8>\")"),
-    (FMI76, 7, 6, "operator 6", "fmi7", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fm6(1).fmi7(\"<0 2 4 8>\")"),
-    (FMI87, 8, 7, "operator 7", "fmi8", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fm6(1).fm7(1).fmi8(\"<0 2 4 8>\")"),
+    (FMI10, 1, 0, "the carrier", "fmi", "note(\"c2 e2\").s(\"sine\").fmi10(\"<0 2 4 8>\")"),
+    (FMI21, 2, 1, "operator 1", "fmi2", "note(\"c2 e2\").s(\"sine\").fm(2).fmi21(\"<0 2 4 8>\")"),
+    (FMI32, 3, 2, "operator 2", "fmi3", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fmi32(\"<0 2 4 8>\")"),
+    (FMI43, 4, 3, "operator 3", "fmi4", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fmi43(\"<0 2 4 8>\")"),
+    (FMI54, 5, 4, "operator 4", "fmi5", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fmi54(\"<0 2 4 8>\")"),
+    (FMI65, 6, 5, "operator 5", "fmi6", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fmi65(\"<0 2 4 8>\")"),
+    (FMI76, 7, 6, "operator 6", "fmi7", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fm6(1).fmi76(\"<0 2 4 8>\")"),
+    (FMI87, 8, 7, "operator 7", "fmi8", "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fm6(1).fm7(1).fmi87(\"<0 2 4 8>\")"),
 );
 
 fmi_carrier!(

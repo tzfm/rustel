@@ -139,16 +139,53 @@ fn sample_unit_c_uses_file_seconds_and_s_keeps_the_ordinary_rate() {
 #[test]
 fn cut_groups_choke_samples_but_do_not_reach_soundfont_zones() {
     for sound in ["reference_sample", "gm_reference", "sine"] {
-        let pair = |cut| {
-            let first = resolve(&value(sound, json!({"cut": cut})), 0.0, 0.5);
-            let second = resolve(&value(sound, json!({"cut": cut})), 0.05, 0.5);
-            render_events(&[first, second])
+        let pair = |controls| {
+            let note = value(sound, controls);
+            render_events(&[resolve(&note, 0.0, 0.5), resolve(&note, 0.05, 0.5)])
         };
-        assert_eq!(
-            pair(json!(1)) != pair(Value::Null),
-            sound == "reference_sample"
-        );
+        let untouched = pair(json!({}));
+        for group in ["cut", "scut"] {
+            assert_eq!(
+                pair(json!({group: 1})) != untouched,
+                sound == "reference_sample",
+                "{group} on {sound}"
+            );
+        }
     }
+}
+
+#[test]
+fn stack_cut_keeps_a_chord_together_until_the_next_nudged_sample() {
+    let hit = |onset, controls| resolve(&value("reference_sample", controls), onset, 0.5);
+    let events = [
+        hit(0.0, json!({"scut": 1, "pan": 0})),
+        hit(0.0, json!({"scut": 1, "pan": 1})),
+        hit(0.0625, json!({"scut": 1, "nudge": 0.03125})),
+    ];
+    let together = render_events(&events[..2]);
+    let stacked = render_events(&events);
+    let at = (SAMPLE_RATE as usize * 3 / 32) * 2;
+    let end = at + SAMPLE_RATE as usize / 100 * 2;
+    assert!(stacked[..at] == together[..at]);
+    assert!(
+        together[at / 2..at]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|pair| pair[0] == pair[1])
+    );
+    assert!(audible(&together[at / 2..at]));
+    assert!(stacked[end..] == render_events(&events[2..])[end..]);
+}
+
+#[test]
+fn stack_cut_skips_muted_samples_and_is_independent_of_cut() {
+    let hit = |onset, controls| resolve(&value("reference_sample", controls), onset, 0.5);
+    let first = || hit(0.0, json!({"scut": 1}));
+    let muted = hit(0.05, json!({"scut": 1, "speed": 0}));
+    let other = hit(0.10, json!({"cut": 1, "scut": 2}));
+    let plain = hit(0.10, json!({}));
+    assert!(render_events(&[first(), muted, other]) == render_events(&[first(), plain]));
 }
 
 #[test]
@@ -384,6 +421,124 @@ fn vibrato_and_pitch_envelopes_reach_sample_pitch_but_not_bytebeat_or_zzfx() {
 }
 
 #[test]
+fn goabd_sweeps_from_the_first_open_quantum_and_fades_at_clip() {
+    let hit = |params| render("goabd", params);
+    let flat = hit(json!({"freq": 100, "penv": 0}));
+    let left = |frame: usize| flat[2 * frame];
+    // At 8 kHz one 100 Hz period takes 80 frames. The first 128 frames
+    // precede the pitch sweep, then the sine starts at phase zero.
+    assert!(!audible(&flat[..2 * 128]));
+    assert!(left(148) > 0.1 && left(188) < -0.1);
+    assert!(left(208).abs() < 1e-5);
+    let crossings = |curve| {
+        hit(json!({"note": 24, "pcurve": curve}))[..2 * 800]
+            .windows(3)
+            .step_by(2)
+            .filter(|pair| pair[0] <= 0.0 && pair[2] > 0.0)
+            .count()
+    };
+    let middle = crossings(0.85);
+    assert!(crossings(0.0) > middle && middle > crossings(1.0));
+    let clipped = hit(json!({"freq": 100, "penv": 0, "clip": 0.25}));
+    assert_eq!(&flat[..2 * 720], &clipped[..2 * 720]);
+    assert!(clipped[2 * 788].abs() < left(788).abs() * 0.2);
+    assert!(!audible(&clipped[2 * 800..]));
+}
+
+#[test]
+fn goabd_matches_the_browser_through_the_sweep_and_fade() {
+    // Stereo frames from Firefox OfflineAudioContext, one hit at 1 cps.
+    let check = |rate, hit, frames: &[(usize, f32)]| {
+        let event = resolve_voice_with_samples(&hit, 1, 1.0, 0.0, rate, 1.0, &Samples)
+            .expect("kick resolves");
+        let pcm = render_pcm(
+            &mut ScalarBackend::default(),
+            rate,
+            rate as usize / 2,
+            &[event],
+        )
+        .expect("kick renders");
+        for &(index, expected) in frames {
+            assert_eq!(
+                &pcm[2 * index..2 * index + 2],
+                &[expected; 2],
+                "frame {index}"
+            );
+        }
+    };
+    check(
+        48_000,
+        json!({"s": "goabd"}),
+        &[
+            (129, 0.20837449),
+            (5244, 0.39328948),
+            (11039, 0.071054555),
+            (21431, 2.8191673e-5),
+        ],
+    );
+    check(
+        48_000,
+        json!({"s": "goabd", "hold": 0.11, "decay": 0.05, "release": 0.09,
+               "gain": 0.3, "velocity": 0.875}),
+        &[
+            (129, 0.049302597),
+            (3652, -1.9333846e-5),
+            (5280, 0.11373017),
+            (6284, -0.0037031455),
+        ],
+    );
+    check(
+        44_100,
+        json!({"s": "goabd", "freq": 47.1, "attack": 0.02, "hold": 0.075,
+               "decay": 0.1025, "release": 0.06, "sustain": 0.15}),
+        &[(742, 0.06497339), (4190, -0.07822764), (5202, 0.23807073)],
+    );
+    check(
+        48_000,
+        json!({"s": "goabd", "note": "e1", "penv": 52, "pdecay": 0.134, "pcurve": 0.86,
+               "hold": 0.102, "decay": 0.24, "distort": 2, "distortvol": 0.53, "gain": 0.69}),
+        &[
+            (130, 0.18856959),
+            (3978, -0.2042421),
+            (8003, 0.107360326),
+            (16029, 0.00027775718),
+        ],
+    );
+}
+
+#[test]
+fn goabd_pitch_stops_on_the_original_quantum_boundary() {
+    let hit = resolve(
+        &json!({"s": "goabd", "freq": 100, "penv": 0, "pdecay": 0.02}),
+        0.3,
+        0.5,
+    );
+    let pcm = render_events(&[hit]);
+    // The pitch clock closes at 0.32 s. Rounding the two times before
+    // adding them would run the oscillator for another 128 frames.
+    let end = 2 * 2560;
+    assert!(audible(&pcm[..end]));
+    assert_eq!(pcm[end], pcm[end + 2 * 20]);
+}
+
+#[test]
+fn goabd_uses_its_own_body_and_can_sustain_through_the_note() {
+    let short = render(
+        "goabd",
+        json!({"attack": 0.02, "hold": 0.04, "decay": 0.02}),
+    );
+    let held = render(
+        "goabd",
+        json!({"hold": 0.04, "decay": 0.02, "sustain": 0.3, "release": 0.06}),
+    );
+    let window = |ms| 2 * SAMPLE_RATE as usize * ms / 1000;
+    assert!(audible(&short[window(45)..window(60)]));
+    assert!(!audible(&short[window(80)..]));
+    assert!(audible(&held[window(410)..window(430)]));
+    assert!(!audible(&held[window(460)..]));
+}
+
+#[test]
 fn bytebeat_expression_and_counter_offset_do_not_change_other_families() {
     for controls in [
         json!({"byteBeatExpression": "t"}),
@@ -442,6 +597,7 @@ fn frequency_overrides_note_and_octave_only_reaches_its_supported_sources() {
         "pulse",
         "bytebeat",
         "sbd",
+        "goabd",
         "wt_reference",
         "reference_sample",
         "gm_reference",

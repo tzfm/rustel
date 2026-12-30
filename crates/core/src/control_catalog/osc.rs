@@ -125,8 +125,8 @@ pub(super) const HOLD: ControlRow = ControlRow {
     reference:         ReferenceEntry {
         name: "hold",
         synonyms: &[],
-        summary: "SuperDirt (OSC): envelope hold time.",
-        description: "SuperDirt via `.osc()`: sets the envelope plateau in seconds. Use with `attack` or `release`.",
+        summary: "Time at peak level for goabd and SuperDirt.",
+        description: "For goabd, hold sets the time between attack and decay in seconds. It defaults to 0.2. SuperDirt also reads hold via `.osc()`.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -135,7 +135,7 @@ pub(super) const HOLD: ControlRow = ControlRow {
             },
         ],
         examples: &[],
-        tags: &["superdirt", "osc"],
+        tags: &["envelope", "audio", "osc"],
         no_autocomplete: false,
         deprecated: false,
         origin: "rustel",

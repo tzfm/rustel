@@ -3750,6 +3750,17 @@ impl ScalarBackend {
                                 e.gain * e.controls.velocity * 0.3,
                                 None,
                             ),
+                            crate::backend::SynthSource::GoaBd(controls) => {
+                                let kick = goabd::Kick::new(
+                                    controls,
+                                    e.freq_hz,
+                                    file_musical,
+                                    e.onset_lead,
+                                    sr,
+                                );
+                                let stop = controls.stop_secs as f32;
+                                (VoiceSource::GoaBd(kick), stop, e.gain * e.controls.velocity, Some(stop))
+                            }
                             crate::backend::SynthSource::Sbd {
                                 decay_secs,
                                 pdecay_secs,
@@ -4305,6 +4316,7 @@ impl ScalarBackend {
                         .get(*sample)
                         .is_some_and(|decoded| decoded.channels() == 2),
                     VoiceSource::Oscillator { .. }
+                    | VoiceSource::GoaBd(_)
                     | VoiceSource::Sbd { .. }
                     | VoiceSource::Input { .. }
                     // A ZzFX note is ONE channel by construction.
@@ -4392,8 +4404,22 @@ impl ScalarBackend {
                             };
                         }
                     };
-                for slot in voice_controls.lfos.iter_mut().flatten() {
+                let lfos = &mut voice_controls.lfos;
+                for i in 0..lfos.len() {
+                    let Some(slot) = &mut lfos[i] else { continue };
                     remap_insert_mod(&mut slot.target, &mut slot.param_base);
+                    // Links name earlier LFOs. If both run in the first pass,
+                    // put the source before its target once at voice start.
+                    let crate::backend::ModTarget::LfoParam(id, _) = slot.target else {
+                        continue;
+                    };
+                    if let Some(target) = lfos[..i].iter().position(|other| {
+                        other.is_some_and(|lfo| {
+                            lfo.id == Some(id) && ModAdds::targets_another_modulator(lfo.target)
+                        })
+                    }) {
+                        lfos[target..=i].rotate_right(1);
+                    }
                 }
                 for slot in voice_controls.envs.iter_mut().flatten() {
                     remap_insert_mod(&mut slot.target, &mut slot.param_base);
@@ -4401,9 +4427,8 @@ impl ScalarBackend {
                 for slot in voice_controls.bus_mods.iter_mut().flatten() {
                     remap_insert_mod(&mut slot.target, &mut slot.param_base);
                 }
-                if matches!(source, VoiceSource::Sbd { .. }) {
-                    // sbd runs its own amplitude envelope; the standard
-                    // ADSR is never wired for it.
+                if matches!(source, VoiceSource::Sbd { .. } | VoiceSource::GoaBd(_)) {
+                    // Both drums apply their own amplitude envelopes.
                     voice_controls.envelope = crate::backend::Envelope {
                         attack_secs: 0.0,
                         decay_secs: 0.0,
@@ -4607,7 +4632,15 @@ impl ScalarBackend {
                     reads_bus,
                     plain: false,
                     onset_lead: e.onset_lead,
-                    distort_curve: e.controls.distort.map(|d| d.curve(d.shape())),
+                    // Keep the established curves for existing voices. The Goa kick
+                    // rounds the S-curve only at the output of the worklet.
+                    distort_curve: e.controls.distort.map(|d| {
+                        if matches!(source, VoiceSource::GoaBd(_)) {
+                            d.worklet_curve()
+                        } else {
+                            d.curve(d.shape())
+                        }
+                    }),
                     delay_wet,
                     reverb_wet,
                     route: VoiceRoute::new(insert_bus, through_insert, chain_reverb, chain_delay),
@@ -4651,20 +4684,12 @@ impl ScalarBackend {
                         || voice_controls.crush.is_some()
                         || voice_controls.shape.is_some(),
                     end: VoiceEnd::new(stop_secs),
-                    mod_lfo_phases: {
-                        let mut phases = [0.0f64; crate::backend::MAX_VOICE_MODS];
-                        for (slot, phase) in voice_controls.lfos.iter().zip(phases.iter_mut()) {
-                            if let Some(lfo) = slot {
-                                *phase = f64::from(lfo.phase0);
-                            }
-                        }
-                        phases
-                    },
+                    mod_lfo_phases: None,
                     sample_pitch_hold: None,
                     phaser_phase: None,
                     phaser_notch: [NotchState::default(); 2],
                     tremolo_phase: None,
-                    mod_param_hold: ModParamAdds::default(),
+                    env_param_hold: [EnvParamAdds::default(); crate::backend::MAX_VOICE_MODS],
                     transient: e
                         .controls
                         .transient
@@ -4701,6 +4726,7 @@ impl ScalarBackend {
                         0
                     },
                     cut_group: e.cut.or_else(|| e.sample.and_then(|sample| sample.cut)).map(f32::to_bits),
+                    stack_cut: StackCut::of(e, sample_rate),
                     id: self.next_voice_id,
                     compressor: if let Some(c) = e.controls.compressor {
                         self.compressor_pool.pop().map(|mut state| {
@@ -4876,7 +4902,7 @@ impl ScalarBackend {
             let cut_lead = self
                 .voices
                 .iter()
-                .filter(|voice| voice.cut_group.is_some())
+                .filter(|voice| voice.cut_group.is_some() || voice.stack_cut.is_some())
                 .map(|voice| voice.lead)
                 .max()
                 .unwrap_or(0);
@@ -5663,9 +5689,11 @@ impl ScalarBackend {
                                             );
                                         }
                                     }
+                                    let first_frame = v.mod_lfo_phases.is_none();
+                                    let phases = v.mod_lfo_phases.get_or_insert_default();
                                     for first_pass in [true, false] {
                                         for (slot, phase) in
-                                            v.controls.lfos.iter().zip(v.mod_lfo_phases.iter_mut())
+                                            v.controls.lfos.iter().zip(phases.iter_mut())
                                         {
                                             let Some(lfo) = slot else { continue };
                                             if ModAdds::targets_another_modulator(lfo.target)
@@ -5677,28 +5705,39 @@ impl ScalarBackend {
                                             if lfo.filter.is_some() && !filter_lfo_alive {
                                                 continue;
                                             }
-                                            // Every one of these is block-rate, so
-                                            // modulation of them is latched per
-                                            // quantum.
                                             let mut depth = lfo.depth;
                                             let mut dcoffset = lfo.dcoffset;
                                             let mut skew = lfo.skew;
                                             let mut curve = lfo.curve;
                                             let mut rate = lfo.frequency_hz;
                                             if let Some(kind) = lfo.filter {
-                                                let hold = v.mod_param_hold.filter[kind.index()];
-                                                depth += hold.depth;
-                                                dcoffset += hold.dc;
-                                                skew += hold.skew;
+                                                let add = mod_adds.mod_params.filter[kind.index()];
+                                                depth += add.depth;
+                                                dcoffset += add.dc;
+                                                skew += add.skew;
                                             }
-                                            if let Some(hold) = lfo.id.and_then(|id| {
-                                                v.mod_param_hold.lfo.get(usize::from(id))
+                                            if let Some(add) = lfo.id.and_then(|id| {
+                                                mod_adds.mod_params.lfo.get(usize::from(id))
                                             }) {
-                                                depth += hold.depth;
-                                                dcoffset += hold.dcoffset;
-                                                skew += hold.skew;
-                                                curve += hold.curve;
-                                                rate += hold.rate;
+                                                depth += add.depth;
+                                                dcoffset += add.dcoffset;
+                                                skew += add.skew;
+                                                curve += add.curve;
+                                                rate += add.rate;
+                                            }
+                                            if first_frame {
+                                                // phase0 already includes the base rate and offset.
+                                                *phase = if rate == lfo.frequency_hz
+                                                    || lfo.time_secs == 0.0
+                                                {
+                                                    f64::from(lfo.phase0)
+                                                } else {
+                                                    lfo_phase0(
+                                                        lfo.time_secs,
+                                                        rate - lfo.frequency_hz,
+                                                        lfo.phase0,
+                                                    )
+                                                };
                                             }
                                             let wave = lfo_waveshape_f64(lfo.shape, *phase, skew);
                                             let raw = (wave as f32 + dcoffset) * depth;
@@ -5773,7 +5812,7 @@ impl ScalarBackend {
                                                 let hold = env_mod
                                                     .id
                                                     .and_then(|id| {
-                                                        v.mod_param_hold.env.get(usize::from(id))
+                                                        v.env_param_hold.get(usize::from(id))
                                                     })
                                                     .copied()
                                                     .unwrap_or_default();
@@ -5824,7 +5863,7 @@ impl ScalarBackend {
                                             }
                                         }
                                         if first_pass && abs & 127 == 0 {
-                                            v.mod_param_hold = mod_adds.mod_params;
+                                            v.env_param_hold = mod_adds.mod_params.env;
                                         }
                                     }
                                 }
@@ -6106,18 +6145,17 @@ impl ScalarBackend {
                                         // leaves the LFO's own depth where it was.
                                         let base = tr.gain_floor() + mod_adds.trem_depth;
                                         if lfo_live {
-                                            let hold = &v.fx_mod_hold;
-                                            let skew = tr.skew + hold.trem_skew;
-                                            let shape = if hold.trem_shape == 0.0 {
+                                            let skew = tr.skew + mod_adds.trem_skew;
+                                            let shape = if mod_adds.trem_shape == 0.0 {
                                                 tr.shape
                                             } else {
-                                                ((f32::from(tr.shape) + hold.trem_shape) as i32)
+                                                ((f32::from(tr.shape) + mod_adds.trem_shape) as i32)
                                                     .rem_euclid(5)
                                                     as u8
                                             };
                                             // The seed reads the frequency param, so a
                                             // modulated rate shifts where the LFO starts.
-                                            let freq = tr.frequency_hz + hold.trem_rate;
+                                            let freq = tr.frequency_hz + mod_adds.trem_rate;
                                             let phase = *v.tremolo_phase.get_or_insert_with(|| {
                                                 lfo_phase0(tr.time_secs, freq, tr.phase_offset)
                                             });
@@ -6145,11 +6183,10 @@ impl ScalarBackend {
                                         // param, so the modulator adds to the doubled
                                         // value rather than to the sweep it was derived
                                         // from.
-                                        let lfo_depth = (2.0 * ph.sweep_cents
-                                            + v.fx_mod_hold.phaser_sweep)
-                                            .max(0.0);
+                                        let lfo_depth =
+                                            (2.0 * ph.sweep_cents + mod_adds.phaser_sweep).max(0.0);
                                         let sweep = lfo_depth * 0.5;
-                                        let rate = ph.rate_hz + v.fx_mod_hold.phaser_rate;
+                                        let rate = ph.rate_hz + mod_adds.phaser_rate;
                                         let detune = if lfo_live {
                                             // getPhaser passes no phaseoffset, and its
                                             // `time` is the note's begin.
@@ -6310,17 +6347,13 @@ impl ScalarBackend {
                                             if abs.is_multiple_of(128) {
                                                 *pulse_env = 1.0;
                                             }
-                                            // The pulse synth's own LFO is a-rate at
-                                            // its output, but its frequency and depth
-                                            // params are read once per quantum. Its
-                                            // clamp bounds were baked from the original
-                                            // sweep, not from a later modulated depth.
+                                            // The original sweep sets the clamp bounds.
                                             let width_lfo_add = match width_lfo {
                                                 None => 0.0,
                                                 Some(lfo) => {
-                                                    let hold = v.mod_param_hold.pulse_width;
-                                                    let rate = lfo.frequency_hz + hold.rate;
-                                                    let depth = lfo.depth + hold.depth;
+                                                    let add = mod_adds.mod_params.pulse_width;
+                                                    let rate = lfo.frequency_hz + add.rate;
+                                                    let depth = lfo.depth + add.depth;
                                                     let phase = *width_lfo_phase
                                                         .get_or_insert_with(|| {
                                                             lfo_phase0(lfo.time_secs, rate, 0.0)
@@ -6467,6 +6500,12 @@ impl ScalarBackend {
                                         (sample, sample)
                                     }
                                     VoiceSource::One => (1.0, 1.0),
+                                    VoiceSource::GoaBd(_) if !source_open => (0.0, 0.0),
+                                    VoiceSource::GoaBd(kick) => {
+                                        let value =
+                                            kick.sample(abs - v.start_frame, musical_quantum, sr);
+                                        (value, value)
+                                    }
                                     VoiceSource::Sbd {
                                         controls: sbd,
                                         phase,
@@ -6635,13 +6674,13 @@ impl ScalarBackend {
                                             position: mod_adds.position,
                                             freqspread: mod_adds.freqspread,
                                             panspread: mod_adds.panspread,
-                                            lfo_rate: v.mod_param_hold.wt.rate,
-                                            lfo_depth: v.mod_param_hold.wt.depth,
-                                            lfo_skew: v.mod_param_hold.wt.skew,
+                                            lfo_rate: mod_adds.mod_params.wt.rate,
+                                            lfo_depth: mod_adds.mod_params.wt.depth,
+                                            lfo_skew: mod_adds.mod_params.wt.skew,
                                             warp: mod_adds.warp,
-                                            warp_lfo_rate: v.mod_param_hold.warp.rate,
-                                            warp_lfo_depth: v.mod_param_hold.warp.depth,
-                                            warp_lfo_skew: v.mod_param_hold.warp.skew,
+                                            warp_lfo_rate: mod_adds.mod_params.warp.rate,
+                                            warp_lfo_depth: mod_adds.mod_params.warp.depth,
+                                            warp_lfo_skew: mod_adds.mod_params.warp.skew,
                                         },
                                         wavetable_kernel,
                                     ),
@@ -7742,6 +7781,7 @@ mod tests {
                 reversed: false,
                 nudge_secs: 0.0,
                 cut: None,
+                stack_cut: None,
             });
             event
         }

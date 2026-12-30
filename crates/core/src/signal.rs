@@ -19,6 +19,8 @@ use crate::{NumberSignal, OrderedMap, Pattern, Value, signal, signal_static};
 use rustel_fraction::Fraction;
 use std::sync::{Arc, OnceLock};
 
+mod smooth;
+
 fn saw_body(time: Fraction, _: &OrderedMap) -> f64 {
     time.to_f64().rem_euclid(1.0)
 }
@@ -509,6 +511,18 @@ pub fn isquare2() -> Pattern {
 pub fn time() -> Pattern {
     static PAT: OnceLock<Pattern> = OnceLock::new();
     PAT.get_or_init(|| signal_static(time_body)).clone()
+}
+
+/// Duration of the query span in seconds at its current tempo.
+pub fn seconds_per() -> Pattern {
+    static PAT: OnceLock<Pattern> = OnceLock::new();
+    PAT.get_or_init(|| {
+        crate::state_signal(|state| {
+            let cps = state.cps().and_then(Value::as_f64).unwrap_or(0.5);
+            Value::F64(state.span.duration().to_f64() / cps)
+        })
+    })
+    .clone()
 }
 
 /// Rises from zero to one over one cycle, then stays at one.

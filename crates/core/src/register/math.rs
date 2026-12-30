@@ -7,6 +7,20 @@
 use super::{Registry, add, arg_number};
 use crate::combinators as c;
 
+const SMOOTH: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "smooth",
+    synonyms: &[],
+    summary: "Slide between numbers or notes.",
+    description: "Read the value along a straight line to the next event. Before a rest the value stays constant. Give both ends as a pair such as 0:8 to draw a ramp inside one event. Use seg to sample the result.",
+    params: &[],
+    examples: &["note(smooth(\"c3 g3\").seg(16))", "n(\"0:8\".smooth().seg(8)).scale('C:major')"],
+    tags: &["generators"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+}
+.linked();
+
 const ROUND: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "round",
     synonyms: &[],
@@ -196,6 +210,15 @@ const RANGE2: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
 
 pub(super) fn register(r: &mut Registry) {
     // -- math ---------------------------------------------------------------
+    add(
+        r,
+        &["smooth"],
+        SMOOTH,
+        1,
+        false,
+        crate::native_combinator!(|_args, pat| pat.smooth()),
+    );
+
     add(
         r,
         &["round"],

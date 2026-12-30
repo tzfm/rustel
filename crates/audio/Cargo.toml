@@ -17,6 +17,7 @@ device-audio = ["dep:cpal", "cpal/pulseaudio", "dep:audio_thread_priority", "dep
 test-support = []
 
 [dependencies]
+libm = "0.2.16"
 rustel-kabel = { path = "../kabel" }
 # Partitioned FFT convolution for the generated-IR room reverb.
 # Plans and scratch are allocated at generation time on the producer side; the

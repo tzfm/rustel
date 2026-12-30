@@ -483,6 +483,22 @@ pub(super) fn install<'js>(
             .map_err(|error| error.to_string())?;
     }
 
+    let duration = rustel_core::signal::seconds_per();
+    let seconds = new_wrapper(ctx, NativePatternWrapper::plain(duration.clone()))
+        .map_err(|error| error.to_string())?;
+    for name in ["secondsPer", "sper"] {
+        globals
+            .set(name, seconds.clone())
+            .map_err(|error| error.to_string())?;
+        record_builtin_global(
+            ctx,
+            name,
+            seconds.clone().into_value(),
+            BuiltinGlobal::Signal(duration.clone()),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+
     let hush_method = Function::new(ctx.clone(), hush).map_err(|error| error.to_string())?;
     define_method(proto, "hush", hush_method.clone())?;
     record_builtin_method(ctx, "hush", hush_method.into_value(), BuiltinMethod::Hush)

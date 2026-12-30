@@ -933,6 +933,12 @@ fn hap_tempo(value: &Value) -> Option<f64> {
         .filter(|cps| cps.is_finite() && *cps > 0.0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TempoTie {
+    Last,
+    Highest,
+}
+
 /// Put haps in onset order, and a tempo change first among the onsets of
 /// one cycle, so each onset is timed at the tempo in force at it. The sort
 /// is stable.
@@ -2140,6 +2146,18 @@ impl Scheduler {
         self.tick_with_max_span_cycles(clock, MAX_TICK_SPAN_CYCLES)
     }
 
+    /// Strudel's audio export takes the highest simultaneous `cps` before
+    /// scheduling any onset at that cycle. Playback keeps score order.
+    pub fn tick_for_export(&mut self, clock: &dyn Clock) -> TickStatus {
+        let status = self.tick_with_max_span_cycles_inner(
+            clock,
+            MAX_TICK_SPAN_CYCLES,
+            TempoTie::Highest,
+            None,
+        );
+        self.settle_takeover(status)
+    }
+
     /// Profile one ordinary tick without changing its query-span policy.
     pub fn tick_profiled(
         &mut self,
@@ -2157,7 +2175,8 @@ impl Scheduler {
         clock: &dyn Clock,
         max_span_cycles: f64,
     ) -> TickStatus {
-        let status = self.tick_with_max_span_cycles_inner(clock, max_span_cycles, None);
+        let status =
+            self.tick_with_max_span_cycles_inner(clock, max_span_cycles, TempoTie::Last, None);
         self.settle_takeover(status)
     }
 
@@ -2170,7 +2189,12 @@ impl Scheduler {
         profile: &mut SchedulerTickProfile,
     ) -> TickStatus {
         *profile = SchedulerTickProfile::default();
-        let status = self.tick_with_max_span_cycles_inner(clock, max_span_cycles, Some(profile));
+        let status = self.tick_with_max_span_cycles_inner(
+            clock,
+            max_span_cycles,
+            TempoTie::Last,
+            Some(profile),
+        );
         self.settle_takeover(status)
     }
 
@@ -2188,10 +2212,11 @@ impl Scheduler {
         &mut self,
         clock: &dyn Clock,
         max_span_cycles: f64,
+        tie: TempoTie,
         profile: Option<&mut SchedulerTickProfile>,
     ) -> TickStatus {
         self.tempo.advance(clock.now());
-        let status = self.fill(clock, max_span_cycles, true, profile);
+        let status = self.fill(clock, max_span_cycles, true, tie, profile);
         // A faster tempo leaves less time in the cycles a fill covered, and a
         // fill can end at a tempo change. Fill again until the horizon is
         // covered. The last fill takes each change left in its window.
@@ -2201,7 +2226,13 @@ impl Scheduler {
             && fills < MAX_FILLS_PER_TICK
         {
             fills += 1;
-            match self.fill(clock, max_span_cycles, fills < MAX_FILLS_PER_TICK, None) {
+            match self.fill(
+                clock,
+                max_span_cycles,
+                fills < MAX_FILLS_PER_TICK,
+                tie,
+                None,
+            ) {
                 TickStatus::Filled | TickStatus::HorizonFull => {}
                 other => return other,
             }
@@ -2218,6 +2249,7 @@ impl Scheduler {
         clock: &dyn Clock,
         max_span_cycles: f64,
         one_tempo: bool,
+        tie: TempoTie,
         mut profile: Option<&mut SchedulerTickProfile>,
     ) -> TickStatus {
         if self.transport.is_stopped() {
@@ -2339,7 +2371,7 @@ impl Scheduler {
                     let next_cycle = begin.next_sam();
                     let to_next = next_cycle.sub(begin).to_f64();
                     if end > next_cycle && to_next >= 0.001 {
-                        return self.fill(clock, to_next, one_tempo, profile);
+                        return self.fill(clock, to_next, one_tempo, tie, profile);
                     }
                     self.queried_to = next_cycle;
                     self.last_fill_time = now;
@@ -2437,8 +2469,12 @@ impl Scheduler {
                     if change.is_some_and(|change| change < onset) {
                         break;
                     }
-                    // The last tempo on a cycle plays from there.
-                    if let Some(cps) = together.iter().rev().find_map(sets_tempo)
+                    let mut tempos = together.iter().filter_map(sets_tempo);
+                    let cps = match tie {
+                        TempoTie::Last => tempos.next_back(),
+                        TempoTie::Highest => tempos.reduce(f64::max),
+                    };
+                    if let Some(cps) = cps
                         && self.tempo.change_at(onset, cps)
                     {
                         change = Some(onset);
@@ -2461,6 +2497,7 @@ impl Scheduler {
         let mut position = 0usize;
         {
             let mut pending = haps.drain(..);
+            let mut export_checkpoint = None;
             while let Some(hap) = pending.next() {
                 let at = position;
                 position += 1;
@@ -2494,7 +2531,20 @@ impl Scheduler {
                     unprocessed_begin = Some(event_begin);
                     break;
                 }
-                if has_tempo && let Some(cps) = sets_tempo(&hap) {
+                if has_tempo
+                    && export_checkpoint != Some(event_begin)
+                    && let Some(mut cps) = sets_tempo(&hap)
+                {
+                    if tie == TempoTie::Highest {
+                        // Look ahead once per onset, keeping voice order intact.
+                        export_checkpoint = Some(event_begin);
+                        cps = pending
+                            .as_slice()
+                            .iter()
+                            .take_while(|other| other.part().begin == event_begin)
+                            .filter_map(sets_tempo)
+                            .fold(cps, f64::max);
+                    }
                     tempo_changed |= self.tempo.change_at(event_begin, cps);
                 }
                 show_scratch.clear();

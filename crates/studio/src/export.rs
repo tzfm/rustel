@@ -26,7 +26,7 @@ use unicode_width::UnicodeWidthStr;
 use super::prebake::{self, PrebakeScope};
 use super::theme::Theme;
 use rustel_runtime::samples::{GlobalSource, SampleLibrary, ScoreSampleAccess};
-use rustel_runtime::{MP3_EXPORT, RenderFormat, Session, SessionConfig};
+use rustel_runtime::{MP3_EXPORT, RenderFormat, Session, SessionConfig, WavExport};
 use rustel_transpiler::Language;
 
 /// The ceiling a silence-ended export can run to.
@@ -78,9 +78,8 @@ impl ExportFormat {
 pub struct ExportSettings {
     pub length: Length,
     pub format: ExportFormat,
-    /// Writes a `<name> stems` folder beside the bounce instead of the one
-    /// file, so it needs the wav format; the sheet keeps the two in step.
-    pub stems: bool,
+    /// Stems and multichannel output both select WAV.
+    pub layout: WavExport,
     pub limiter_enabled: bool,
     /// Snapshot of the mixer, kept even when bypassed so the export can enable it.
     pub limiter: rustel_audio::RenderLimiter,
@@ -91,7 +90,7 @@ impl Default for ExportSettings {
         Self {
             length: Length::Cycles(16.0),
             format: ExportFormat::Wav,
-            stems: false,
+            layout: WavExport::Stereo,
             limiter_enabled: false,
             limiter: rustel_audio::RenderLimiter {
                 settings: rustel_audio::LimiterSettings {
@@ -105,6 +104,10 @@ impl Default for ExportSettings {
 }
 
 impl ExportSettings {
+    fn can_limit(&self) -> bool {
+        self.format.is_audio() && self.layout != WavExport::Multichannel
+    }
+
     pub fn extension(&self) -> &'static str {
         self.format.extension()
     }
@@ -139,7 +142,7 @@ pub enum Field {
     Second,
     Format,
     Limiter,
-    Stems,
+    Layout,
     /// The `to` line: the path itself, typed.
     Target,
 }
@@ -151,8 +154,8 @@ impl Field {
             (Self::First, true) => Self::Second,
             (Self::First, false) | (Self::Second, _) => Self::Format,
             (Self::Format, _) => Self::Limiter,
-            (Self::Limiter, _) => Self::Stems,
-            (Self::Stems, _) => Self::Target,
+            (Self::Limiter, _) => Self::Layout,
+            (Self::Layout, _) => Self::Target,
             (Self::Target, _) => Self::Length,
         }
     }
@@ -165,8 +168,8 @@ impl Field {
             (Self::Format, true) => Self::Second,
             (Self::Format, false) => Self::First,
             (Self::Limiter, _) => Self::Format,
-            (Self::Stems, _) => Self::Limiter,
-            (Self::Target, _) => Self::Stems,
+            (Self::Layout, _) => Self::Limiter,
+            (Self::Target, _) => Self::Layout,
         }
     }
 }
@@ -188,8 +191,7 @@ pub struct SheetLayout {
     pub midi: Rect,
     pub limiter_off: Rect,
     pub limiter_on: Rect,
-    pub stems_off: Rect,
-    pub stems_on: Rect,
+    pub layouts: [(Rect, WavExport, &'static str); 3],
     pub target: Rect,
 }
 
@@ -200,7 +202,7 @@ pub enum Hit {
     Number(Field),
     Format(ExportFormat),
     Limiter { enabled: bool },
-    Stems { on: bool },
+    Layout(WavExport),
     Target,
 }
 
@@ -283,7 +285,7 @@ impl ExportSheet {
     pub(crate) fn space_changes_a_choice(&self) -> bool {
         matches!(
             self.field,
-            Field::Length | Field::Format | Field::Limiter | Field::Stems
+            Field::Length | Field::Format | Field::Limiter | Field::Layout
         )
     }
 
@@ -307,14 +309,11 @@ impl ExportSheet {
         }
     }
 
-    /// Stems need the wav format, so the pair moves together: stems on
-    /// takes the format back to wav, and another format turns stems off.
-    fn set_stems(&mut self, stems: bool) {
-        self.settings.stems = stems;
-        if stems && self.settings.format != ExportFormat::Wav {
-            self.settings.format = ExportFormat::Wav;
-            self.retarget();
+    fn choose_layout(&mut self, layout: WavExport) {
+        if layout != WavExport::Stereo || self.settings.format == ExportFormat::Midi {
+            self.choose_format(ExportFormat::Wav);
         }
+        self.settings.layout = layout;
     }
 
     fn choose_format(&mut self, format: ExportFormat) {
@@ -329,7 +328,7 @@ impl ExportSheet {
         if self.settings.format != format {
             self.settings.format = format;
             if format != ExportFormat::Wav {
-                self.settings.stems = false;
+                self.settings.layout = WavExport::Stereo;
             }
             self.retarget();
         }
@@ -372,15 +371,14 @@ impl ExportSheet {
                 self.choose_format(format);
             }
             Hit::Target => self.field = Field::Target,
-            Hit::Limiter { enabled } => {
+            Hit::Limiter { enabled } if self.settings.can_limit() => {
                 self.field = Field::Limiter;
-                if self.settings.format.is_audio() {
-                    self.settings.limiter_enabled = enabled;
-                }
+                self.settings.limiter_enabled = enabled;
             }
-            Hit::Stems { on } => {
-                self.field = Field::Stems;
-                self.set_stems(on);
+            Hit::Limiter { .. } => {}
+            Hit::Layout(layout) => {
+                self.field = Field::Layout;
+                self.choose_layout(layout);
             }
         }
     }
@@ -393,6 +391,13 @@ impl ExportSheet {
         } else {
             self.field.next(self.silence())
         };
+        if self.field == Field::Limiter && !self.settings.can_limit() {
+            self.field = if backwards {
+                Field::Format
+            } else {
+                Field::Layout
+            };
+        }
     }
 
     /// ←/→: select the choice in that direction, or nudge a number.
@@ -434,11 +439,21 @@ impl ExportSheet {
                 self.choose_format(next);
             }
             Field::Limiter => {
-                if self.settings.format.is_audio() {
+                if self.settings.can_limit() {
                     self.settings.limiter_enabled = direction > 0;
                 }
             }
-            Field::Stems => self.set_stems(direction > 0),
+            Field::Layout => {
+                let next = match (self.settings.layout, direction > 0) {
+                    (WavExport::Stereo, true) | (WavExport::Multichannel, false) => {
+                        WavExport::Stems
+                    }
+                    (WavExport::Stems, true) => WavExport::Multichannel,
+                    (WavExport::Stems, false) => WavExport::Stereo,
+                    (current, _) => current,
+                };
+                self.choose_layout(next);
+            }
             Field::First => match &mut self.settings.length {
                 Length::Cycles(cycles) => {
                     *cycles = (*cycles
@@ -483,13 +498,17 @@ impl ExportSheet {
                 self.choose_format(next);
             }
             Field::Limiter => {
-                if self.settings.format.is_audio() {
+                if self.settings.can_limit() {
                     self.settings.limiter_enabled = !self.settings.limiter_enabled;
                 }
             }
-            Field::Stems => {
-                let stems = !self.settings.stems;
-                self.set_stems(stems);
+            Field::Layout => {
+                let next = match self.settings.layout {
+                    WavExport::Stereo => WavExport::Stems,
+                    WavExport::Stems => WavExport::Multichannel,
+                    WavExport::Multichannel => WavExport::Stereo,
+                };
+                self.choose_layout(next);
             }
             Field::First | Field::Second | Field::Target => {}
         }
@@ -566,14 +585,7 @@ impl ExportSheet {
             KeyCode::Left => self.step(-1),
             KeyCode::Right => self.step(1),
             KeyCode::Backspace => self.backspace(),
-            KeyCode::Char(' ')
-                if matches!(
-                    self.field,
-                    Field::Length | Field::Format | Field::Limiter | Field::Stems
-                ) =>
-            {
-                self.toggle_choice()
-            }
+            KeyCode::Char(' ') if self.space_changes_a_choice() => self.toggle_choice(),
             KeyCode::Char(character) => self.type_char(character),
             _ => {}
         }
@@ -594,7 +606,7 @@ impl ExportSheet {
         if self.path_typed {
             return Ok(self.target.clone().into());
         }
-        ExportTarget::reserve(&self.target, self.settings.stems)
+        ExportTarget::reserve(&self.target, self.settings.layout == WavExport::Stems)
     }
 
     fn number_text(&self, field: Field) -> String {
@@ -872,7 +884,7 @@ impl ExportJob {
             // against, and a refusal it means to report becomes a crash.
             .stack_size(rustel_runtime::QUERY_WORKER_STACK_BYTES)
             .spawn(move || {
-                let outcome = destination.write(settings.stems, |path| {
+                let outcome = destination.write(settings.layout == WavExport::Stems, |path| {
                     render(
                         &score,
                         settings,
@@ -889,7 +901,7 @@ impl ExportJob {
             target,
             started: Instant::now(),
             format: settings.format,
-            stems: settings.stems,
+            stems: settings.layout == WavExport::Stems,
             open_ended: settings.format.is_audio()
                 && matches!(settings.length, Length::UntilSilence { .. }),
             receiver,
@@ -1030,8 +1042,10 @@ fn render(
         session.restore_csound_snapshot(&score.csound);
     }
     if audio {
-        session.set_export_limiter(settings.limiter_enabled.then_some(settings.limiter));
-        session.set_stems_export(settings.stems);
+        session.set_export_limiter(
+            (settings.can_limit() && settings.limiter_enabled).then_some(settings.limiter),
+        );
+        session.set_wav_export(settings.layout);
         // The render does not care what the CLI would print. A library that
         // cannot be reached leaves the synths sounding, and the export fails
         // on each sample it lacks.
@@ -1112,7 +1126,7 @@ fn render(
         // no faster, and a peak per slice is all it shows.
         let slice_frames = (rate as usize / 16).max(1);
         let mut slice_peak = 0.0f32;
-        let mut slice_seen = 0usize;
+        let mut next_slice = slice_frames;
         let mut observer = |tick: rustel_audio::RenderTick<'_>| {
             progress
                 .frames_written
@@ -1124,8 +1138,8 @@ fn render(
                 .block
                 .iter()
                 .fold(slice_peak, |peak, sample| peak.max(sample.abs()));
-            slice_seen += tick.block.len() / 2;
-            if slice_seen >= slice_frames {
+            // The slice spans the same time for stereo and wider WAVs.
+            if tick.frames_written >= next_slice {
                 if let Ok(mut peaks) = progress.peaks.try_lock() {
                     if peaks.len() >= SCOPE_COLUMNS {
                         peaks.pop_front();
@@ -1133,7 +1147,7 @@ fn render(
                     peaks.push_back(slice_peak);
                 }
                 slice_peak = 0.0;
-                slice_seen = 0;
+                next_slice += slice_frames;
             }
         };
         session
@@ -1248,15 +1262,34 @@ impl ExportSheetView<'_> {
             &radio(sheet.settings.format == ExportFormat::Midi, "midi"),
         );
         let y = panel.y + 4;
-        let limiter_off = span(x + 9, y, &radio(!sheet.settings.limiter_enabled, "off"));
-        let limiter_on = span(
-            limiter_off.right() + 3,
-            y,
-            &radio(sheet.settings.limiter_enabled, "on"),
-        );
+        let (limiter_off, limiter_on) = if sheet.settings.can_limit() {
+            let off = span(x + 9, y, &radio(!sheet.settings.limiter_enabled, "off"));
+            let on = span(
+                off.right() + 3,
+                y,
+                &radio(sheet.settings.limiter_enabled, "on"),
+            );
+            (off, on)
+        } else {
+            (Rect::default(), Rect::default())
+        };
         let y = panel.y + 5;
-        let stems_off = span(x + 9, y, &radio(!sheet.settings.stems, "off"));
-        let stems_on = span(stems_off.right() + 3, y, &radio(sheet.settings.stems, "on"));
+        let mut left = x + 9;
+        let multi = if right - left >= 35 {
+            "multichannel"
+        } else {
+            "multi"
+        };
+        let layouts = [
+            (WavExport::Stereo, "stereo"),
+            (WavExport::Stems, "stems"),
+            (WavExport::Multichannel, multi),
+        ]
+        .map(|(mode, text)| {
+            let rect = span(left, y, &radio(sheet.settings.layout == mode, text));
+            left = rect.right() + 3;
+            (rect, mode, text)
+        });
         let target = Rect::new(x + 9, panel.y + 6, right.saturating_sub(x + 9), 1);
         Some(SheetLayout {
             panel,
@@ -1269,8 +1302,7 @@ impl ExportSheetView<'_> {
             midi,
             limiter_off,
             limiter_on,
-            stems_off,
-            stems_on,
+            layouts,
             target,
         })
     }
@@ -1297,10 +1329,9 @@ impl ExportSheetView<'_> {
             Some(Hit::Limiter { enabled: false })
         } else if on(layout.limiter_on) {
             Some(Hit::Limiter { enabled: true })
-        } else if on(layout.stems_off) {
-            Some(Hit::Stems { on: false })
-        } else if on(layout.stems_on) {
-            Some(Hit::Stems { on: true })
+        } else if let Some((_, mode, _)) = layout.layouts.into_iter().find(|(rect, _, _)| on(*rect))
+        {
+            Some(Hit::Layout(mode))
         } else if y == layout.target.y && x >= layout.panel.x && x < layout.panel.right() {
             // The whole row: a short path is still the line to type on.
             Some(Hit::Target)
@@ -1479,53 +1510,45 @@ impl Widget for ExportSheetView<'_> {
         );
         // master limiter, with the ceiling and character inherited from the mixer
         label(buffer, panel.y + 4, "limiter");
-        let active = sheet.field == Field::Limiter && sheet.settings.format.is_audio();
-        paint_radio(
-            buffer,
-            layout.limiter_off,
-            "off",
-            !sheet.settings.limiter_enabled,
-            active,
-        );
-        paint_radio(
-            buffer,
-            layout.limiter_on,
-            "on",
-            sheet.settings.limiter_enabled,
-            active,
-        );
-        let details_x = layout.limiter_on.right() + 3;
-        let limiter = sheet.settings.limiter;
-        buffer.set_stringn(
-            details_x,
-            panel.y + 4,
-            format!(
-                "{} dB · {}{}",
-                trim_number(f64::from(limiter.settings.threshold_db)),
-                limiter.settings.character.key(),
-                if limiter.makeup { " · makeup" } else { "" }
-            ),
-            usize::from(panel.right().saturating_sub(2).saturating_sub(details_x)),
-            Style::default().fg(theme.muted),
-        );
-        // stems: one wav a sounding orbit, beside the bounce
-        label(buffer, panel.y + 5, "stems  ");
-        let active = sheet.field == Field::Stems;
-        paint_radio(
-            buffer,
-            layout.stems_off,
-            "off",
-            !sheet.settings.stems,
-            active,
-        );
-        paint_radio(buffer, layout.stems_on, "on", sheet.settings.stems, active);
+        if sheet.settings.can_limit() {
+            let active = sheet.field == Field::Limiter;
+            let enabled = sheet.settings.limiter_enabled;
+            paint_radio(buffer, layout.limiter_off, "off", !enabled, active);
+            paint_radio(buffer, layout.limiter_on, "on", enabled, active);
+            let details_x = layout.limiter_on.right() + 3;
+            let limiter = sheet.settings.limiter;
+            buffer.set_stringn(
+                details_x,
+                panel.y + 4,
+                format!(
+                    "{} dB · {}{}",
+                    trim_number(f64::from(limiter.settings.threshold_db)),
+                    limiter.settings.character.key(),
+                    if limiter.makeup { " · makeup" } else { "" }
+                ),
+                usize::from(panel.right().saturating_sub(2).saturating_sub(details_x)),
+                Style::default().fg(theme.muted),
+            );
+        } else {
+            buffer.set_string(
+                x + 9,
+                panel.y + 4,
+                "bypassed",
+                Style::default().fg(theme.muted),
+            );
+        }
+        label(buffer, panel.y + 5, "layout ");
+        for (rect, mode, text) in layout.layouts {
+            let selected = sheet.settings.format.is_audio() && sheet.settings.layout == mode;
+            paint_radio(buffer, rect, text, selected, sheet.field == Field::Layout);
+        }
         // The active field carries the same marker as the other sheets.
         let active_y = match sheet.field {
             Field::Length => panel.y + 1,
             Field::First | Field::Second => panel.y + 2,
             Field::Format => panel.y + 3,
             Field::Limiter => panel.y + 4,
-            Field::Stems => panel.y + 5,
+            Field::Layout => panel.y + 5,
             Field::Target => panel.y + 6,
         };
         buffer.set_string(
@@ -1624,8 +1647,8 @@ mod tests {
             directory.path(),
             0,
         );
-        for stems in [false, true] {
-            sheet.settings.stems = stems;
+        for mode in [WavExport::Stereo, WavExport::Stems] {
+            sheet.settings.layout = mode;
             let first = sheet.reserve_target().unwrap();
             let second = sheet.reserve_target().unwrap();
             let bounce = |target, score| {
@@ -1647,7 +1670,7 @@ mod tests {
             );
             let audio = |job: &ExportJob| {
                 await_outcome(job, Duration::from_secs(120)).unwrap();
-                let output = if stems {
+                let output = if mode == WavExport::Stems {
                     job.output().join("main.wav")
                 } else {
                     job.output()
@@ -1707,7 +1730,7 @@ mod tests {
         sheet.key(KeyCode::Tab, false);
         assert_eq!(sheet.field, Field::Limiter);
         sheet.key(KeyCode::Tab, false);
-        assert_eq!(sheet.field, Field::Stems);
+        assert_eq!(sheet.field, Field::Layout);
         sheet.key(KeyCode::Tab, false);
         assert_eq!(sheet.field, Field::Target, "the to line is a field too");
         sheet.key(KeyCode::Tab, false);
@@ -2009,10 +2032,11 @@ mod tests {
                 "no mp3 radio without the encoder"
             );
         }
-        let hit = ExportSheetView::hit(&sheet, area, layout.stems_on.x + 1, layout.stems_on.y);
-        assert_eq!(hit, Some(Hit::Stems { on: true }));
+        let (stems, _, _) = layout.layouts[1];
+        let hit = ExportSheetView::hit(&sheet, area, stems.x + 1, stems.y);
+        assert_eq!(hit, Some(Hit::Layout(WavExport::Stems)));
         sheet.click(hit.expect("hit"));
-        assert!(sheet.settings.stems);
+        assert_eq!(sheet.settings.layout, WavExport::Stems);
         assert_eq!(
             sheet.settings.format,
             ExportFormat::Wav,
@@ -2049,18 +2073,18 @@ mod tests {
             Path::new("exports"),
             0,
         );
-        sheet.field = Field::Stems;
+        sheet.field = Field::Layout;
         sheet.key(KeyCode::Char(' '), false);
-        assert!(sheet.settings.stems, "Space toggles the stems choice");
+        assert_eq!(sheet.settings.layout, WavExport::Stems);
         if MP3_EXPORT {
             sheet.field = Field::Format;
             sheet.key(KeyCode::Right, false);
             assert_eq!(sheet.settings.format, ExportFormat::Mp3);
-            assert!(!sheet.settings.stems, "mp3 turns stems off");
+            assert_eq!(sheet.settings.layout, WavExport::Stereo);
             assert!(sheet.target.to_string_lossy().ends_with(".mp3"));
-            sheet.field = Field::Stems;
+            sheet.field = Field::Layout;
             sheet.key(KeyCode::Right, false);
-            assert!(sheet.settings.stems);
+            assert_eq!(sheet.settings.layout, WavExport::Stems);
             assert_eq!(
                 sheet.settings.format,
                 ExportFormat::Wav,
@@ -2068,6 +2092,77 @@ mod tests {
             );
             assert!(sheet.target.to_string_lossy().ends_with(".wav"));
         }
+    }
+
+    #[test]
+    fn multichannel_layout_retargets_the_file_and_bypasses_the_limiter() {
+        let mut sheet = ExportSheet::open(
+            "drums".into(),
+            ExportSettings {
+                limiter_enabled: true,
+                ..ExportSettings::default()
+            },
+            Path::new("exports"),
+            0,
+        );
+        let target = sheet.target.clone();
+        for width in [44, 100] {
+            let area = Rect::new(0, 0, width, 20);
+            sheet.click(Hit::Format(ExportFormat::Midi));
+            assert_eq!(sheet.settings.layout, WavExport::Stereo);
+            let layout = ExportSheetView::layout(&sheet, area).expect("room");
+            let (rect, _, label) = layout.layouts[2];
+            assert_eq!(rect.width as usize, label.len() + 2);
+            let hit = ExportSheetView::hit(&sheet, area, rect.right() - 1, rect.y).expect("hit");
+            sheet.click(hit);
+            assert_eq!(sheet.settings.format, ExportFormat::Wav);
+            assert_eq!(sheet.settings.layout, WavExport::Multichannel);
+            assert_eq!(sheet.target, target);
+            assert!(!sheet.settings.can_limit());
+            let layout = ExportSheetView::layout(&sheet, area).expect("room");
+            assert_eq!(layout.limiter_on, Rect::default());
+            sheet.key(KeyCode::Right, false);
+            assert_eq!(sheet.settings.layout, WavExport::Multichannel);
+            sheet.key(KeyCode::Char(' '), false);
+            assert_eq!(sheet.settings.layout, WavExport::Stereo);
+            assert!(sheet.settings.can_limit() && sheet.settings.limiter_enabled);
+            sheet.key(KeyCode::Right, false);
+            sheet.key(KeyCode::Right, false);
+            assert_eq!(sheet.settings.layout, WavExport::Multichannel);
+        }
+    }
+
+    #[test]
+    fn multichannel_bounce_writes_one_file_and_times_the_scope_in_frames() {
+        let directory = tempfile::tempdir().expect("exports");
+        let sheet = ExportSheet::open(
+            "keys".into(),
+            ExportSettings {
+                length: Length::Cycles(0.125),
+                layout: WavExport::Multichannel,
+                ..ExportSettings::default()
+            },
+            directory.path(),
+            0,
+        );
+        let job = ExportJob::start(
+            sheet.scene_name.clone(),
+            plain_score("s('sine').orbit(3)"),
+            sheet.settings,
+            SessionConfig::default(),
+            sheet.reserve_target().expect("target"),
+        )
+        .expect("job");
+        assert_eq!(
+            await_outcome(&job, Duration::from_secs(120)).expect("bounce"),
+            0.25
+        );
+        assert_eq!(job.output(), sheet.target);
+        let wav = std::fs::read(&sheet.target).expect("one WAV");
+        assert_eq!(&wav[22..24], &6u16.to_le_bytes());
+        let peaks = job.glance().peaks;
+        // Only the last two channels sound. Four 1/16 s peaks cover the bounce.
+        assert_eq!(peaks.iter().filter(|&&peak| peak > 0.0).count(), 4);
     }
 
     #[test]
@@ -2106,7 +2201,7 @@ mod tests {
         sheet.target = PathBuf::from("/tmp/bounces/take.final");
         sheet.key(KeyCode::Left, false);
         assert_eq!(sheet.target, PathBuf::from("/tmp/bounces/take.final"));
-        // Tab wraps back to the top through the limiter, stems and to lines.
+        // Tab wraps back to the top through the limiter, layout and to lines.
         while sheet.field != Field::Length {
             sheet.key(KeyCode::Tab, false);
         }
@@ -2666,7 +2761,11 @@ mod tests {
             let settings = ExportSettings {
                 length: Length::Cycles(1.0),
                 format: ExportFormat::Wav,
-                stems,
+                layout: if stems {
+                    WavExport::Stems
+                } else {
+                    WavExport::Stereo
+                },
                 ..ExportSettings::default()
             };
             let score = plain_score(source);

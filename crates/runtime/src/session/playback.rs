@@ -1,6 +1,14 @@
 //! Finite playback and offline rendering of scores and recorded sessions.
 
 use super::*;
+use crate::render::{WavExport, WavLayout};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayWindow {
+    Start,
+    Continue,
+    AudioExport,
+}
 
 impl Session {
     /// Schedule via `VirtualClock` for `duration_secs` of wall time.
@@ -18,7 +26,7 @@ impl Session {
         duration_secs: f64,
         query_js_budget: Duration,
     ) -> Result<PlayReport, RuntimeError> {
-        self.play_window(0.0, duration_secs, query_js_budget, true, None)
+        self.play_window(0.0, duration_secs, query_js_budget, PlayWindow::Start, None)
     }
 
     /// Schedule a window starting at `start_secs`, optionally re-anchoring the
@@ -30,25 +38,19 @@ impl Session {
     ///
     /// `finish` ends the window early with the onsets collected so far, as a
     /// Stop of the transport does.
-    pub(crate) fn play_window(
+    fn play_window(
         &mut self,
         start_secs: f64,
         duration_secs: f64,
         query_js_budget: Duration,
-        reanchor: bool,
+        window: PlayWindow,
         finish: Option<&AtomicBool>,
     ) -> Result<PlayReport, RuntimeError> {
         self.with_panic_recovery(start_secs, |session| {
             session.panic_is_query.set(true);
             #[cfg(any(test, feature = "test-support"))]
             session.panic_if_injected(SessionPanicPoint::Query);
-            session.play_window_guarded(
-                start_secs,
-                duration_secs,
-                query_js_budget,
-                reanchor,
-                finish,
-            )
+            session.play_window_guarded(start_secs, duration_secs, query_js_budget, window, finish)
         })
     }
 
@@ -61,9 +63,10 @@ impl Session {
         start_secs: f64,
         mut duration_secs: f64,
         query_js_budget: Duration,
-        reanchor: bool,
+        window: PlayWindow,
         finish: Option<&AtomicBool>,
     ) -> Result<PlayReport, RuntimeError> {
+        let reanchor = window != PlayWindow::Continue;
         // A bounce of cycles is given only a first guess at its length, which
         // a fast tempo lane can bring under the cap.
         let end_cycle = self.render_cycles.filter(|_| reanchor);
@@ -157,6 +160,10 @@ impl Session {
         // `drain_due` stays outside: it only filters the event queue,
         // never queries a pattern and never enters JavaScript, so it needs no
         // host, no query stack and no frame.
+        let schedule = match window {
+            PlayWindow::AudioExport => Scheduler::tick_for_export,
+            PlayWindow::Start | PlayWindow::Continue => Scheduler::tick,
+        };
         let tick = |scheduler: &mut Scheduler,
                     clock: &VirtualClock|
          -> Result<rustel_scheduler::TickStatus, RuntimeError> {
@@ -166,13 +173,13 @@ impl Session {
                 rustel_core::with_cancellation(cancellation, || {
                     if needs_host {
                         js.with_active_scope_cancellable(query_js_budget, cancellation, || {
-                            scheduler.tick(clock)
+                            schedule(scheduler, clock)
                         })
                         .map_err(RuntimeError::from)
                     } else {
                         // Pure graphs need no JavaScript host, but long native
                         // queries still inherit the cancellation scope.
-                        Ok(scheduler.tick(clock))
+                        Ok(schedule(scheduler, clock))
                     }
                 })
             })
@@ -865,7 +872,8 @@ impl Session {
             if window <= 0.0 {
                 continue;
             }
-            let report = self.play_window(*at, window, QUERY_JS_CPU_BUDGET, false, None)?;
+            let report =
+                self.play_window(*at, window, QUERY_JS_CPU_BUDGET, PlayWindow::Continue, None)?;
             query_threw = query_threw.or(report.query_threw);
             onsets.append(&mut held);
             held = report.onsets;
@@ -942,7 +950,7 @@ impl Session {
                     session.config.dsp_dispatch,
                     session.max_polyphony(),
                     Some(&csound),
-                    false,
+                    WavLayout::Stereo,
                     &session.render_stop(None),
                 )
                 .and_then(|(bytes, refused, lines)| {
@@ -975,7 +983,7 @@ impl Session {
                     Some(&csound),
                     // A set bounce writes no stems: the folder layout is the
                     // single score export's.
-                    false,
+                    WavLayout::Stereo,
                     &session.render_stop(None),
                 )
             }
@@ -1052,7 +1060,16 @@ impl Session {
     /// `main.wav` plus one WAV a sounding orbit, tapped before the export
     /// limiter. A format other than a scalar WAV refuses the render.
     pub fn set_stems_export(&mut self, stems: bool) {
-        self.stems_export = stems;
+        self.wav_export = if stems {
+            WavExport::Stems
+        } else {
+            WavExport::Stereo
+        };
+    }
+
+    /// Select the orbit layout for the next WAV exports.
+    pub fn set_wav_export(&mut self, export: WavExport) {
+        self.wav_export = export;
     }
 
     pub fn stop_export_when_silent(&mut self, floor: f32, hold: std::time::Duration) {
@@ -1231,18 +1248,22 @@ impl Session {
         if format == RenderFormat::ScalarMp3 {
             crate::render::ensure_mp3_available()?;
         }
-        if self.stems_export
+        if self.wav_export != WavExport::Stereo
             && !matches!(format, RenderFormat::ScalarWav | RenderFormat::ScalarF32Wav)
         {
             return Err(RuntimeError::Message(
-                "stems are written for a scalar WAV export, not another format".into(),
+                "stems and multichannel output require a scalar WAV export".into(),
             ));
         }
         // Only the chords of this bounce are its to report.
         let _ = rustel_core::voicings::take_unknown_chords();
         let stop = self.render_stop(finish);
         let finish = stop.finish.as_deref();
-        let play = self.play_window(0.0, duration_secs, QUERY_JS_CPU_BUDGET, true, finish);
+        let window = match format {
+            RenderFormat::OnsetJson | RenderFormat::Midi => PlayWindow::Start,
+            _ => PlayWindow::AudioExport,
+        };
+        let play = self.play_window(0.0, duration_secs, QUERY_JS_CPU_BUDGET, window, finish);
         let unknown_chords: Vec<String> = rustel_core::voicings::take_unknown_chords()
             .into_iter()
             .map(|chord| format!("cannot voice chord \"{chord}\" - it is silent"))
@@ -1272,6 +1293,11 @@ impl Session {
             self.require_csound_for(&play.onsets)?;
             self.ensure_default_samples_for_onsets(&play.onsets);
         }
+        let layout = match self.wav_export {
+            WavExport::Stereo => WavLayout::Stereo,
+            WavExport::Stems => WavLayout::Stems,
+            WavExport::Multichannel => WavLayout::multichannel(&play.onsets),
+        };
         // `--until-silence` ends the file early, so the requested duration is
         // a ceiling rather than a fact. Report what is actually on disk. The
         // scheduler stopped at the length; the audio may run on into the
@@ -1351,7 +1377,7 @@ impl Session {
                     Some(session.csound()),
                     // The staged WAV feeds the mp3 encoder; stems are refused
                     // for mp3 before this point.
-                    false,
+                    WavLayout::Stereo,
                     &stop,
                 )
                 .map_err(render_error);
@@ -1392,7 +1418,7 @@ impl Session {
                     session.config.dsp_dispatch,
                     session.max_polyphony(),
                     Some(session.csound()),
-                    session.stems_export,
+                    layout,
                     &stop,
                 )
                 .map(|(bytes, refused, lines)| ((Some(bytes), lines), refused))
@@ -1420,6 +1446,10 @@ impl Session {
         })?;
         let ((written_bytes, plugin_lines), voices_refused) = rendered;
         self.log_sample_failures();
+        let channels = match layout {
+            WavLayout::Multichannel(n) => n,
+            _ => self.config.channels,
+        };
         let file_frames = written_bytes.map(|bytes| {
             // Only the float WAV stores 4-byte samples. The mp3 stage is a
             // 16-bit WAV.
@@ -1428,7 +1458,7 @@ impl Session {
             } else {
                 2
             };
-            (bytes / (usize::from(self.config.channels.max(1)) * sample_bytes)) as u64
+            (bytes / (usize::from(channels.max(1)) * sample_bytes)) as u64
         });
         let file_secs = file_frames.map_or(duration_secs, |frames| frames as f64 / f64::from(rate));
         Ok(RenderReport {
@@ -1444,7 +1474,7 @@ impl Session {
             channels: if format == RenderFormat::Midi {
                 0
             } else {
-                self.config.channels
+                channels
             },
             format: match format {
                 RenderFormat::Wav => "wav-silent-pcm".into(),
@@ -1454,7 +1484,7 @@ impl Session {
                 RenderFormat::ScalarMp3 => "mp3-scalar-320k".into(),
                 RenderFormat::Midi => "midi".into(),
             },
-            path: if self.stems_export {
+            path: if layout == WavLayout::Stems {
                 rustel_audio::stems_folder(out_path)
                     .join("main.wav")
                     .display()
@@ -1471,12 +1501,12 @@ impl Session {
             },
             device_audio: "not-requested".into(),
             note: match format {
-                RenderFormat::ScalarWav if self.stems_export => {
+                RenderFormat::ScalarWav if layout == WavLayout::Stems => {
                     "Deterministic scalar PCM render, with a stem per sounding orbit beside it."
                         .into()
                 }
                 RenderFormat::ScalarWav => "Deterministic scalar PCM render.".into(),
-                RenderFormat::ScalarF32Wav if self.stems_export => {
+                RenderFormat::ScalarF32Wav if layout == WavLayout::Stems => {
                     "Deterministic scalar render, 32-bit float and unclamped, with a stem per \
                      sounding orbit beside it."
                         .into()
@@ -1677,6 +1707,30 @@ mod tests {
 
         use super::*;
         use crate::session::test_support::{quiet_session, warnings};
+
+        #[test]
+        fn wav_uses_the_highest_simultaneous_cps_but_playback_uses_the_last() {
+            let folder = tempfile::tempdir().expect("temp dir");
+            let path = folder.path().join("tempo.wav");
+            for read_tempo in ["", ".cpm(60)"] {
+                let mut session = quiet_session(&format!(
+                    r#"$: cps("<0.75>").gain(0)
+$: cps("<2>").gain(0)
+$: cps("<1>").gain(0)
+$: s("sine*2"){read_tempo}"#
+                ));
+                session.set_render_cycles(Some(1.0));
+                session
+                    .render(2.0, &path, RenderFormat::ScalarWav)
+                    .expect("render");
+                let pcm = crate::render::read_pcm16_stereo_wav(&path).expect("WAV");
+                // Half a second, two channels.
+                assert_eq!(pcm.len(), session.config.sample_rate as usize);
+
+                session.play(0.125).expect("play");
+                assert_eq!(session.time_at_cycle(Fraction::ONE), 1.0);
+            }
+        }
 
         /// A throw raised only by the window's LAST tick has no next iteration to
         /// take it, so only the take after the loop reports it. Without that take
@@ -1909,7 +1963,13 @@ mod tests {
             let mut session = quiet_session(r#"$: s("bd*4").filterValues(x => log(x))"#);
             let seconds = 2.0 / session.cps();
             let report = session
-                .play_window(0.0, seconds, QUERY_JS_CPU_BUDGET, false, None)
+                .play_window(
+                    0.0,
+                    seconds,
+                    QUERY_JS_CPU_BUDGET,
+                    PlayWindow::Continue,
+                    None,
+                )
                 .expect("offline window");
             assert_eq!(
                 report.query_threw, None,
@@ -2022,7 +2082,7 @@ mod tests {
             session.scheduler.rebase_anchor(10.0, 0.25);
             let generation = session.generation();
             let report = session
-                .play_window(10.0, 0.3, QUERY_JS_CPU_BUDGET, false, None)
+                .play_window(10.0, 0.3, QUERY_JS_CPU_BUDGET, PlayWindow::Continue, None)
                 .expect("continuous window");
             assert_eq!(report.generation, generation);
             assert_eq!(session.generation(), generation);
@@ -2316,6 +2376,48 @@ mod stems_export_tests {
         s("bd").orbit(1),
         note("c3").s("sawtooth").orbit(2).gain(0.25),
     )"#;
+
+    #[test]
+    fn multichannel_wav_keeps_empty_outputs_and_routes_both_sides() {
+        let directory = tempfile::tempdir().unwrap();
+        let out = directory.path().join("orbits.wav");
+        let mut session = quiet_session(
+            r#"stack(
+            note("c3").orbit(2),
+            note("c4").orbit(4).channels("1:2:7:8")
+        )"#,
+        );
+        session.set_wav_export(WavExport::Multichannel);
+        let report = session
+            .render(0.1, &out, RenderFormat::ScalarF32Wav)
+            .unwrap();
+        assert_eq!(report.channels, 8);
+        assert_eq!(report.duration_secs, 0.1);
+        let file = std::fs::read(&out).unwrap();
+        assert_eq!(&file[22..24], &8u16.to_le_bytes());
+        assert_eq!(file.len() - 44, report.sample_rate as usize / 10 * 8 * 4);
+        let mut peaks = [0.0_f32; 8];
+        for frame in file[44..].as_chunks::<32>().0 {
+            for (peak, bytes) in peaks.iter_mut().zip(frame.as_chunks::<4>().0) {
+                *peak = peak.max(f32::from_le_bytes(*bytes).abs());
+            }
+        }
+        assert_eq!(
+            peaks.map(|peak| peak > 0.0),
+            [true, true, true, true, false, false, true, true]
+        );
+
+        assert_eq!(&peaks[..2], &peaks[6..]);
+        for score in ["silence", r#"note("c3").orbit(0)"#] {
+            session.evaluate(score).unwrap();
+            let report = session.render(0.1, &out, RenderFormat::ScalarWav).unwrap();
+            assert_eq!(report.channels, 2);
+            assert_eq!(
+                std::fs::metadata(&out).unwrap().len(),
+                44 + u64::from(report.sample_rate) / 10 * 4
+            );
+        }
+    }
 
     /// A stems bounce writes its main file inside the stems folder, one wav
     /// a sounding orbit beside it, and the report says where the main went.

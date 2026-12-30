@@ -1087,10 +1087,7 @@ pub struct Session {
     export_fader: Vec<(f64, f32)>,
     /// Tick resolution and meter for a MIDI file render.
     midi_export_options: rustel_smf::SmfOptions,
-    /// Whether a scalar WAV export also writes a `<name> stems` folder beside
-    /// the file: `main.wav` plus one WAV a sounding orbit. See
-    /// [`Self::set_stems_export`].
-    stems_export: bool,
+    wav_export: crate::render::WavExport,
     /// The input-channel warnings already said for this score and this
     /// input: a silent voice on `in:1` is news once, not once a window.
     input_warnings_reported: std::collections::BTreeSet<String>,
@@ -1464,7 +1461,7 @@ impl Session {
             export_limiter: None,
             export_fader: Vec::new(),
             midi_export_options: rustel_smf::SmfOptions::default(),
-            stems_export: false,
+            wav_export: crate::render::WavExport::Stereo,
             input_warnings_reported: std::collections::BTreeSet::new(),
             refusals_reported: std::collections::BTreeSet::new(),
             plugin_lines_reported: std::collections::BTreeSet::new(),

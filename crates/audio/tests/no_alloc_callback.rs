@@ -1137,6 +1137,7 @@ fn bundled_sample_is_preloaded_and_processed_without_callback_allocation() {
         // Cut-group registration runs on the audio thread; the tripwire
         // proves the registry never grows there.
         cut: Some(1.0),
+        stack_cut: Some(1.0),
     };
     assert!(
         backend.try_note_prepared(
@@ -1433,6 +1434,7 @@ fn live_ring_preserves_the_complete_oscillator_control_bundle() {
         bus: None,
         busgain: 1.0,
         channels: None,
+        extra_channels: Default::default(),
         waveform: Waveform::Square,
         envelope: Envelope {
             attack_secs: 0.001,
@@ -2365,6 +2367,7 @@ fn continuous_insert_param_modulation_has_no_callback_allocation() {
         },
         frequency_hz: 2.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth: 0.5,
         dcoffset: 0.0,
         skew: 0.5,

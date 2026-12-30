@@ -4419,6 +4419,7 @@ dependencies = [
  "audio_thread_priority",
  "cpal",
  "libc",
+ "libm",
  "rustel-kabel",
  "rustfft",
  "serde",

@@ -94,6 +94,8 @@ impl DeclaredIn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinKind {
     Inner,
+    /// Keep a fixed grid even when the pulse count or rotation varies.
+    Euclid,
     Outer,
     Mix,
     /// `stepRegister`'s default. `expand`/`extend` are declared with it, so
@@ -342,6 +344,8 @@ pub enum FunctionArgument {
     /// A predicate the body asks about each hap or time, as in `filter`. A
     /// predicate has no pure view, so the body's pure view cannot run it.
     Predicate,
+    /// A callback that selects a source step by index and step count.
+    Step,
 }
 
 /// The place of a registration's transformer among its leading arguments, and
@@ -741,6 +745,14 @@ impl Registration {
         let inner = inner.retaining_callbacks(retained);
         match self.join {
             JoinKind::Inner => inner.inner_join(),
+            JoinKind::Euclid => {
+                let steps = args
+                    .get(1)
+                    .and_then(Pattern::as_pure)
+                    .and_then(|v| crate::util::parse_numeral(&v).ok())
+                    .and_then(|n| Fraction::from_f64(n.abs()));
+                inner.inner_join().with_steps(steps)
+            }
             JoinKind::Outer => inner.outer_join(),
             JoinKind::Mix => inner.mix_join(),
             JoinKind::Step => inner.step_join(),
@@ -1155,6 +1167,26 @@ pub(super) fn add_step(
     preserve_steps: bool,
     func: CombinatorFn,
 ) {
+    add_joined(
+        r,
+        names,
+        reference,
+        arity,
+        preserve_steps,
+        JoinKind::Step,
+        func,
+    );
+}
+
+fn add_joined(
+    r: &mut Registry,
+    names: &[&str],
+    reference: crate::reference::ReferenceEntry,
+    arity: usize,
+    preserve_steps: bool,
+    join: JoinKind,
+    func: CombinatorFn,
+) {
     r.register(Registration {
         names: names.iter().map(|n| Arc::from(*n)).collect(),
         reference,
@@ -1163,7 +1195,7 @@ pub(super) fn add_step(
         arity,
         patternify: true,
         preserve_steps,
-        join: JoinKind::Step,
+        join,
         func,
     });
 }

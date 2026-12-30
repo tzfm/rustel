@@ -5,6 +5,10 @@
 - Play a continuous [KabelSalat graph](docs/kabelsalat.md) in a `.kabel` file or a `kabelsalat` tag in Strudel. Graphs can read MIDI and the Studio pointer.
 - Drag tabs and pane titles to place scores. Press Ctrl+F10 to arrange panes or use View > Resize pane.
 - Host, join or leave a shared session from File > Collab. These commands moved from Scene.
+- Play a Goa kick with `s("goabd")`. Use `scut` to stop a sample chord when the next one starts. FM routes accept long names such as `fmi21`. Nested LFOs change smoothly.
+- Use `smooth` to slide between notes and `secondsPer` to read event length. Reorder steps with `withStep` or `fairShare`. Shift them with `stepearly` and `steplate`.
+- Swing keeps notes that cross a cycle. Euclidean rhythms keep their step count. In mini notation, `(4)` means `.seg(4)`.
+- Export up to 32 channels in one WAV. Select multichannel in Studio or use `rustel export --multichannel`.
 
 ## v0.1.14
 

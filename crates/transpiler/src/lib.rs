@@ -98,7 +98,7 @@ pub struct ParseOutput {
     /// The printed program as a plain score, when the caller asked for it
     /// and the program is one. See [`TranspileOutput::program`].
     pub program: Option<ScoreProgram<'static>>,
-    /// Static names published by score-level `register(...)` calls.
+    /// Static names published by `register` and `stepRegister`.
     pub registrations: RegistrationHints,
     /// What the program can write on the surface compiled callbacks read.
     pub surface_writes: SurfaceWrites,
@@ -134,21 +134,17 @@ impl LineMap {
     }
 }
 
-/// Facts about score-level `register(...)` calls which a host can know without
-/// executing the score. Dynamic names deliberately remain a flag: callers
-/// must not reject a later method merely because its runtime name could not be
-/// proven statically.
+/// Facts about `register` and `stepRegister` available without running the score.
+/// The dynamic flag lets callers accept methods whose names depend on runtime values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RegistrationHints {
     pub names: Vec<String>,
     pub has_dynamic_names: bool,
-    /// Earliest byte offset of a `register(...)` or `setFunction(...)` call
+    /// Earliest byte offset of a registration or `setFunction` call
     /// whose name could not be resolved statically.
     pub first_dynamic_offset: Option<usize>,
-    /// A bare final `register(...)` evaluates to its curried function (or, for
-    /// an array of names, an object), not a Pattern. Live editors use this to
-    /// distinguish a valid definition-only buffer from an accidental scalar
-    /// score.
+    /// A final registration returns a function or an object of functions.
+    /// Live editors can accept a score with only definitions.
     pub final_expression_is_registration: bool,
 }
 
@@ -2064,8 +2060,7 @@ pub struct TopLevelDeclaration {
 ///
 /// Only what survives one persistent realm counts: assignments to
 /// `globalThis`/`window`, methods hung on `Pattern.prototype`, and
-/// `register(...)` names. A declaration is not one of them, which is exactly
-/// why they are reported separately.
+/// names from `register` or `stepRegister`. Declarations are reported separately.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SetupDefinitions {
     /// Names a later score can call.
@@ -2808,6 +2803,11 @@ fn static_template_value<'a, 'b>(template: &'b TemplateLiteral<'a>) -> Option<&'
     template.quasis[0].value.cooked.map(|value| value.as_str())
 }
 
+/// Both score functions install named methods on the Pattern prototype.
+fn is_register_name(name: &str) -> bool {
+    matches!(name, "register" | "stepRegister")
+}
+
 struct RegistrationCollector<'s> {
     scoping: &'s Scoping,
     aliases: HashSet<SymbolId>,
@@ -2831,11 +2831,11 @@ impl RegistrationCollector<'_> {
                     .and_then(|id| self.scoping.get_reference(id).symbol_id());
                 match symbol {
                     Some(symbol) => self.aliases.contains(&symbol),
-                    None => identifier.name == "register",
+                    None => is_register_name(identifier.name.as_str()),
                 }
             }
             expression => expression.as_member_expression().is_some_and(|member| {
-                member.static_property_name() == Some("register")
+                member.static_property_name().is_some_and(is_register_name)
                     && matches!(member.object().get_inner_expression(), Expression::Identifier(id)
                         if matches!(id.name.as_str(), "window" | "globalThis" | "rustelScope")
                             && id.reference_id.get().is_some_and(|reference|
@@ -6068,6 +6068,17 @@ mod tests {
             registration_hints("setCpm(120 / 4)\nregister(['left', 'right'], (pat) => pat)");
         assert_eq!(final_registration.names, ["left", "right"]);
         assert!(final_registration.final_expression_is_registration);
+
+        let stepped = registration_hints(
+            "const step = window.stepRegister; step('walk', callback); stepRegister('hop', callback)",
+        );
+        assert_eq!(stepped.names, ["walk", "hop"]);
+        assert!(stepped.final_expression_is_registration);
+        assert!(
+            registration_hints("((stepRegister) => stepRegister('local', f))(fn)")
+                .names
+                .is_empty()
+        );
 
         let unrelated = registration_hints("plugin.register('notThePatternRegistry', callback)");
         assert!(unrelated.names.is_empty());

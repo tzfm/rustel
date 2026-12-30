@@ -234,6 +234,7 @@ fn native_event(event: &FixtureEvent, sample_rate: u32) -> OnsetEvent {
         bus: None,
         busgain: 1.0,
         channels: None,
+        extra_channels: Default::default(),
         waveform: if is_sample {
             Waveform::Sine
         } else {
@@ -347,6 +348,7 @@ fn native_event(event: &FixtureEvent, sample_rate: u32) -> OnsetEvent {
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         })
     } else {
         onset

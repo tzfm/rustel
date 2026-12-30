@@ -86,6 +86,37 @@ impl RegistrationSeal {
     }
 }
 
+/// Keep duration signals numeric until a score callback needs Fraction methods.
+#[derive(Trace, JsLifetime)]
+struct DurationMapper<'js> {
+    callback: Function<'js>,
+}
+
+impl_callable_js_class!(DurationMapper<'js>, "DurationMapper", |this, params| {
+    let ctx = params.ctx();
+    let callback = this.borrow().callback.clone();
+    let seconds = params
+        .arg(0)
+        .and_then(|v| v.as_number())
+        .and_then(Fraction::from_f64)
+        .ok_or_else(|| rquickjs::Exception::throw_range(ctx, "invalid duration"))?;
+    let duration = crate::fraction::fraction_value(ctx, seconds)?;
+    let prototype = duration
+        .as_object()
+        .and_then(rquickjs::Object::get_prototype);
+    let result: rquickjs::Value = callback.call((duration,))?;
+    // Only a Fraction result is a duration. Other objects keep their identity.
+    if prototype.is_some()
+        && result.as_object().and_then(rquickjs::Object::get_prototype) == prototype
+    {
+        return Ok(rquickjs::Value::new_number(
+            ctx.clone(),
+            js_util::to_number(ctx, result)?,
+        ));
+    }
+    Ok(result)
+});
+
 fn install_value_methods<'js>(ctx: &Ctx<'js>, proto: &rquickjs::Object<'js>) -> Result<(), String> {
     let with_value = Function::new(
         ctx.clone(),
@@ -95,14 +126,23 @@ fn install_value_methods<'js>(ctx: &Ctx<'js>, proto: &rquickjs::Object<'js>) -> 
             }
             let receiver = pattern_with_own_steps(&ctx, &this.0)?;
             let mut sidecars = vec![Sidecar::of(&this.0.borrow())];
-            let Some(callable) = callback.0.as_ref().and_then(rquickjs::Value::as_function) else {
+            let Some(callable) = callback.0.and_then(rquickjs::Value::into_function) else {
                 return derive_wrapper(
                     ctx,
                     rustel_core::query_error_pattern("func is not a function"),
                     &sidecars,
                 );
             };
-            let (id, sidecar) = bridge_callable(&ctx, callable.clone())?;
+            let callable = if receiver.shares_node(&rustel_core::signal::seconds_per()) {
+                let mapper = DurationMapper { callback: callable };
+                rquickjs::Class::instance(ctx.clone(), mapper)?
+                    .into_value()
+                    .into_function()
+                    .expect("a callable class is a function")
+            } else {
+                callable
+            };
+            let (id, sidecar) = bridge_callable(&ctx, callable)?;
             sidecars.push(sidecar);
             derive_wrapper(ctx, receiver.fmap_js(id), &sidecars)
         }),

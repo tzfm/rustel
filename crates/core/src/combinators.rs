@@ -28,6 +28,10 @@ use crate::value::Value;
 use rustel_fraction::Fraction;
 use std::cmp::Ordering;
 
+mod step_order;
+pub use step_order::with_step_by;
+pub(crate) use step_order::{fair_share, step_shift, with_step};
+
 fn host_memory_refusal<P: PatOps>() -> P {
     P::pat_query_limit(crate::QueryLimit::HostMemory)
 }
@@ -465,18 +469,25 @@ pub fn beat<P: PatOps>(pat: &P, t: Fraction, div: Fraction) -> P {
 
 /// Delays the second half of each of `n` slices by `swing / 2`.
 ///
-/// The offset goes through an inner join over a two-step pattern - a plain
-/// `late` would delay everything, not just the second half of each slice.
+/// Shift the second query window with its notes. Otherwise a note delayed
+/// past the slice boundary disappears from both slices.
 pub fn swing_by<P: PatOps>(pat: &P, swing: Fraction, n: Fraction) -> P {
+    let Some(delay) = swing.checked_div(Fraction::int(2)) else {
+        return native_fraction_refusal("swingBy");
+    };
     let source_steps = pat.pat_steps();
     let slowed = pat.slow(n);
-    let offsets = P::pat_fastcat(vec![
-        P::pat_pure(Value::F64(0.0)),
-        P::pat_pure(Value::F64(swing.div(Fraction::int(2)).to_f64())),
-    ]);
-    let shifted = offsets.inner_bind(move |v| {
-        let offset = crate::register::value_to_fraction(v).unwrap_or(Fraction::ZERO);
-        slowed.late(offset)
+    let first = P::pat_fastcat(vec![P::pat_pure(Value::Bool(false)), P::pat_silence()]);
+    let second = P::pat_fastcat(vec![P::pat_silence(), P::pat_pure(Value::Bool(true))]).late(delay);
+    let delayed = slowed.late(delay);
+    let shifted = P::pat_stack(vec![first, second]).inner_bind(move |v| {
+        // Each window owns a handle to one of the two prebuilt patterns.
+        let source = if matches!(v, Value::Bool(true)) {
+            &delayed
+        } else {
+            &slowed
+        };
+        source.clone()
     });
     let result = shifted.fast(n);
     if n == Fraction::ZERO {
@@ -1293,7 +1304,7 @@ pub fn euclidish<P: PatOps>(pat: &P, pulses: i32, steps: i32, by: Fraction) -> P
         Err(_) => return P::pat_query_error("euclidish mask is invalid".into()),
     };
     if pulses == 0 {
-        return P::pat_silence();
+        return P::pat_silence().set_steps(Some(Fraction::from(steps)));
     }
     let from_positions: Vec<usize> = from
         .iter()
@@ -1320,6 +1331,7 @@ pub fn euclidish<P: PatOps>(pat: &P, pulses: i32, steps: i32, by: Fraction) -> P
         arcs.push(P::pat_pure(Value::Bool(true)).compress(begin, end));
     }
     compose(pat, &P::pat_stack(arcs), ComposeOp::KeepIf, Alignment::Out)
+        .set_steps(Some(steps_fraction))
 }
 
 pub fn as_controls<P: PatOps>(pat: &P, mapping: &Value) -> P {
@@ -2000,6 +2012,10 @@ pub fn time_cat<P: PatOps>(items: &[(Fraction, P)]) -> P {
 
 /// Structures a pattern with a step width that can expand to an integer grid.
 pub fn euclid_with_steps<P: PatOps>(pat: &P, pulses: i32, steps: f64, rotation: i32) -> P {
+    euclid_mask(pat, pulses, steps, rotation).set_steps(Fraction::from_f64(steps.abs()))
+}
+
+fn euclid_mask<P: PatOps>(pat: &P, pulses: i32, steps: f64, rotation: i32) -> P {
     if pulses == 0 || steps == 0.0 {
         return P::pat_silence();
     }
@@ -2073,7 +2089,7 @@ pub fn bjork<P: PatOps>(pat: &P, value: &Value) -> P {
     let rotation = util::parse_numeral(&items[2])
         .map(|n| n as i32)
         .unwrap_or(0);
-    euclid_with_steps(pat, pulses, steps, rotation)
+    euclid_mask(pat, pulses, steps, rotation)
 }
 
 /// Holds each Euclidean pulse until the next. Negative steps select the
@@ -2196,6 +2212,12 @@ pub fn sometimes_by_with(
 }
 
 pub fn sometimes_by<P: PatOps>(pat: &P, x: f64, f: Option<&FunctionRef>) -> P {
+    // Check the original pattern while the caller can still catch a throw.
+    // Each carrier will run the callback again on its own selected events.
+    // Pure transforms already run during construction in applied_halves.
+    if let Some(check) = f.filter(|func| !func.stands_for_every_application()) {
+        let _ = pat.apply_fn(check);
+    }
     let plain = degrade_by(pat, x);
     let transformed_base = undegrade_by(pat, 1.0 - x);
     applied_halves(x, plain, transformed_base, f)

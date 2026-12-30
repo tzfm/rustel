@@ -4,7 +4,7 @@
 //! https://strudel.cc, where an entry carries upstream's words; entries this
 //! port wrote itself say so in their own words.
 
-use super::{Registry, add, arg_count, arg_number, arg_time, timed};
+use super::{JoinKind, Registry, add, add_joined, arg_count, arg_number, arg_time, timed};
 use crate::Value;
 use crate::combinators as c;
 
@@ -168,12 +168,13 @@ const EUCLIDISH: crate::reference::ReferenceEntry = crate::reference::ReferenceE
 
 pub(super) fn register(r: &mut Registry) {
     // -- euclidean rhythms ---------------------------------------------------
-    add(
+    add_joined(
         r,
         &["euclid"],
         EUCLID,
         3,
         false,
+        JoinKind::Euclid,
         crate::native_combinator!(|args, pat| timed("euclid", || Ok(c::euclid_with_steps(
             &pat,
             arg_count(args, 0)? as i32,
@@ -182,12 +183,13 @@ pub(super) fn register(r: &mut Registry) {
         )))),
     );
 
-    add(
+    add_joined(
         r,
         &["euclidRot", "euclidrot"],
         EUCLID_ROT,
         4,
         false,
+        JoinKind::Euclid,
         crate::native_combinator!(|args, pat| timed("euclidRot", || Ok(c::euclid_with_steps(
             &pat,
             arg_count(args, 0)? as i32,
@@ -213,12 +215,13 @@ pub(super) fn register(r: &mut Registry) {
         })),
     );
 
-    add(
+    add_joined(
         r,
         &["euclidLegato"],
         EUCLID_LEGATO,
         3,
         false,
+        JoinKind::Euclid,
         crate::native_combinator!(
             |args, pat| timed("euclidLegato", || Ok(c::euclid_with_steps(
                 &pat,
@@ -229,12 +232,13 @@ pub(super) fn register(r: &mut Registry) {
         ),
     );
 
-    add(
+    add_joined(
         r,
         &["euclidLegatoRot"],
         EUCLID_LEGATO_ROT,
         4,
         false,
+        JoinKind::Euclid,
         crate::native_combinator!(|args, pat| timed("euclidLegatoRot", || Ok(
             c::euclid_with_steps(
                 &pat,
@@ -245,12 +249,13 @@ pub(super) fn register(r: &mut Registry) {
         ))),
     );
 
-    add(
+    add_joined(
         r,
         &["euclidish", "eish"],
         EUCLIDISH,
         4,
         false,
+        JoinKind::Euclid,
         crate::native_combinator!(|args, pat| timed("euclidish", || Ok(c::euclidish(
             &pat,
             arg_count(args, 0)? as i32,

@@ -482,10 +482,12 @@ impl<'s> FileConstants<'s> {
         match expression.get_inner_expression() {
             Expression::Identifier(identifier) => match resolved_symbol(self.scoping, identifier) {
                 Some(symbol) => self.register_aliases.contains(&symbol),
-                None => identifier.name == "register",
+                None => crate::is_register_name(identifier.name.as_str()),
             },
             expr => expr.as_member_expression().is_some_and(|member| {
-                member.static_property_name() == Some("register")
+                member
+                    .static_property_name()
+                    .is_some_and(crate::is_register_name)
                     && is_shared_global_expr(member.object(), self.scoping)
             }),
         }
@@ -1529,6 +1531,11 @@ $: s('bd').gain(double(1) + triple(1) + factor)
         let bundled = bundle_score_with_prebakes(score, &[prebake]);
         assert_eq!(bundled.included_statements, 1);
         assert!(bundled.source.contains("register('swell'"));
+
+        let steps = "stepRegister('swell', (amt, pat) => pat.gain(amt))";
+        let bundled = bundle_score_with_prebakes(score, &[steps]);
+        assert_eq!(bundled.included_statements, 1);
+        assert!(bundled.source.contains(steps));
 
         // An unterminated arrow/object expression before a parenthesized score
         // statement gets a protective semicolon so JS ASI cannot merge them.

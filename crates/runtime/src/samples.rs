@@ -2927,7 +2927,7 @@ pub(crate) mod wait_tests {
                 dispatch,
                 128,
                 None,
-                false,
+                crate::render::WavLayout::Stereo,
                 stop,
             )
             .map(|_| ()),

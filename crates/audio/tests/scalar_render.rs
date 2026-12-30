@@ -50,6 +50,7 @@ fn controls(waveform: Waveform, pan: Option<f32>) -> OscillatorControls {
         bus: None,
         busgain: 1.0,
         channels: None,
+        extra_channels: Default::default(),
         waveform,
         envelope: Envelope {
             attack_secs: 0.001,
@@ -535,6 +536,7 @@ fn events_without_a_voice_do_not_spend_the_voice_ceiling() {
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         })
     };
     let muted = || {
@@ -550,6 +552,7 @@ fn events_without_a_voice_do_not_spend_the_voice_ceiling() {
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         })
     };
     for voiceless in [missing, muted] {
@@ -585,6 +588,7 @@ fn a_looped_sample_is_silent_while_its_step_is_longer_than_the_loop() {
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         });
         render_pcm(&mut ScalarBackend::new(), 48_000, 9_600, &[event]).expect("render")
     };
@@ -635,6 +639,7 @@ fn an_infinite_step_on_a_looped_sample_stays_finite() {
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         });
     let pcm = render_pcm(&mut ScalarBackend::new(), 48_000, 9_600, &[event]).expect("render");
     assert!(
@@ -1075,6 +1080,7 @@ fn supersaw_source_modulation_keeps_using_dynamic_lane_values() {
             target,
             frequency_hz: 0.0,
             phase0: 0.25,
+            time_secs: 0.0,
             depth: 0.2,
             dcoffset: 0.0,
             skew: 0.5,
@@ -1460,6 +1466,7 @@ fn lfo_modulator_sweeps_the_filter_after_the_first_quantum() {
         target: ModTarget::LowpassFreq,
         frequency_hz: 4.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth: 1_600.0,
         dcoffset: -0.5,
         skew: 0.5,
@@ -1499,6 +1506,7 @@ fn held_lfo(
         target,
         frequency_hz: 0.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth,
         dcoffset,
         skew: 0.5,
@@ -1510,6 +1518,51 @@ fn held_lfo(
         filter: None,
         id: None,
     }
+}
+
+#[test]
+fn nested_lfos_set_the_starting_phase_and_change_depth_within_each_quantum() {
+    use rustel_audio::{ModTarget, ModulatorParam};
+    // One ramp per 128 frames. Sampling its first value alone would lose the sweep.
+    let mut ramp = held_lfo(ModTarget::Gain, 0.5, 0.0, 0.25, 1.0);
+    ramp.frequency_hz = 375.0;
+    let render = |lfos: &[rustel_audio::LfoMod]| {
+        let mut c = controls(Waveform::Sine, None);
+        for (slot, lfo) in c.lfos.iter_mut().zip(lfos) {
+            *slot = Some(*lfo);
+        }
+        let event = OnsetEvent::new(0, 440.0, 0.5, 0.2).with_controls(c);
+        render_pcm(&mut ScalarBackend::new(), 48_000, 1_024, &[event]).expect("render")
+    };
+    let direct = render(&[ramp]);
+    assert!(direct != render(&[]));
+    let mut level = held_lfo(ModTarget::Gain, 0.5, 1.0, 0.0, 1.0);
+    level.id = Some(0);
+    ramp.target = ModTarget::LfoParam(0, ModulatorParam::Depth);
+    assert!(direct == render(&[level, ramp]));
+
+    let mut middle = held_lfo(ramp.target, 0.0, 1.0, 0.0, 1.0);
+    middle.id = Some(1);
+    ramp.target = ModTarget::LfoParam(1, ModulatorParam::Depth);
+    assert!(direct == render(&[level, middle, ramp]));
+
+    // At 0.5 s a 3 Hz ramp with a quarter-cycle offset starts at 0.75.
+    // Adding 1 Hz on the first sample puts it at 0.25, just like a 4 Hz ramp.
+    let mut free = held_lfo(ModTarget::Gain, 0.5, 0.0, 0.25, 1.0);
+    free.id = Some(0);
+    free.frequency_hz = 3.0;
+    free.phase0 = 0.75;
+    free.time_secs = 0.5;
+    let rate_target = ModTarget::LfoParam(0, ModulatorParam::Rate);
+    let rate = held_lfo(rate_target, 3.0, 1.0, 1.0, 1.0);
+    let mut fixed = free;
+    fixed.frequency_hz = 4.0;
+    fixed.phase0 = 0.25;
+    assert!(render(&[free, rate]) == render(&[fixed]));
+
+    free.time_secs = 0.0;
+    free.phase0 = 0.25;
+    assert!(render(&[free, rate]) == render(&[fixed]));
 }
 
 /// A negative value under a fractional curve is NaN.
@@ -1791,6 +1844,7 @@ fn a_crush_modulator_sweeps_the_bitcrusher_but_only_when_crush_is_set() {
         target: ModTarget::Crush,
         frequency_hz: 4.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth: 6.0,
         dcoffset: -0.5,
         skew: 0.5,
@@ -1855,6 +1909,7 @@ fn a_coarse_modulator_holds_one_value_for_each_render_quantum() {
         target: ModTarget::Coarse,
         frequency_hz: 200.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth: 6.0,
         dcoffset: -0.5,
         skew: 0.5,
@@ -2029,6 +2084,7 @@ fn distortion_and_send_modulators_move_only_the_node_they_name() {
         target,
         frequency_hz: 4.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth: base * 0.5,
         dcoffset: -0.5,
         skew: 0.5,
@@ -2079,6 +2135,7 @@ fn a_vowel_modulator_moves_the_existing_formant_bank() {
         target: ModTarget::VowelFreq,
         frequency_hz: 3.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth: 1_000.0,
         dcoffset: -0.5,
         skew: 0.5,
@@ -2150,6 +2207,7 @@ fn pulse_width_lfo_rate_and_depth_modulators_move_that_lfo_only_when_built() {
         target,
         frequency_hz: 3.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth,
         dcoffset: -0.5,
         skew: 0.5,
@@ -2208,6 +2266,7 @@ fn a_delay_time_modulator_moves_the_orbit_echo() {
                 target: ModTarget::DelayTime,
                 frequency_hz: 3.0,
                 phase0: 0.0,
+                time_secs: 0.0,
                 depth: 0.04,
                 dcoffset: -0.5,
                 skew: 0.5,
@@ -2256,6 +2315,7 @@ fn a_delay_feedback_modulator_moves_later_orbit_echoes() {
                 target: ModTarget::DelayFeedback,
                 frequency_hz: 4.0,
                 phase0: 0.0,
+                time_secs: 0.0,
                 depth: 0.4,
                 dcoffset: -0.5,
                 skew: 0.5,
@@ -2764,6 +2824,7 @@ fn a_modulator_moves_the_shapers_of_a_stage_as_on_the_main_chain() {
                 target,
                 frequency_hz: 3.0,
                 phase0: 0.0,
+                time_secs: 0.0,
                 depth,
                 dcoffset: -0.5,
                 skew: 0.5,
@@ -2820,6 +2881,7 @@ fn fxi_aims_a_modulator_at_one_stage_and_not_another() {
             target: ModTarget::LowpassFreq,
             frequency_hz: 3.0,
             phase0: 0.0,
+            time_secs: 0.0,
             depth: 900.0,
             dcoffset: -0.5,
             skew: 0.5,
@@ -5435,6 +5497,7 @@ fn an_orbit_insert_processes_the_notes_that_ask_for_the_effect() {
         target,
         frequency_hz: 30.0,
         phase0: 0.0,
+        time_secs: 0.0,
         depth,
         dcoffset: -0.5,
         skew: 0.5,

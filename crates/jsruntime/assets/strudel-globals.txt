@@ -214,6 +214,7 @@ loadcsound
 logKey
 lt
 lte
+makeJoinedPatternFunction
 markcss
 maxPolyphony
 midicontrolMap
@@ -301,6 +302,7 @@ rotationX
 rotationY
 rotationZ
 scheduleAtTime
+secondsPer
 sequenceP
 setAudioContext
 setCpsFunc
@@ -330,6 +332,7 @@ soundAlias
 soundMap
 soundfontList
 speak
+sper
 squeezeBind
 stackBy
 stackCenter
@@ -339,12 +342,14 @@ stackRepeat
 stackRight
 startPresetNote
 steady
+stepRegister
 superdough
 superdoughTrigger
 supradoughsamples
 tables
 themeColors
 themes
+throwUnknownArgs
 tidal
 timeline
 toggleBlockComment

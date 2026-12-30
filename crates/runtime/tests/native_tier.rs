@@ -9,7 +9,7 @@
 //! graph holds the transformer's result: those two agree in what they play.
 
 use rustel_fraction::Fraction;
-use rustel_runtime::{Session, SessionConfig};
+use rustel_runtime::{ScoreEngine, Session, SessionConfig};
 use std::path::{Path, PathBuf};
 
 fn scores_under(folder: &Path, out: &mut Vec<PathBuf>) {
@@ -71,11 +71,15 @@ fn plays_as_javascript_plays_it(name: &str, source: &str) -> bool {
     // One session builds both, since a graph carries its session's
     // runtime settings.
     let mut session = Session::with_config(SessionConfig::default()).expect("a session");
-    if session.evaluate(source).is_err() || !session.evaluated_natively() {
+    if session.evaluate(source).is_err() || session.score_engine() != Some(ScoreEngine::Native) {
         return false;
     }
     let built = session.active_pattern_for_test().expect("a native graph");
     let (cps, played) = (session.cps(), answers(&session));
+    assert!(
+        !session.script_engine_started(),
+        "{name} started the script engine"
+    );
     session.set_native_tier(false);
     session
         .evaluate(source)
@@ -102,6 +106,28 @@ fn native_scores_play_as_javascript_plays_them() {
         })
         .count();
     assert!(native >= 1050, "only {native} corpus scores ran natively");
+}
+
+#[test]
+fn strudel_patterns_play_without_starting_the_script_engine() {
+    for score in [
+        r#"s("goabd*4").pcurve(.45)"#,
+        r#"s("[oh,cp] hh").scut(1)"#,
+        r#"note("c3").s("sine").fmi21(2)"#,
+        r#"s("hh*8").swing(4)"#,
+        r#"s("goabd(3,8)").pace(8)"#,
+        r#"s("hh(4)").stepearly(1).steplate(1)"#,
+        r#"note(smooth("c3 g3").seg(16))"#,
+        r#"s("bd hh").fairShare().fast(4)"#,
+        r#"note("f a [c d] e").decay(secondsPer).sustain(0)"#,
+        r#"setcps(2)
+note("c3 d3").release(sper.mul(2))"#,
+        r#"note("c3 d3 e3 g3").withStep(i => 3 - i)"#,
+        r#"s("[a b] c d").withStep(i => -1 - i)"#,
+        r#"withStep(i => i * 2 + 1, s("a b c d"))"#,
+    ] {
+        assert!(plays_as_javascript_plays_it(score, score), "{score}");
+    }
 }
 
 #[test]
@@ -149,11 +175,14 @@ fn a_distortion_shortcut_plays_as_javascript_plays_it() {
 /// native tier does not take.
 #[test]
 fn a_session_says_what_evaluated_its_score() {
-    use rustel_runtime::ScoreEngine;
     let mut session = Session::with_config(SessionConfig::default()).expect("a session");
     assert_eq!(session.score_engine(), None);
     let cases = [
         ("$: s(\"bd\")", ScoreEngine::Native),
+        (
+            r#"s("a b c d").withStep((i,n) => n.sub(1) - i)"#,
+            ScoreEngine::Script { line: Some(1) },
+        ),
         // An index is a form of JavaScript alone.
         (
             "$: s(\"bd\")\n$: s(\"hh\")\n  .gain([0.5][0])",

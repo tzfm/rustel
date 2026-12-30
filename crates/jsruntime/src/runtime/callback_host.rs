@@ -108,6 +108,20 @@ impl CallbackHost for JsRuntime {
         self.finish_bounded_query_host_call(out)
     }
 
+    fn call_step(&self, id: CallbackId, step: f64, steps: Fraction) -> Result<f64, String> {
+        let out = with_ctx(self, |ctx| {
+            Self::with_callback(&ctx, id, |function| {
+                let count = crate::fraction::fraction_value(&ctx, steps)
+                    .map_err(|error| describe_js_error(&ctx, error))?;
+                function
+                    .call::<_, rquickjs::Coerced<f64>>((step, count))
+                    .map(|index| index.0)
+                    .map_err(|error| describe_js_error(&ctx, error))
+            })
+        });
+        self.finish_bounded_query_host_call(out)
+    }
+
     fn call_ref(&self, id: CallbackId) -> Result<Pattern, String> {
         let out = with_ctx(self, |ctx| {
             Self::with_callback(&ctx, id, |function| {

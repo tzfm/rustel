@@ -40,6 +40,7 @@ impl<K> From<OscillatorControls<K>> for VoiceRenderControls {
             bus,
             busgain,
             channels: _,
+            extra_channels: _,
             envs,
             phaser,
             tremolo,
@@ -343,6 +344,19 @@ pub(super) fn nudged_start(nudge_secs: f32, onset_lead: f32, sample_rate: f64) -
     let start_offset = f64::from(nudge_secs) * sample_rate - f64::from(onset_lead);
     let delay = start_offset.ceil().max(0.0);
     (delay as u32, delay - start_offset)
+}
+
+impl StackCut {
+    pub(super) fn of<K>(event: &OnsetEvent<K>, sample_rate: u32) -> Option<Self> {
+        let sample = event.sample.as_ref()?;
+        let group = sample.stack_cut?;
+        let (nudge_frames, _) =
+            nudged_start(sample.nudge_secs, event.onset_lead, f64::from(sample_rate));
+        Some(Self {
+            group,
+            nudge_frames,
+        })
+    }
 }
 
 /// Where `begin()` starts reading, in frames.
@@ -1065,7 +1079,6 @@ impl ScalarBackend {
             position += controls.pos_env_amount * Self::envelope(t, duration_secs, env, gate);
         }
         if controls.lfo_depth != 0.0 {
-            // The LFO's own params are block-latched; `position` is a-rate.
             let rate = controls.lfo_rate + adds.lfo_rate;
             let depth = controls.lfo_depth + adds.lfo_depth;
             let skew = controls.lfo_skew + adds.lfo_skew;
@@ -1475,7 +1488,8 @@ impl ScalarBackend {
     /// after the note chokes the note in the same way: the frame of that fade
     /// comes back, for the activation to set on the voice of the note.
     /// `lead` is the output lead of the note. A group with no lead takes the
-    /// newest voice by id.
+    /// newest voice by id. A stack cut fades the whole preceding onset
+    /// instead, leaving samples on the same onset together.
     ///
     /// A voice with more lead than the note fades before the note starts.
     /// A note that waits passes the end of its block as `until`. The voice
@@ -1491,13 +1505,64 @@ impl ScalarBackend {
     ) -> Option<u64> {
         let cut = event
             .cut
-            .or_else(|| event.sample.and_then(|sample| sample.cut))?;
+            .or_else(|| event.sample.and_then(|sample| sample.cut));
+        let stack = StackCut::of(event, sample_rate);
+        if cut.is_none() && stack.is_none() {
+            return None;
+        }
+        let musical = event.controls.musical(event.onset_frame);
+        let fade = |voice: &mut Voice, at: u64| {
+            let cut_at = at.saturating_sub(u64::from(voice.lead));
+            if until.is_none_or(|until| cut_at < until) {
+                let cut_at = cut_at.max(frame);
+                let fade = voice
+                    .end
+                    .cut_from()
+                    .map_or(cut_at, |running| running.min(cut_at));
+                voice
+                    .end
+                    .cut(fade, CHOKE_TAIL_SECS, voice.start_frame, sample_rate);
+            }
+        };
+        let next_stack = stack.and_then(|stack| {
+            let same_group = |voice: &Voice| {
+                voice
+                    .stack_cut
+                    .is_some_and(|other| other.group == stack.group)
+            };
+            // Equal musical onsets form one chord, even across different nudges.
+            let previous = voices
+                .iter()
+                .filter(|voice| same_group(voice) && voice.musical <= musical)
+                .map(|voice| voice.musical)
+                .max();
+            if let Some(previous) = previous.filter(|at| *at < musical) {
+                let at = musical.saturating_add(u64::from(stack.nudge_frames));
+                for voice in voices
+                    .iter_mut()
+                    .filter(|v| same_group(v) && v.musical == previous)
+                {
+                    fade(voice, at);
+                }
+            }
+            if until.is_some() {
+                return None;
+            }
+            let next = voices
+                .iter()
+                .filter(|v| same_group(v) && v.musical > musical)
+                .min_by_key(|v| (v.musical, v.id))?;
+            let at = next
+                .musical
+                .saturating_add(u64::from(next.stack_cut?.nudge_frames));
+            Some(at.saturating_sub(u64::from(lead)).max(frame))
+        });
+        let Some(cut) = cut else { return next_stack };
         let nudge = event
             .sample
             .map(|sample| (f64::from(sample.nudge_secs) * f64::from(sample_rate)) as u64)
             .unwrap_or(0);
         let key = cut.to_bits();
-        let musical = event.controls.musical(event.onset_frame);
         let led = event.controls.lead > 0
             || lead > 0
             || voices
@@ -1514,19 +1579,7 @@ impl ScalarBackend {
                 .max_by_key(|voice| (voice.musical, voice.id)),
         };
         if let Some(previous) = previous {
-            let cut_at = musical
-                .saturating_add(nudge)
-                .saturating_sub(u64::from(previous.lead));
-            if until.is_none_or(|until| cut_at < until) {
-                let cut_at = cut_at.max(frame);
-                let fade = previous
-                    .end
-                    .cut_from()
-                    .map_or(cut_at, |running| running.min(cut_at));
-                previous
-                    .end
-                    .cut(fade, CHOKE_TAIL_SECS, previous.start_frame, sample_rate);
-            }
+            fade(previous, musical.saturating_add(nudge));
         }
         if until.is_some() {
             return None;
@@ -1534,8 +1587,9 @@ impl ScalarBackend {
         let next = voices
             .iter()
             .filter(|voice| led && voice.cut_group == Some(key) && voice.musical > musical)
-            .min_by_key(|voice| (voice.musical, voice.id))?;
-        Some(next.musical.saturating_sub(u64::from(lead)).max(frame))
+            .min_by_key(|voice| (voice.musical, voice.id))
+            .map(|v| v.musical.saturating_sub(u64::from(lead)).max(frame));
+        next.into_iter().chain(next_stack).min()
     }
 
     /// Takeover cut - the from-zero reload's (a rewind's) signature.
@@ -2171,6 +2225,7 @@ mod tests {
                     reversed: false,
                     nudge_secs: nudge,
                     cut: Some(1.0),
+                    stack_cut: None,
                 });
                 event
             };
@@ -2982,6 +3037,7 @@ mod tests {
                 reversed: false,
                 nudge_secs: 0.0,
                 cut: None,
+                stack_cut: None,
             });
             event
         }
@@ -3096,6 +3152,7 @@ mod tests {
                 reversed: false,
                 nudge_secs: 0.0,
                 cut: None,
+                stack_cut: None,
             });
             event
         }
@@ -3634,6 +3691,7 @@ mod tests {
             reversed: false,
             nudge_secs: 0.0,
             cut: None,
+            stack_cut: None,
         };
         let mut backend = ScalarBackend::prepared(48_000, 2).expect("backend");
         let decoded = DecodedSample::from_parts(48_000, 1, vec![0.5; 9_600]).expect("sample");

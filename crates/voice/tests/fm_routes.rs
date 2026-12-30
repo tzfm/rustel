@@ -95,14 +95,30 @@ fn every_fm_route_spelling_preserves_the_complete_descriptor() {
 }
 
 #[test]
-fn fm_diagonal_aliases_and_empty_amounts_do_not_create_routes() {
-    let routes = matrix_routes();
-    let mut aliases = input(&[]);
-    aliases["fmi1"] = json!("ignored");
-    for source in 1..=8 {
-        aliases[format!("fmi{source}{}", source - 1)] = json!("ignored");
+fn fm_diagonal_routes_prefer_the_short_name_even_at_zero() {
+    for route in matrix_routes().into_iter().filter(|r| r.mod_slot.is_some()) {
+        let short = route_key(route.source, route.target);
+        let long = format!("fmi{}{}", route.source, route.target);
+        let mut value = input(&[]);
+        value[&long] = json!(route.amount);
+        assert_eq!(resolve(&value), Ok(Some(expected(&[route]))), "{long}");
+        value[&short] = Value::Null;
+        assert_eq!(resolve(&value), Ok(Some(expected(&[route]))), "{long}");
+        value[&short] = json!(0);
+        assert_eq!(resolve(&value), Ok(None), "{short} overrides {long}");
+        value[&short] = json!(route.amount);
+        value[&long] = json!("ignored");
+        assert_eq!(resolve(&value), Ok(Some(expected(&[route]))), "{short}");
     }
-    assert_eq!(resolve(&aliases), Ok(None));
+}
+
+#[test]
+fn fm_empty_amounts_do_not_create_routes() {
+    let routes = matrix_routes();
+    assert_eq!(
+        resolve(&json!({ "s": "sine", "fmi1": "ignored" })),
+        Ok(None)
+    );
     for amount in [Value::Null, json!(0), json!(-0.0), json!(false)] {
         let mut value = input(&[]);
         for route in &routes {

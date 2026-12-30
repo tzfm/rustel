@@ -28,14 +28,14 @@ fn raw_signal_quartet_keeps_rng_lazy_callbacks_steps_tags_and_throw_cutoff() {
                        calls++;
                        return pat.add(1);
                      });
-                     check(calls === 0, `${rawName} callback was eager`);
+                     check(calls === 1, `${rawName} skipped the initial check`);
                      const first = result.query(state(0, 1));
-                     check(calls === 1 && first.length === 64
+                     check(calls === 2 && first.length === 64
                        && first.filter(hap => hap.value === 1).length
                          === transformed,
                        `${rawName} first-cycle discriminator`);
                      const second = result.query(state(1, 2));
-                     check(calls === 2 && second.length === 64,
+                     check(calls === 3 && second.length === 64,
                        `${rawName} crossing callback count`);
 
                      const source = pure(rawName).setSteps(11);
@@ -73,8 +73,8 @@ fn raw_signal_quartet_keeps_rng_lazy_callbacks_steps_tags_and_throw_cutoff() {
     let throwing = semantic_runtime(
         r#"(() => {
              globalThis.rawSignalThrowCalls = 0;
-             return pure('throw')._often(() => {
-               globalThis.rawSignalThrowCalls++;
+             return pure('throw')._often(p => {
+               if (++globalThis.rawSignalThrowCalls === 1) return p;
                throw new Error('raw signal callback sentinel');
              });
            })()"#,
@@ -84,7 +84,7 @@ fn raw_signal_quartet_keeps_rng_lazy_callbacks_steps_tags_and_throw_cutoff() {
         thrown.is_empty(),
         "query-time raw signal throw was not converted to silence"
     );
-    assert_eq!(throwing.get_number("rawSignalThrowCalls"), Some(1.0));
+    assert_eq!(throwing.get_number("rawSignalThrowCalls"), Some(2.0));
     assert_clean(&throwing, "raw signal first-throw cutoff");
     throwing.clear_active();
 
@@ -152,7 +152,7 @@ fn raw_signal_quartet_preserves_owners_prunes_transients_and_keeps_nested_accoun
            })()"#,
     );
     assert!(owned.active_needs_host(), "JS callback route lost its host");
-    assert_eq!(owned.get_number("rawSignalCallbackCalls"), Some(0.0));
+    assert_eq!(owned.get_number("rawSignalCallbackCalls"), Some(1.0));
     for _ in 0..3 {
         owned.run_gc();
     }
@@ -182,14 +182,14 @@ fn raw_signal_quartet_preserves_owners_prunes_transients_and_keeps_nested_accoun
         .into_iter()
         .map(|hap| hap.value.show())
         .collect::<Vec<_>>();
-    assert_eq!(owned.get_number("rawSignalCallbackCalls"), Some(1.0));
+    assert_eq!(owned.get_number("rawSignalCallbackCalls"), Some(2.0));
     assert!(
         first_values
             .iter()
             .any(|value| value.contains("raw-signal-value"))
     );
     query_active(&owned, Fraction::ONE, Fraction::int(2)).unwrap();
-    assert_eq!(owned.get_number("rawSignalCallbackCalls"), Some(2.0));
+    assert_eq!(owned.get_number("rawSignalCallbackCalls"), Some(3.0));
     assert_clean(&owned, "raw signal callback ownership");
     owned.clear_active();
 
@@ -257,15 +257,23 @@ fn raw_signal_quartet_preserves_owners_prunes_transients_and_keeps_nested_accoun
         "raw signal direct pool neutrality",
     );
 
+    // The initial check uses no stepwise work. Charge only the carrier
+    // callback so the assertions still measure the query's own limit.
+    let nested = |entries| {
+        format!(
+            r#"globalThis.checked = false;
+               pure('nested')._often(p => {{
+                 if (globalThis.checked) return gap({entries}).shrink(0);
+                 globalThis.checked = true;
+                 return p;
+               }})"#
+        )
+    };
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    assert_stepwise_exact(
-        &format!("pure('nested')._often(() => gap({limit}).shrink(0))"),
-        limit,
-        "raw signal nested exact accounting",
-    );
+    assert_stepwise_exact(&nested(limit), limit, "raw signal nested exact accounting");
 
     let over = assert_stepwise_shrink_refused(
-        &format!("pure('nested')._often(() => gap({}).shrink(0))", limit + 1),
+        &nested(limit + 1),
         limit + 1,
         "raw signal nested refusal attribution",
     );

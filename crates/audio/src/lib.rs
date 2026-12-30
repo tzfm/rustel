@@ -66,7 +66,7 @@ pub use backend::{
     AudioBackend, BYTEBEAT_EXPRESSIONS, BusMod, CompactKabelControls, CompressorControls,
     DelayControls, DuckControls, DuckTarget, EnvMod, Envelope, EnvelopeParam, FilterControls,
     FilterEnvelope, FilterLfoKind, FilterStages, FmControls, FmOperator, FmRoute, FmWave, FxStage,
-    GroupUpdate, KabelControls, LfoMod, MAX_BUSES, MAX_DUCK_TARGETS, MAX_FM_OPERATORS,
+    GoaBd, GroupUpdate, KabelControls, LfoMod, MAX_BUSES, MAX_DUCK_TARGETS, MAX_FM_OPERATORS,
     MAX_FM_ROUTES, MAX_FX_STAGES, MAX_VOICE_MODS, ModTarget, ModulatorParam, OnsetEvent,
     OscillatorControls, PartialsControls, PhaserControls, PitchEnvControls, PulseWidthLfoControls,
     ReverbControls, ShapeControls, StaticBiquad, SynthSource, TransientControls, TremoloControls,

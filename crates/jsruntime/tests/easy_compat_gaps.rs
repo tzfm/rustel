@@ -548,6 +548,8 @@ fn remaining_core_aliases_helpers_and_custom_params_work_natively() {
           const isP2 = isPattern('bd');
           const b1 = bjorklund(3, 8);
           const b2 = bjorklund(-3, 8);
+          const rotated = bjorklund(3, 8, 1);
+          const cycles = slowcat('a', 'b').firstNCycles(3).map(h => h.value);
           let bRangeErr = false;
           try { bjorklund(9, 8); } catch (e) { bRangeErr = e instanceof RangeError; }
 
@@ -574,6 +576,8 @@ fn remaining_core_aliases_helpers_and_custom_params_work_natively() {
             isP2: isP2 === false,
             b1: JSON.stringify(b1) === '[1,0,0,1,0,0,1,0]',
             b2: JSON.stringify(b2) === '[0,1,1,0,1,1,0,1]',
+            rotation: JSON.stringify(rotated) === '[0,1,0,0,1,0,0,1]',
+            cycles: JSON.stringify(cycles) === '["a","b","a"]',
             bRangeErr,
             spC1: JSON.stringify(spC1) === '["b"]',
             pStandalone: JSON.stringify(pStandalone) === '[{"myKnob":0.25}]',

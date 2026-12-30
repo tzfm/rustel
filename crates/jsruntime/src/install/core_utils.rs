@@ -888,7 +888,11 @@ fn bjorklund<'js>(
     }
     let pulses = pulses_f.trunc() as i32;
     let steps = steps_f.trunc() as usize;
-    let bits = rustel_core::euclid::bjorklund(pulses, steps)
+    let rotation = match args.0.get(2) {
+        Some(value) if !value.is_undefined() => number(&ctx, value.clone())? as isize,
+        _ => 0,
+    };
+    let bits = rustel_core::euclid::euclid_rot(pulses, steps, rotation)
         .map_err(|message| rquickjs::Exception::throw_range(&ctx, &message))?;
     let values = bits
         .into_iter()

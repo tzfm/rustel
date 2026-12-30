@@ -5,6 +5,7 @@ equivalent
 hashbrown
 indexmap
 itoa
+libm
 memchr
 miniz_oxide
 num-bigint

@@ -1,25 +1,42 @@
 use super::*;
 
 #[test]
+fn swing_keeps_the_last_note_when_it_crosses_the_cycle() {
+    let runtime = semantic_runtime("mini('a b c d').swingBy(0.75, 1)");
+    let haps = query_active(&runtime, Fraction::ZERO, Fraction::ONE).unwrap();
+    let mut notes = haps
+        .iter()
+        .filter(|hap| hap.has_onset())
+        .map(|hap| (hap.part().begin, hap.value.show()))
+        .collect::<Vec<_>>();
+    notes.sort_by_key(|(onset, _)| *onset);
+    assert_eq!(
+        notes,
+        [(0, "a"), (1, "d"), (2, "b"), (7, "c")]
+            .map(|(eighths, name)| (Fraction::new(eighths, 8), name.to_owned()))
+    );
+}
+
+#[test]
 fn public_swing_preserves_scalar_steps_and_keeps_zero_no_step_and_patterned_boundaries() {
     let cases = [
         (
             "scalar swing",
             "pure(0).swing(4)",
             Some(Fraction::ONE),
-            8usize,
+            9usize,
         ),
         (
             "scalar swingBy",
             "pure(0).setSteps(8).swingBy(1/3, 4)",
             Some(Fraction::int(8)),
-            8,
+            9,
         ),
         (
             "fractional swing",
             "pure(0).setSteps(8).swing(.5)",
             Some(Fraction::int(8)),
-            1,
+            2,
         ),
         (
             "negative swing",
@@ -37,13 +54,13 @@ fn public_swing_preserves_scalar_steps_and_keeps_zero_no_step_and_patterned_boun
             "no-step swing",
             "pure(0).setSteps(undefined).swing(4)",
             None,
-            8,
+            9,
         ),
         (
             "patterned swing boundary",
             "pure(0).setSteps(8).swing(fastcat(2, 4))",
             None,
-            6,
+            8,
         ),
     ];
 
@@ -64,12 +81,15 @@ fn public_swing_preserves_scalar_steps_and_keeps_zero_no_step_and_patterned_boun
                     .map(|hap| (hap.part().begin, hap.part().end))
                     .collect::<Vec<_>>(),
                 [
+                    // Shifted halves can spill into either query window.
+                    (Fraction::ZERO, Fraction::new(1, 12)),
                     (Fraction::ZERO, Fraction::new(1, 4)),
-                    (Fraction::new(1, 4), Fraction::new(1, 2)),
+                    (Fraction::new(1, 3), Fraction::new(1, 2)),
+                    (Fraction::new(1, 2), Fraction::new(13, 24)),
                     (Fraction::new(1, 2), Fraction::new(5, 8)),
-                    (Fraction::new(5, 8), Fraction::new(3, 4)),
+                    (Fraction::new(2, 3), Fraction::new(19, 24)),
                     (Fraction::new(3, 4), Fraction::new(7, 8)),
-                    (Fraction::new(7, 8), Fraction::ONE),
+                    (Fraction::new(11, 12), Fraction::ONE),
                 ],
                 "patterned public swing timing changed"
             );
@@ -115,7 +135,7 @@ fn raw_swing_preserves_selected_ownership_and_existing_resource_accounting() {
         query_active(&native, Fraction::ZERO, Fraction::ONE)
             .unwrap()
             .len(),
-        8
+        9
     );
     assert_clean(&native, "raw native swing ownership");
     native.clear_active();

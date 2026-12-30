@@ -26,6 +26,29 @@ fn values(runtime: &JsRuntime, source: &str) -> Vec<Value> {
 }
 
 #[test]
+fn pace_uses_the_euclidean_width_even_when_the_pulses_vary() {
+    let runtime = runtime();
+    for method in [
+        "euclid(5,9)",
+        "euclid(fastcat(3,5),9)",
+        "euclidRot(fastcat(3,5),9,2)",
+        "euclidLegato(5,9)",
+        "euclidLegatoRot(fastcat(3,5),9,2)",
+        "euclid(5,-9)",
+        "euclid(10,9)",
+        "euclidish(fastcat(3,5),9,0.5)",
+    ] {
+        let spans = |tempo: &str| {
+            evaluate(&runtime, &format!("pure('a').{method}.{tempo}"))
+                .into_iter()
+                .map(|hap| hap.whole().expect("euclidean hit"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans("pace(8)"), spans("slow(9).fast(8)"), "{method}");
+    }
+}
+
+#[test]
 fn euclid_extends_extra_pulses_and_holds_negative_steps() {
     let runtime = runtime();
     for (method, ends) in [
@@ -543,6 +566,87 @@ fn rand_list_uses_the_same_seed_as_rand() {
         assert_eq!(
             values(&runtime, &format!("randL({count}).seed(42)")),
             [Value::list(Vec::new())]
+        );
+    }
+}
+
+#[test]
+fn smooth_interpolates_notes_and_pairs_and_holds_before_a_rest() {
+    let runtime = runtime();
+    for (source, expected) in [
+        (r#"smooth("c2 c3").seg(4)"#, [36., 42., 48., 42.]),
+        (r#""0:8".smooth().seg(4)"#, [0., 2., 4., 6.]),
+        (r#"smooth("0 2 ~").seg(6)"#, [0., 1., 2., 2.]),
+    ] {
+        assert_eq!(
+            values(&runtime, source),
+            expected.map(Value::F64),
+            "{source}"
+        );
+        assert!(!runtime.active_needs_host());
+    }
+    assert_eq!(
+        values(&runtime, "smooth(pure([0, 8])).seg(4)"),
+        [0., 2., 4., 6.].map(Value::F64)
+    );
+}
+
+#[test]
+fn shifts_count_steps_and_keep_subdivisions_together() {
+    let runtime = runtime();
+    for (call, expected) in [
+        ("stepearly(1)", "d a b c"),
+        ("steplate(1)", "c d a b"),
+        ("withStep((i,n) => n.sub(1) - i)", "d c a b"),
+    ] {
+        let source = format!(r#""[a b] c d".{call}"#);
+        let actual = values(&runtime, &source);
+        assert_eq!(
+            actual,
+            expected
+                .split(' ')
+                .map(|v| Value::Str(v.into()))
+                .collect::<Vec<_>>(),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn fair_share_counts_across_cycle_boundaries() {
+    let runtime = runtime();
+    let order = values(&runtime, r#""0 1".fairShare().fast(4)"#);
+    assert_eq!(order, [0., 1., 1., 0., 1., 0., 0., 1.].map(Value::F64));
+    assert!(!runtime.active_needs_host());
+}
+
+#[test]
+fn a_duration_callback_can_use_fraction_methods_and_return_a_numeric_control() {
+    let runtime = runtime();
+    for signal in ["secondsPer", "sper"] {
+        let source = format!(r#"{signal}.fmap(d => d.mul(2)).struct("1 [1 1]")"#);
+        assert_eq!(values(&runtime, &source), [2.0, 1.0, 1.0].map(Value::F64));
+    }
+}
+
+#[test]
+fn seconds_per_reads_the_duration_of_each_step_at_the_current_tempo() {
+    let runtime = runtime();
+    for signal in ["secondsPer", "sper"] {
+        let source = format!(r#"{signal}.struct("1 [1 1]")"#);
+        assert_eq!(values(&runtime, &source), [1.0, 0.5, 0.5].map(Value::F64));
+        let faster = runtime
+            .query_with_controls(
+                Slot::Active,
+                0,
+                Fraction::ZERO,
+                Fraction::ONE,
+                &[("_cps", 2.0)],
+            )
+            .expect("query at two cycles per second");
+        assert_eq!(
+            faster.into_iter().map(|hap| hap.value).collect::<Vec<_>>(),
+            [0.25, 0.125, 0.125].map(Value::F64)
         );
     }
 }

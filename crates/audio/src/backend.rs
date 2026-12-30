@@ -241,6 +241,8 @@ pub struct OscillatorControls<K = KabelControls> {
     ///   channels(3)0.092521  0.000000      "1:2:3"    0.092521  0.092374
     /// ```
     pub channels: Option<[u8; 2]>,
+    /// Additional destinations for a multichannel WAV.
+    pub extra_channels: crate::render::ExtraChannels,
     /// `env({...})` modulators, same contract.
     pub envs: [Option<EnvMod>; MAX_VOICE_MODS],
     /// `phaser` - post-pan notch whose detune rides a tri LFO.
@@ -523,9 +525,7 @@ pub enum ModTarget {
     CompressorKnee,
     CompressorAttack,
     CompressorRelease,
-    /// Tremolo: its LFO frequency, skew, shape and phase, and the gain its
-    /// depth drives. Frequency, skew, shape and phase belong to the LFO and
-    /// move per quantum; the depth gain is an ordinary a-rate gain.
+    /// Tremolo LFO frequency, skew, shape and the gain its depth drives.
     TremoloRate,
     TremoloDepth,
     TremoloSkew,
@@ -535,9 +535,7 @@ pub enum ModTarget {
     VibratoDepth,
     /// `pw` - the pulse oscillator's width, an a-rate source param.
     PulseWidth,
-    /// The pulse-width LFO's `frequency` (`pwrate`) and `depth` (`pwsweep`)
-    /// params; modulators targeting them are latched once per render
-    /// quantum.
+    /// The pulse-width LFO's frequency (`pwrate`) and depth (`pwsweep`).
     PulseWidthLfoRate,
     PulseWidthLfoDepth,
     /// `dry` - the gain on the direct path.
@@ -581,7 +579,7 @@ pub enum ModTarget {
     SourceFreqspread,
     SourcePanspread,
     /// The wavetable's OWN position LFO (`wtrate`/`wtsync`, `wtdepth`,
-    /// `wtskew`). Another LFO, block-latched like the filters'.
+    /// `wtskew`).
     ///
     /// `wtdc` is absent for the reason `lprate` is: modulating it crashes
     /// the reference implementation (browser-confirmed).
@@ -717,7 +715,10 @@ pub struct LfoMod {
     pub fxi: Option<u8>,
     pub target: ModTarget,
     pub frequency_hz: f32,
+    /// Initial phase at the unmodulated rate, including the phase offset.
     pub phase0: f32,
+    /// Musical onset time for a rate change on the first sample. Zero on retrigger.
+    pub time_secs: f32,
     pub depth: f32,
     pub dcoffset: f32,
     pub skew: f32,
@@ -907,6 +908,8 @@ pub enum SynthSource {
         /// LFO is a separate modulator whose output adds to `pulsewidth`.
         width_lfo: Option<PulseWidthLfoControls>,
     },
+    /// A Goa trance kick with its own pitch and amplitude envelopes.
+    GoaBd(GoaBd),
     /// `sbd`: synthesised bass drum - triangle osc with an
     /// exponential pitch envelope (`penv` semitones over `pdecay`), a
     /// tanh(2x) saturation shaper, a 25 ms brown-noise burst at 1.2, and
@@ -925,8 +928,23 @@ pub enum SynthSource {
     },
 }
 
-/// The pulse synth's `pwrate`/`pwsweep` LFO: a triangle centered on zero,
-/// with frequency/depth params read once per quantum.
+/// Goa kick. Envelope times are seconds from the onset. Only the renderer
+/// knows the sample rate at which to round the automation points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GoaBd {
+    pub attack_secs: f64,
+    pub hold_secs: f64,
+    pub release_secs: f64,
+    pub release_end_secs: f64,
+    pub stop_secs: f64,
+    pub pdecay_secs: f64,
+    pub sustain: f32,
+    /// Sweep start and base frequency round independently at the worklet input.
+    pub start_hz: f32,
+    pub pcurve: f32,
+}
+
+/// The pulse synth's `pwrate`/`pwsweep` LFO, a triangle centered on zero.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PulseWidthLfoControls {
     pub frequency_hz: f32,
@@ -946,8 +964,7 @@ pub struct FmControls {
     /// as either source or target.
     pub operators: [Option<FmOperator>; MAX_FM_OPERATORS],
     /// Every connection the `fmi` matrix declares, over the whole i x j
-    /// grid: the diagonal `i == j + 1` is spelled `fmi{i}` (the plain
-    /// chain), and everything else is `fmi{i}{j}`.
+    /// grid. The diagonal accepts both the short name and `fmi{i}{j}`.
     pub routes: [Option<FmRoute>; MAX_FM_ROUTES],
 }
 
@@ -1114,6 +1131,7 @@ impl<K> Default for OscillatorControls<K> {
             bus: None,
             busgain: 1.0,
             channels: None,
+            extra_channels: Default::default(),
             waveform: Waveform::Sine,
             envelope: Envelope::default(),
             worklet_begin_secs: 0.0,
@@ -1453,6 +1471,7 @@ impl<K> OscillatorControls<K> {
             bus: self.bus,
             busgain: self.busgain,
             channels: self.channels,
+            extra_channels: self.extra_channels,
             envs: self.envs,
             phaser: self.phaser,
             tremolo: self.tremolo,

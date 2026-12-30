@@ -3922,6 +3922,7 @@ all(pianoroll)"
             reversed: true,
             nudge_secs: 0.25,
             cut: None,
+            stack_cut: None,
         };
         let voice = |sample| rustel_audio::AudioEvent::<rustel_audio::KabelControls> {
             onset_id: 9,

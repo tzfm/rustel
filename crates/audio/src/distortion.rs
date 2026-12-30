@@ -86,6 +86,21 @@ impl DistortControls {
         }
     }
 
+    /// Keep the static S-curve in double precision through its post-gain.
+    pub(crate) fn worklet_curve(&self) -> DistortCurve {
+        if self.algorithm != 0 {
+            return self.curve(self.shape());
+        }
+        let shape = f64::from(self.amount)
+            .exp_m1()
+            .min(f64::from(Self::MAX_SHAPE));
+        DistortCurve {
+            postgain: self.postgain,
+            shape: shape as f32,
+            terms: CurveTerms::WorkletScurve { shape },
+        }
+    }
+
     /// The largest shape any curve here stays finite at.
     ///
     /// `expm1` overflows f32 above about 88, and every algorithm turns an
@@ -146,6 +161,9 @@ pub(crate) struct DistortCurve {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum CurveTerms {
     Scurve,
+    WorkletScurve {
+        shape: f64,
+    },
     Soft,
     Hard,
     Cubic {
@@ -177,6 +195,12 @@ impl DistortCurve {
         let k = self.shape;
         let y = match self.terms {
             CurveTerms::Scurve => scurve(x, k),
+            CurveTerms::WorkletScurve { shape } => {
+                let x = f64::from(x);
+                let y = f64::from(self.postgain) * ((1.0 + shape) * x / (1.0 + shape * x.abs()));
+                let y = y as f32;
+                return if y.is_finite() { y } else { 0.0 };
+            }
             CurveTerms::Soft => soft(x, k),
             CurveTerms::Hard => hard(x, k),
             CurveTerms::Cubic { t3, scale } => soft((x - t3 * x * x * x) / scale, k),
@@ -224,6 +248,11 @@ impl DistortCurve {
         let k = self.shape;
         let postgain = self.postgain;
         match self.terms {
+            CurveTerms::WorkletScurve { .. } => {
+                for slot in samples {
+                    *slot = self.apply(*slot);
+                }
+            }
             CurveTerms::Scurve => {
                 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
                 if simd.is_some() {

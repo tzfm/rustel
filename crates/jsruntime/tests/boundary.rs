@@ -1706,6 +1706,34 @@ fn score_globals_refuse_a_sparse_length_past_the_ceiling() {
     assert_eq!(caught(&rt, "objectMap([1, 2], (x) => x)"), "no throw");
 }
 
+#[test]
+fn register_accepts_named_options_and_reports_unknown_ones() {
+    let rt = JsRuntime::new().unwrap();
+    rt.install_semantic_bindings().unwrap();
+    rt.evaluate_prelude(
+        r#"
+        const {takeArg, copy} = register(['takeArg', 'copy'], (x, pat) => x,
+            {patternify: false, preserveSteps: true});
+        if (takeArg !== copy) throw Error('alias');
+        const result = copy(7, pure(0).setSteps(4));
+        if (result.__pure !== 7 || Number(result._steps) !== 4) throw Error('argument or steps');
+        const addOne = makeJoinedPatternFunction((x, pat) => pure(x + 1), x => x.innerJoin());
+        if (addOne(4, pure(0)).__pure !== 5) throw Error('joined function');
+        stepRegister('stepCopy', (x, pat) => pat, {join: () => {throw Error('wrong join')}});
+        if (!pure(1).stepCopy(seq(1,2))._steps) throw Error('step join');
+        throwUnknownArgs('demo', {});
+        register('joined', (x, pat) => pat, {join: () => pure(42)});
+        if (pure(0).joined(seq(1,2)).__pure !== 42) throw Error('join');
+    "#,
+        &TranspileOptions::default(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let typo = caught(&rt, "register('oops', pat => pat, {preserveStep: true})");
+    assert!(typo.contains("preserveStep"), "{typo}");
+    assert_eq!(installed_type(&rt, "oops"), "undefined");
+}
+
 /// `register`'s name array is the same class of JS-controlled length: each
 /// declared element pays a full `register_one` on the host, and a sparse
 /// length past the cap must be the guard's catchable RangeError rather than a
