@@ -69,7 +69,7 @@ pub(super) fn run_musician(
             .with_sample_rate(48_000),
         &input.sample_access,
     )?)?;
-    session.set_direct_diagnostic_logging(output.structured());
+    session.set_direct_diagnostic_logging(output.direct_logging());
     session.set_lane_tracking_enabled(ui_events);
     // The library starts after the first evaluation, or at a getDuration
     // call in it.
@@ -1417,7 +1417,7 @@ fn report_session_diagnostics(
     stream_id: u64,
     reported: &mut std::collections::VecDeque<(String, String)>,
 ) {
-    if output.structured() {
+    if output.direct_logging() {
         return;
     }
     // The human live log does not list the voice resolver's notices; the
@@ -1439,7 +1439,10 @@ fn report_session_diagnostics(
         // the list does not take it. The list still has the lines of the
         // score before, and would hide the line of the new score. A log line
         // is one for each event or call, so a repeat is printed too.
-        if diagnostic.kind != rustel_runtime::PLUGIN_DIAGNOSTIC && diagnostic.kind != "log" {
+        if !matches!(
+            diagnostic.kind.as_str(),
+            rustel_runtime::PLUGIN_DIAGNOSTIC | rustel_runtime::IR_FALLBACK_DIAGNOSTIC | "log"
+        ) {
             let key = (diagnostic.kind.clone(), diagnostic.message.clone());
             if reported.contains(&key) {
                 continue;
@@ -1627,7 +1630,7 @@ pub(super) fn play_live(
     const UI_AUDIO_INTERVAL: Duration = Duration::from_micros(33_334);
 
     let (path, language) = watch_file(input)?;
-    session.set_direct_diagnostic_logging(output.structured());
+    session.set_direct_diagnostic_logging(output.direct_logging());
     let ui_sink = if ui_events {
         match rustel_runtime::ui_events::UiEventSink::stdout() {
             Ok(sink) => Some(sink),
@@ -1850,6 +1853,19 @@ pub(super) fn play_live(
         let (round_asked, round_timed_out) = session.wait_for_sample_loads(remaining);
         asked += round_asked;
         timed_out |= round_timed_out;
+    }
+    if warmup_error.is_none()
+        && let Some(library) = session.sample_library()
+    {
+        install_ready_samples(library, &mut retained_samples, |id, decoded| {
+            device.install_sample(id, decoded)
+        });
+        while !session.transport().is_stopped()
+            && preload_started.elapsed() < PRELOAD_CEILING
+            && session.opening_rooms_pending(&device)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
     let waited = preload_started.elapsed();
     if waited >= Duration::from_millis(50) || named_files + asked > 0 {
@@ -2681,6 +2697,25 @@ pub(super) fn play_live(
         let reverb_preparation_started = Instant::now();
         reverbs.flush(&device);
         producer.record_asset_preparation(reverb_preparation_started.elapsed());
+
+        for selection in device.take_ir_selections() {
+            if selection.generation != device.generation() {
+                continue;
+            }
+            if let Some(message) = session.live_ir_message(selection) {
+                let (detail, room) = match selection.result {
+                    rustel_audio::LiveIrResult::Custom => (LiveDetail::Verbose, "custom"),
+                    rustel_audio::LiveIrResult::Generated => (LiveDetail::Essential, "generated"),
+                    rustel_audio::LiveIrResult::Dry => (LiveDetail::Essential, "dry"),
+                };
+                output.event(
+                    detail,
+                    serde_json::json!({
+                        "room": { "orbit": selection.orbit, "response": room, "message": message }
+                    }),
+                );
+            }
+        }
 
         report_session_diagnostics(
             session,

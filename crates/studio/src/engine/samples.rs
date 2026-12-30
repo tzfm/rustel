@@ -1328,6 +1328,27 @@ mod tests {
             }
         }
 
+        #[test]
+        fn a_synth_keeps_its_dynamically_selected_room_sample() {
+            let mut engine = engine_with_five_sounds(0);
+            requeue_retained_samples(
+                engine.session.sample_library().unwrap(),
+                &engine.retained_samples,
+            );
+            play_silently(&mut engine);
+            engine
+                .evaluate(
+                    r#"const name = 'p' + 'ad'; s("sine").room(.5).ir(name)"#,
+                    Language::Strudel,
+                )
+                .expect("synth with a custom room");
+            let pad = SampleId(71);
+            tick_until_the_text_sounds(&mut engine, pad);
+            tick_until_the_score_is_confirmed(&mut engine);
+            engine.force_sample_idle_for_test(Duration::from_secs(5));
+            assert!(engine.retained_samples.contains_key(&pad));
+        }
+
         /// Replacing a score lets its old sounds go after their last queued note
         /// finishes. A computed name in the replacement stays without stopping
         /// the transport, even though no text scan can find it.

@@ -358,7 +358,7 @@ pub(super) const ROOM: ControlRow = ControlRow {
         name: "room",
         synonyms: &[],
         summary: "Send a voice to its orbit's convolution reverb.",
-        description: "Absent by default; a positive room amount enables the send. Secondary room/IR controls alone do not enable it. The second number of `room(\"0.9:4\")` sets `size`, which the reverb does not read: set the size with roomsize. The generated response defaults to roomsize(2), roomfade(0.1), roomlp(15000), and roomdim(1000). Offline rendering can replace it with a loaded ir sample; unavailable IR samples fall back to the generated response. Live device audio currently prepares generated responses only, so ir, irspeed, and irbegin do not select a custom live response. dry controls the separate direct-output level, default 1. These are effects on any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
+        description: "Absent by default; a positive room amount enables the send. Secondary room/IR controls alone do not enable it. The second number of `room(\"0.9:4\")` sets `size`, which the reverb does not read: set the size with roomsize. The generated response defaults to roomsize(2), roomfade(0.1), roomlp(15000), and roomdim(1000). Studio, rustel play and offline rendering can replace it with a loaded ir sample. An unavailable impulse response falls back to the generated room. dry controls the separate direct-output level, default 1. These are effects on any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
         params: &[
             ReferenceParam {
                 name: "level",
@@ -462,7 +462,7 @@ pub(super) const IR: ControlRow = ControlRow {
         name: "iresponse",
         synonyms: &["ir"],
         summary: "Use a loaded sample as the reverb impulse response.",
-        description: "The ir alias selects a sample for convolution; it does not change the voice's sound source. Requires a positive room send. If the named sample is unknown, loading, or failed, the voice uses the generated response and reports that fallback. irspeed defaults to 1 and irbegin to 0. With no ir, the generated response is used.\n\nCustom responses are supported by offline rendering. Live device audio currently uses generated responses and ignores this custom-IR setting.",
+        description: "With a positive room send, ir selects a sample for the shared room in Studio, rustel play and offline renders. The voice keeps its own sound source. Use separate orbits for different rooms. A missing or loading response falls back to the generated room. If neither room is ready, a live hit can play dry. The next hit can use the loaded response. Check the Studio log (F9) or `rustel play -v` for the room in use. irspeed defaults to 1 and irbegin to 0.",
         params: &[
             ReferenceParam {
                 name: "sample",
@@ -487,7 +487,7 @@ pub(super) const IRSPEED: ControlRow = ControlRow {
         name: "irspeed",
         synonyms: &[],
         summary: "Sampling-step multiplier when preparing a custom reverb response.",
-        description: "Defaults to 1. Requires both a positive room send and a loaded ir sample. It changes the impulse response preparation, not the playing voice's sample speed. Generated responses do not use this control.\n\nCustom responses are supported by offline rendering. Live device audio currently uses generated responses and ignores this custom-IR setting.",
+        description: "Defaults to 1. Requires both a positive room send and a loaded ir sample. It changes the speed of the response while the voice keeps its own speed. Generated responses do not use this control.",
         params: &[
             ReferenceParam {
                 name: "speed",
@@ -512,7 +512,7 @@ pub(super) const IRBEGIN: ControlRow = ControlRow {
         name: "irbegin",
         synonyms: &[],
         summary: "Starting position in a custom reverb sample, from 0 to 1.",
-        description: "Defaults to 0 and is clamped to 0..1 while preparing the response. Requires a positive room send and a loaded ir sample. Generated responses do not use this position.\n\nCustom responses are supported by offline rendering. Live device audio currently uses generated responses and ignores this custom-IR setting.",
+        description: "Defaults to 0 and is clamped to 0..1 while preparing the response. Requires a positive room send and a loaded ir sample. Generated responses do not use this position.",
         params: &[
             ReferenceParam {
                 name: "begin",

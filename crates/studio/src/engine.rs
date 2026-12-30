@@ -2390,6 +2390,23 @@ impl StudioEngine {
                 live.device.completed_intake_frames(),
                 live.device.sample_rate(),
             );
+            for selection in live.device.take_ir_selections() {
+                if selection.generation != live.device.generation() {
+                    continue;
+                }
+                if let Some(message) = self.session.live_ir_message(selection) {
+                    let line = match selection.result {
+                        rustel_audio::LiveIrResult::Custom => {
+                            StudioDiagnostic::note("room", message)
+                        }
+                        _ => StudioDiagnostic::message(
+                            rustel_runtime::IR_FALLBACK_DIAGNOSTIC,
+                            message,
+                        ),
+                    };
+                    queue_diagnostic(&mut self.pending_diagnostics, line);
+                }
+            }
             let refusals = live.device.report().asset_queues.fx_reverb_refusals;
             if let Some(diagnostic) =
                 fx_reverb_refusal_diagnostic(refusals, &mut live.last_fx_reverb_refusals)
@@ -2487,7 +2504,14 @@ impl StudioEngine {
                 .expect("checked playback")
                 .device
                 .stop_pending();
-        if stop_pending || self.hold_start(emit) {
+        if stop_pending
+            || self.hold_start(emit)
+            || (initial_start
+                && self.waits_for_sounds()
+                && self
+                    .session
+                    .opening_rooms_pending(&self.live.as_ref().expect("checked playback").device))
+        {
             // A held start keeps its output open: previews sound through it
             // as they would through a playing score.
             self.advance_previews();
@@ -3006,7 +3030,19 @@ impl PlayedSink<'_> {
             render_frontier,
             restart_lead,
         );
-        if event.synth.is_some() || event.generation < self.from {
+        if event.generation < self.from {
+            return;
+        }
+        let mut keep = |id| {
+            self.by_score.insert(id);
+            if event.generation >= self.text_from {
+                self.by_text.insert(id);
+            }
+        };
+        if let Some(ir) = event.controls.reverb.and_then(|room| room.ir) {
+            keep(ir.sample);
+        }
+        if event.synth.is_some() {
             return;
         }
         // The source-selection order the voice uses: wavetable bodies come
@@ -3016,10 +3052,7 @@ impl PlayedSink<'_> {
             .map(|table| table.table)
             .or_else(|| event.sample.map(|sample| sample.sample))
         {
-            self.by_score.insert(id);
-            if event.generation >= self.text_from {
-                self.by_text.insert(id);
-            }
+            keep(id);
         }
     }
 }

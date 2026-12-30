@@ -751,6 +751,28 @@ fn print_lines_reach_the_log_from_vim_mode() {
     assert!(studio.rows().iter().any(|row| row.contains("VIM NORMAL")));
 }
 
+#[test]
+fn a_missing_impulse_reaches_the_log_from_vim_mode() {
+    let mut studio = hermetic();
+    enable_vim(&mut studio);
+    studio.set_score(r#"s("sine*8").room(1).ir("missingplate:0")"#);
+    studio.chord("ctrl+s");
+    studio.press(KeyCode::F(9), KeyModifiers::NONE);
+    assert_eq!(studio.focus(), Some(PanelKind::Log));
+    studio.pump_until(
+        std::time::Duration::from_secs(10),
+        "a missing room response in the log",
+        |studio| {
+            studio
+                .rows()
+                .iter()
+                .any(|row| row.contains("impulse response 'missingplate'"))
+        },
+    );
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(studio.rows().iter().any(|row| row.contains("VIM NORMAL")));
+}
+
 mod mappings;
 mod search;
 mod sliders;

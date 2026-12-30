@@ -220,6 +220,16 @@ impl StudioEngine {
                 }
             }
         }
+        for impulse in rustel_runtime::lint::NamedSound::live_impulses(source) {
+            push_new(
+                &mut followed,
+                Followed::Played {
+                    name: impulse.name,
+                    n: impulse.n,
+                    midi: 36.0,
+                },
+            );
+        }
         followed
     }
 
@@ -272,21 +282,25 @@ impl StudioEngine {
     fn followed_in_first_window(&mut self, source: &str) -> Result<Vec<Followed>, RuntimeError> {
         let mut followed = imports_in(source);
         let now = self.device_time();
-        let sounds = self.session.with_panic_recovery(now, |session| {
-            Ok(session.window_sounds(0.0, FIRST_WINDOW_CYCLES, STARTUP_SAMPLE_WARM_BUDGET))
+        let (sounds, impulses) = self.session.with_panic_recovery(now, |session| {
+            Ok(session.window_sounds_with_impulses(
+                0.0,
+                FIRST_WINDOW_CYCLES,
+                STARTUP_SAMPLE_WARM_BUDGET,
+            ))
         })?;
-        for sound in sounds {
-            let name = sound.banked.unwrap_or(sound.s);
-            if !rustel_voice::is_synth_only_sound(&name) {
-                push_new(
-                    &mut followed,
-                    Followed::Played {
-                        name,
-                        n: sound.n,
-                        midi: sound.midi,
-                    },
-                );
-            }
+        let samples = sounds.into_iter().filter(|sound| {
+            !rustel_voice::is_synth_only_sound(sound.banked.as_deref().unwrap_or(&sound.s))
+        });
+        for sound in samples.chain(impulses) {
+            push_new(
+                &mut followed,
+                Followed::Played {
+                    name: sound.banked.unwrap_or(sound.s),
+                    n: sound.n,
+                    midi: sound.midi,
+                },
+            );
         }
         Ok(followed)
     }
@@ -1157,6 +1171,47 @@ pub(super) mod tests {
         /// A library whose sound `kick` stays loading until the test finishes it.
         fn loading_kick() -> Arc<SampleLibrary> {
             Arc::new(SampleLibrary::with_loading_sample_for_test("kick"))
+        }
+
+        #[test]
+        fn a_synths_impulse_holds_only_a_wait_start_and_a_failure_releases_it() {
+            let score = r#"s("sine").room(1).ir("kick")"#;
+            let library = loading_kick();
+            let mut engine = studio(LoadMode::Wait, &library);
+            start(&mut engine, score);
+            assert!(engine.start_is_held());
+            library.fail_loading_sample_for_test();
+            turn_until(&mut engine, "playback after failure", |engine| {
+                engine.session.confirmed_audio_generation() == Some(engine.generation())
+            });
+            assert_eq!(engine.active_source(), Some(score));
+
+            let mut engine = studio(LoadMode::Async, &loading_kick());
+            start(&mut engine, score);
+            assert!(!engine.start_is_held());
+            turn_until(&mut engine, "playback while loading", |engine| {
+                engine.session.confirmed_audio_generation() == Some(engine.generation())
+            });
+        }
+
+        #[test]
+        fn a_wait_edit_follows_only_the_impulse_key() {
+            let library = Arc::new(SampleLibrary::with_loading_note_bank_for_test(
+                "plate",
+                &[36.0, 60.0],
+            ));
+            let mut engine = studio(LoadMode::Wait, &library);
+            let dry = r#"s("sine").room(0).ir("plate")"#;
+            start(&mut engine, dry);
+            assert!(!engine.start_is_held());
+            let edit = r#"note("c4").s("sine").iresponse("plate").room(1)"#;
+            assert!(engine.hold_update(edit, Language::Strudel, false));
+            assert_eq!(engine.active_source(), Some(dry));
+            library.finish_note_key_for_test(36.0);
+            turn_until(&mut engine, "the edit landing", |engine| {
+                engine.active_source() == Some(edit)
+            });
+            assert!(matches!(engine.take_launch_outcome(), Some(Ok(_))));
         }
 
         /// Start from stopped in wait: nothing sounds while the kick loads, and
