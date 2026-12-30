@@ -6,8 +6,46 @@ use crate::samples::SampleLibrary;
 #[cfg(feature = "device-audio")]
 #[derive(Default)]
 pub(super) struct OpeningRooms {
-    requests: Vec<serde_json::Map<String, serde_json::Value>>,
+    requests: Vec<OpeningRoom>,
     started: Option<Instant>,
+}
+
+/// Before decoding, the name and index stand in for the sample body.
+/// Only the response transform and destination distinguish custom rooms.
+#[cfg(feature = "device-audio")]
+#[derive(PartialEq)]
+struct OpeningRoom {
+    name: String,
+    index: i64,
+    response: rustel_voice::ImpulseRequest,
+}
+
+#[cfg(feature = "device-audio")]
+impl OpeningRooms {
+    fn observe(
+        &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        sound: &WindowSound,
+    ) {
+        if self.requests.len() == 4 {
+            return;
+        }
+        let Some(response) = rustel_voice::ImpulseRequest::from_controls(object) else {
+            return;
+        };
+        let index = crate::sounds::Variants::index(sound.n);
+        if !self
+            .requests
+            .iter()
+            .any(|r| r.name == sound.s && r.index == index && r.response == response)
+        {
+            self.requests.push(OpeningRoom {
+                name: sound.s.clone(),
+                index,
+                response,
+            });
+        }
+    }
 }
 
 /// The default library, and why it did not read the set's folder.
@@ -633,10 +671,26 @@ impl Session {
         cycles: f64,
         ceiling: Duration,
     ) -> Vec<(String, crate::sounds::Variants)> {
+        self.load_window(from_cycle, cycles, ceiling, false)
+    }
+
+    /// Warm the opening CLI window, retaining its room requests until cycle zero.
+    #[cfg(feature = "device-audio")]
+    pub fn kick_opening_sample_loads(&mut self, from_cycle: f64, cycles: f64, ceiling: Duration) {
+        self.load_window(from_cycle, cycles, ceiling, true);
+    }
+
+    fn load_window(
+        &mut self,
+        from_cycle: f64,
+        cycles: f64,
+        ceiling: Duration,
+        opening: bool,
+    ) -> Vec<(String, crate::sounds::Variants)> {
         let Some(library) = self.samples.clone() else {
             return Vec::new();
         };
-        let (sources, impulses) = self.window_sounds_with_impulses(from_cycle, cycles, ceiling);
+        let (sources, impulses) = self.discover_sounds(from_cycle, cycles, ceiling, opening);
         let mut resolved: std::collections::BTreeMap<String, std::collections::BTreeSet<i64>> =
             std::collections::BTreeMap::new();
         // A dense window plays one sound at many onsets. A name that misses
@@ -690,7 +744,7 @@ impl Session {
         cycles: f64,
         ceiling: Duration,
     ) -> Vec<WindowSound> {
-        Self::sounds_in(&self.window_haps(from_cycle, cycles, ceiling), None)
+        Self::sounds_in(&self.window_haps(from_cycle, cycles, ceiling), |_| {})
     }
 
     /// The sources and custom room impulses of a single query. An impulse
@@ -701,50 +755,47 @@ impl Session {
         cycles: f64,
         ceiling: Duration,
     ) -> (Vec<WindowSound>, Vec<WindowSound>) {
+        self.discover_sounds(from_cycle, cycles, ceiling, true)
+    }
+
+    fn discover_sounds(
+        &mut self,
+        from_cycle: f64,
+        cycles: f64,
+        ceiling: Duration,
+        opening: bool,
+    ) -> (Vec<WindowSound>, Vec<WindowSound>) {
+        #[cfg(not(feature = "device-audio"))]
+        let _ = opening;
         let haps = self.window_haps(from_cycle, cycles, ceiling);
         let mut impulses = Vec::new();
-        let sounds = Self::sounds_in(&haps, Some(&mut impulses));
         #[cfg(feature = "device-audio")]
-        {
+        if opening {
             self.opening_rooms = OpeningRooms::default();
-            if !impulses.is_empty() {
-                for hap in haps {
-                    let crate::ValueJson::Raw(serde_json::Value::Object(mut object)) = hap.value
-                    else {
-                        continue;
-                    };
-                    if !object.get("ir").is_some_and(serde_json::Value::is_string)
-                        || !object
-                            .get("room")
-                            .and_then(rustel_voice::numeric)
-                            .is_some_and(|wet| wet > 0.0)
-                    {
-                        continue;
-                    }
-                    object.retain(|key, _| {
-                        matches!(
-                            key.as_str(),
-                            "ir" | "i"
-                                | "irspeed"
-                                | "irbegin"
-                                | "orbit"
-                                | "room"
-                                | "roomsize"
-                                | "roomfade"
-                                | "roomlp"
-                                | "roomdim"
-                        )
-                    });
-                    let requests = &mut self.opening_rooms.requests;
-                    if !requests.contains(&object) {
-                        requests.push(object);
-                        if requests.len() == 4 {
-                            break;
-                        }
-                    }
-                }
-            }
         }
+        let sounds = Self::sounds_in(&haps, |object| {
+            if let Some(name) = object.get("ir").and_then(|value| value.as_str())
+                && object
+                    .get("room")
+                    .and_then(rustel_voice::numeric)
+                    .is_some_and(|wet| wet > 0.0)
+            {
+                let impulse = WindowSound {
+                    s: name.to_owned(),
+                    banked: None,
+                    n: object
+                        .get("i")
+                        .and_then(rustel_voice::numeric)
+                        .unwrap_or(1.0),
+                    midi: 36.0,
+                };
+                #[cfg(feature = "device-audio")]
+                if opening {
+                    self.opening_rooms.observe(object, &impulse);
+                }
+                impulses.push(impulse);
+            }
+        });
         (sounds, impulses)
     }
 
@@ -765,15 +816,32 @@ impl Session {
         }
         // The scheduled note owns the diagnostics, including any fallback.
         rustel_voice::with_diagnostic_policy(false, || {
-            rooms.requests.retain(|object| {
-                let orbit = object
-                    .get("orbit")
-                    .and_then(rustel_voice::numeric)
-                    .unwrap_or(1.0);
-                let Ok(Some(send)) = rustel_voice::reverb_controls(object, library.as_ref()) else {
+            rooms.requests.retain(|room| {
+                let rustel_voice::SampleResolution::Found { id, .. } =
+                    rustel_voice::SampleLookup::resolve(
+                        library.as_ref(),
+                        &room.name,
+                        room.index as f64,
+                        36.0,
+                    )
+                else {
                     return false;
                 };
-                (0.0..16.0).contains(&orbit) && device.warm_orbit_ir(orbit as u8, send)
+                device.warm_orbit_ir(
+                    room.response.orbit,
+                    rustel_audio::ReverbControls {
+                        wet: 1.0,
+                        size_secs: room.response.size_secs,
+                        fade_secs: 0.0,
+                        lp_start_hz: 0.0,
+                        lp_end_hz: 0.0,
+                        ir: Some(rustel_audio::reverb::IrParams {
+                            sample: id,
+                            speed: room.response.speed,
+                            begin: room.response.begin,
+                        }),
+                    },
+                )
             });
         });
         !rooms.requests.is_empty()
@@ -966,30 +1034,14 @@ impl Session {
 
     fn sounds_in(
         haps: &[crate::HapJson],
-        mut impulses: Option<&mut Vec<WindowSound>>,
+        mut observe: impl FnMut(&serde_json::Map<String, serde_json::Value>),
     ) -> Vec<WindowSound> {
         let mut sounds = Vec::new();
         for hap in haps {
             let crate::ValueJson::Raw(serde_json::Value::Object(object)) = &hap.value else {
                 continue;
             };
-            if let Some(impulses) = &mut impulses
-                && let Some(name) = object.get("ir").and_then(|value| value.as_str())
-                && object
-                    .get("room")
-                    .and_then(rustel_voice::numeric)
-                    .is_some_and(|wet| wet > 0.0)
-            {
-                impulses.push(WindowSound {
-                    s: name.to_owned(),
-                    banked: None,
-                    n: object
-                        .get("i")
-                        .and_then(rustel_voice::numeric)
-                        .unwrap_or(1.0),
-                    midi: 36.0,
-                });
-            }
+            observe(object);
             // `s("808")` is the number 808: name it as the voice does.
             let spelled;
             let s = match object.get("s") {
@@ -1182,6 +1234,57 @@ mod tests {
             (2, 0),
             "one load each for hh and one"
         );
+    }
+
+    #[cfg(feature = "device-audio")]
+    #[test]
+    fn opening_rooms_reserve_the_four_builds_for_distinct_responses() {
+        let mut session = Session::new().expect("session");
+        let library = Arc::new(SampleLibrary::with_loading_sample_for_test("plate"));
+        session.samples = Some(Arc::clone(&library));
+        session
+            .evaluate(
+                r#"
+            const a = 'pla' + 'te'
+            $: s("sine").room(0).ir("unused")
+            $: s("sine").room(.1).ir(a)
+            $: s("sine").room(.2).ir("plate:1.1").roomfade(.3)
+            $: s("sine").room(.3).ir("plate:1.2").roomlp(400)
+            $: s("sine").room(.4).ir("plate:1.3").roomdim(800)
+            $: s("sine").room(.5).ir("hall")
+            $: s("sine").room(.5).ir(a).irspeed(2)
+            $: s("sine").room(.5).ir(a).irbegin(.5)
+            $: s("sine").room(.5).ir("last")
+        "#,
+            )
+            .expect("score");
+        let (_, impulses) = session.window_sounds_with_impulses(0.0, 1.0, Duration::from_secs(5));
+        assert!(
+            impulses.iter().any(|s| s.s == "last"),
+            "sample discovery continues"
+        );
+        assert!(impulses.iter().any(|s| s.n == 1.3));
+        let rooms = &session.opening_rooms.requests;
+        assert_eq!(rooms.len(), 4);
+        assert_eq!(rooms.iter().filter(|r| r.name == "plate").count(), 3);
+        assert!(rooms.iter().any(|r| r.name == "hall"));
+        assert!(rooms.iter().any(|r| r.response.speed == 2.0));
+        assert!(rooms.iter().any(|r| r.response.begin == 0.5));
+
+        library.finish_loading_sample_for_test();
+        let out = rustel_audio::device::ManualLiveOutput::new_with_samples(
+            48_000,
+            session.generation(),
+            &library.take_ready(),
+        )
+        .unwrap();
+        assert!(session.opening_rooms_pending(out.device()));
+        let started = Instant::now() - Duration::from_millis(500);
+        session.opening_rooms.started = Some(started);
+        session.kick_sample_loads_within(0.0, 1.0, Duration::ZERO);
+        assert_eq!(session.opening_rooms.started, Some(started));
+        assert!(!session.opening_rooms_pending(out.device()));
+        assert!(session.opening_rooms.requests.is_empty());
     }
 
     #[test]

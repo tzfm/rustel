@@ -2523,6 +2523,7 @@ impl ScalarBackend {
     /// backend with an absolute live sample clock.
     pub fn reset_at(&mut self, frame: u64) {
         self.pending.clear();
+        self.ir_pool.clear_deferred();
         self.pending_chokes.fill(None);
         self.has_pending_chokes = false;
         self.preview_epoch = 0;

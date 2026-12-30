@@ -51,13 +51,7 @@ impl IrKey {
         Self {
             destination,
             identity,
-            params: ReverbParams {
-                ir: send.ir,
-                size_secs: send.size_secs,
-                fade_secs: send.fade_secs,
-                lp_start_hz: send.lp_start_hz,
-                lp_end_hz: send.lp_end_hz,
-            },
+            params: send.response_params(),
         }
     }
 }
@@ -71,12 +65,20 @@ pub(crate) struct PreparedIr {
 pub(crate) struct IrPool {
     idle: Vec<PreparedIr>,
     selections: Vec<LiveIrSelection>,
+    changes: Vec<RoomChange>,
+    deferred: Vec<DeferredRoom>,
+    end: u64,
+    pub frame: u64,
 }
 
 impl IrPool {
     pub fn prepare(&mut self) {
         self.idle.reserve(ROOM_LIMIT);
         self.selections.reserve(64);
+        // One choice per new voice, plus an entire queue of delayed
+        // sends. Those sends can outlive the voice that fed the line.
+        self.changes.reserve(2 * crate::MAX_ACTIVE_VOICES);
+        self.deferred.reserve(crate::MAX_ACTIVE_VOICES);
     }
 
     pub fn receive(&mut self, channel: &SampleChannel) {
@@ -87,13 +89,36 @@ impl IrPool {
         }
     }
 
+    pub fn clear_deferred(&mut self) {
+        self.deferred.clear();
+    }
+
+    pub fn begin_segment(
+        &mut self,
+        frame: u64,
+        end: u64,
+        mut resume: impl FnMut(&mut Self, DeferredRoom) -> Option<()>,
+    ) {
+        self.frame = frame;
+        self.end = end;
+        self.changes.clear();
+        if !self.deferred.is_empty() {
+            let mut waiting = std::mem::take(&mut self.deferred);
+            waiting.retain(|pending| resume(self, *pending).is_some());
+            self.deferred = waiting;
+        }
+    }
+
     pub fn finish(&mut self, channel: &SampleChannel) {
         if channel
             .ir_pressure
             .swap(false, std::sync::atomic::Ordering::Acquire)
-            && !self.idle.is_empty()
+            && let Some(at) = self
+                .idle
+                .iter()
+                .position(|room| !self.deferred.iter().any(|p| p.change.key == Some(room.key)))
             && channel.ir_returns.len() < channel.ir_returns.capacity()
-            && let Err(room) = channel.ir_returns.push(self.idle.remove(0))
+            && let Err(room) = channel.ir_returns.push(self.idle.remove(at))
         {
             self.idle.push(room);
         }
@@ -118,6 +143,47 @@ pub(crate) struct RoomSend {
     pub identity: Option<u64>,
     pub rate: u32,
     pub frame: u64,
+    pub owner: u64,
+    pub source_frame: u64,
+}
+
+#[derive(Clone, Copy)]
+struct RoomChange {
+    frame: u64,
+    rate: u32,
+    slot: usize,
+    key: Option<IrKey>,
+    next: Option<usize>,
+}
+
+/// A graph can start a segment or more before its send arrives. Keep
+/// these choices separate from the indices valid for just one segment.
+#[derive(Clone, Copy)]
+pub(crate) struct DeferredRoom {
+    pub owner: u64,
+    pub source_frame: u64,
+    pub chain: Option<u64>,
+    change: RoomChange,
+    selection: Option<LiveIrSelection>,
+}
+
+impl DeferredRoom {
+    pub fn slot(&self) -> usize {
+        self.change.slot
+    }
+
+    pub fn resume(self, pool: &mut IrPool, room: &mut LiveRoom) -> Option<()> {
+        if self.change.frame >= pool.end {
+            return Some(());
+        }
+        if self.change.frame >= pool.frame {
+            room.schedule(pool, self.change);
+            if let Some(selection) = self.selection {
+                pool.report(selection);
+            }
+        }
+        None
+    }
 }
 
 /// The generated room stays installed for fallback. A switch sends silence
@@ -127,6 +193,7 @@ pub(crate) struct LiveRoom {
     active: Option<PreparedIr>,
     leaving: Option<PreparedIr>,
     fade: Ramp,
+    pending: Option<usize>,
 }
 
 impl LiveRoom {
@@ -139,14 +206,17 @@ impl LiveRoom {
             pool.idle.push(old);
         }
         self.fade = Ramp::default();
+        self.pending = None;
     }
 
     pub fn active(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.pending.is_some()
     }
 
     pub fn rings(&self) -> bool {
-        self.fade.is_moving() || self.active.as_ref().is_some_and(|ir| ir.room.rings())
+        self.pending.is_some()
+            || self.fade.is_moving()
+            || self.active.as_ref().is_some_and(|ir| ir.room.rings())
     }
 
     pub fn activate(
@@ -154,7 +224,7 @@ impl LiveRoom {
         pool: &mut IrPool,
         send: RoomSend,
         chain: Option<u64>,
-        generated: Option<&mut OrbitReverb>,
+        available: bool,
         slot: usize,
     ) -> bool {
         let destination = chain.map_or(Destination::Orbit(send.orbit), Destination::Chain);
@@ -162,7 +232,6 @@ impl LiveRoom {
             .identity
             .filter(|&body| body == send.expected)
             .map(|body| IrKey::new(destination, body, send.controls));
-        let available = generated.is_some();
         let fallback = if send.controls.ir.is_some() && !available && chain.is_none() {
             let controls = ReverbControls {
                 ir: None,
@@ -172,12 +241,14 @@ impl LiveRoom {
         } else {
             None
         };
-        let ready = key.filter(|&wanted| self.has(pool, wanted)).or(fallback);
-        let staged = self.select(pool, ready, generated, send.rate, send.frame, slot);
+        let ready = key
+            .filter(|&wanted| self.has(pool, wanted))
+            .or_else(|| fallback.filter(|&wanted| self.has(pool, wanted)));
+        let staged = ready.is_some();
         if !staged && !available && chain.is_some() {
             return false;
         }
-        if let Some(ir) = send.controls.ir {
+        let selection = send.controls.ir.map(|ir| {
             let (result, reason) = if staged && ready == key {
                 (LiveIrResult::Custom, None)
             } else {
@@ -195,16 +266,83 @@ impl LiveRoom {
                 };
                 (result, Some(reason))
             };
-            pool.report(LiveIrSelection {
+            LiveIrSelection {
                 generation: send.generation,
                 orbit: send.orbit,
                 chain,
                 ir,
                 result,
                 reason,
-            });
+            }
+        });
+        if staged
+            || (available
+                && (send.frame >= pool.end
+                    || self.active()
+                    || self.leaving.is_some()
+                    || pool.idle.iter().any(|ir| ir.key.destination == destination)))
+        {
+            let change = RoomChange {
+                frame: send.frame,
+                rate: send.rate,
+                slot,
+                key: ready,
+                next: None,
+            };
+            if send.frame >= pool.end {
+                // Never send a note through the wrong room on overflow.
+                if pool.deferred.len() == pool.deferred.capacity() {
+                    if chain.is_none()
+                        && let Some(mut choice) = selection
+                    {
+                        choice.result = LiveIrResult::Dry;
+                        choice.reason = Some(LiveIrFallback::NotReady);
+                        pool.report(choice);
+                    }
+                    return false;
+                }
+                pool.deferred.push(DeferredRoom {
+                    owner: send.owner,
+                    source_frame: send.source_frame,
+                    chain,
+                    change,
+                    selection,
+                });
+                return true;
+            }
+            self.schedule(pool, change);
+        }
+        if let Some(selection) = selection {
+            pool.report(selection);
         }
         staged || available
+    }
+
+    // Admission order need not be chronological. At a shared frame the
+    // last send wins, just as it does for the other controls of the bus.
+    fn schedule(&mut self, pool: &mut IrPool, mut change: RoomChange) {
+        let mut previous = None;
+        let mut next = self.pending;
+        while let Some(i) = next {
+            let held = pool.changes[i];
+            if held.frame == change.frame {
+                pool.changes[i].key = change.key;
+                return;
+            }
+            if held.frame > change.frame {
+                break;
+            }
+            previous = next;
+            next = held.next;
+        }
+        change.next = next;
+        let index = pool.changes.len();
+        if let Some(i) = previous {
+            pool.changes[i].next = Some(index);
+        } else {
+            self.pending = Some(index);
+        }
+        pool.changes.push(change);
     }
 
     fn has(&self, pool: &IrPool, key: IrKey) -> bool {
@@ -223,37 +361,39 @@ impl LiveRoom {
         rate: u32,
         frame: u64,
         slot: usize,
-    ) -> bool {
-        if self.active.as_ref().map(|ir| ir.key) == key {
-            return self.active();
-        }
+    ) {
         let next = key.and_then(|key| {
             if self.leaving.as_ref().is_some_and(|ir| ir.key == key) {
                 return self.leaving.take();
             }
             let at = pool.idle.iter().position(|ir| ir.key == key)?;
             let mut ir = pool.idle.remove(at);
-            ir.room.spread_tail_hops(frame, slot);
+            ir.room
+                .start_segment(frame, slot, (frame - pool.frame) as usize);
             Some(ir)
         });
-        if next.is_none() && !self.active() {
-            return false;
-        }
         if let Some(mut old) = self.leaving.take() {
             old.room.reset();
             pool.idle.push(old);
-        } else if self.fade.is_moving()
-            && self.active()
+        } else if next.is_some()
+            && self.fade.is_moving()
+            && self.active.is_some()
             && let Some(room) = generated.as_deref_mut()
         {
             room.reset();
+        }
+        if next.is_none()
+            && let Some(room) = generated.as_deref_mut()
+            && !room.rings()
+        {
+            room.reset();
+            room.start_segment(frame, slot, (frame - pool.frame) as usize);
         }
         self.leaving = std::mem::replace(&mut self.active, next);
         self.fade = Ramp::new(0, 0.0);
         if self.leaving.is_some() || generated.is_some_and(|room| room.rings()) {
             self.fade.declick_from(Ramp::new(0, 1.0), rate);
         }
-        self.active()
     }
 
     pub fn process(
@@ -264,24 +404,68 @@ impl LiveRoom {
         left: &mut [f32],
         right: &mut [f32],
     ) {
-        let frames = left.len();
+        let mut from = 0;
+        while let Some(index) = self.pending {
+            let change = pool.changes[index];
+            let at = (change.frame - pool.frame) as usize;
+            if at >= left.len() {
+                break;
+            }
+            if self.active.as_ref().map(|ir| ir.key) != change.key {
+                if from < at {
+                    self.render(pool, generated.as_deref_mut(), send, from..at, left, right);
+                }
+                self.select(
+                    pool,
+                    change.key,
+                    generated.as_deref_mut(),
+                    change.rate,
+                    change.frame,
+                    change.slot,
+                );
+                from = at;
+            }
+            self.pending = change.next;
+        }
+        self.render(pool, generated, send, from..left.len(), left, right);
+        debug_assert!(self.pending.is_none() || pool.frame + (left.len() as u64) < pool.end);
+    }
+
+    fn render(
+        &mut self,
+        pool: &mut IrPool,
+        mut generated: Option<&mut OrbitReverb>,
+        send: &[[f32; REVERB_BLOCK]; 2],
+        range: std::ops::Range<usize>,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        // An installed generated room bridges a short host block. Only a
+        // split of a full hop should preview its prefix without that delay.
+        let full_hop = left.len() == REVERB_BLOCK;
+        let frames = range.len();
+        let left = &mut left[range.clone()];
+        let right = &mut right[range.clone()];
+        let split = self.active.is_some() || full_hop;
         let current = self
             .active
             .as_mut()
             .map(|ir| &mut *ir.room)
             .or(generated.as_deref_mut());
         if let Some(room) = current {
-            room.process_block(&send[0][..frames], &send[1][..frames], left, right);
+            let input = send.each_ref().map(|s| &s[range.clone()]);
+            room.process_segment(split, input, left, right);
         }
         if !self.fade.is_moving() {
             return;
         }
+        let split = self.leaving.is_some() || full_hop;
         let old = self.leaving.as_mut().map(|ir| &mut *ir.room).or(generated);
         if let Some(room) = old {
             let silence = &[0.0; REVERB_BLOCK][..frames];
             let mut wet = [[0.0; REVERB_BLOCK]; 2];
             let [l, r] = &mut wet;
-            room.process_block(silence, silence, &mut l[..frames], &mut r[..frames]);
+            room.process_segment(split, [silence; 2], &mut l[..frames], &mut r[..frames]);
             for i in 0..frames {
                 let gain = self.fade.next();
                 left[i] += l[i] * gain;

@@ -2504,14 +2504,7 @@ impl StudioEngine {
                 .expect("checked playback")
                 .device
                 .stop_pending();
-        if stop_pending
-            || self.hold_start(emit)
-            || (initial_start
-                && self.waits_for_sounds()
-                && self
-                    .session
-                    .opening_rooms_pending(&self.live.as_ref().expect("checked playback").device))
-        {
+        if stop_pending || self.hold_start(emit) {
             // A held start keeps its output open: previews sound through it
             // as they would through a playing score.
             self.advance_previews();

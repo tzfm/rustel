@@ -1839,7 +1839,7 @@ pub(super) fn play_live(
         }
         let now = device.clock_seconds();
         if let Err(error) = session.with_panic_recovery(now, |session| {
-            session.kick_sample_loads_within(session.cycle_at_time(now), 16.0, WARM_QUERY_CEILING);
+            session.kick_opening_sample_loads(session.cycle_at_time(now), 16.0, WARM_QUERY_CEILING);
             Ok(())
         }) {
             warmup_error = Some(error);

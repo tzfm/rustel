@@ -23,8 +23,8 @@ impl Default for LiveReverbBatch {
 }
 
 impl LiveReverbBatch {
-    pub(super) fn request_orbit(&mut self, orbit: usize, params: crate::reverb::ReverbParams) {
-        self.requested[orbit.min(crate::scalar::MAX_ORBITS - 1)] = Some(params);
+    fn request_orbit(&mut self, orbit: u8, params: crate::reverb::ReverbParams) {
+        self.requested[usize::from(orbit)] = Some(params);
     }
 
     /// Asks for the room of `chain`: the last reverb a note of the turn
@@ -66,28 +66,24 @@ impl LiveReverbBatch {
     /// Observe an event whose worklet resources were prepared with its complete
     /// scheduling window before generation publication.
     pub fn observe_prepared(&mut self, device: &LiveScalarDevice, event: &crate::AudioEvent) {
-        self.observe_inserts(event);
+        let orbit = event
+            .controls
+            .orbit
+            .min(crate::scalar::MAX_ORBITS as u8 - 1);
+        let chain = self.observe_inserts(event);
         let send = event.controls.reverb.filter(|room| room.wet > 0.0);
-        let effects = event.controls.effects.iter().any(Option::is_some);
-        let chain = (effects && !event.controls.piano).then(|| event.controls.insert_chain());
         let delay = event.controls.delay.is_some_and(|delay| delay.wet != 0.0);
         if let Some(room) = send.filter(|room| room.ir.is_some()) {
-            device.observe_ir(event, room);
+            device.observe_ir(orbit, chain, room);
             if let Some(chain) = chain {
                 // Publish the destination before the note. A custom room
                 // brings its own reverb when the note activates.
                 device.ship_chain_room(chain, None, delay, true);
             }
         } else {
-            let reverb = send.map(|room| crate::reverb::ReverbParams {
-                ir: None,
-                size_secs: room.size_secs,
-                fade_secs: room.fade_secs,
-                lp_start_hz: room.lp_start_hz,
-                lp_end_hz: room.lp_end_hz,
-            });
+            let reverb = send.map(crate::ReverbControls::response_params);
             if let Some(params) = reverb {
-                self.request_orbit(usize::from(event.controls.orbit), params);
+                self.request_orbit(orbit, params);
             }
             if let Some(chain) = chain
                 && (reverb.is_some() || delay)
@@ -117,11 +113,15 @@ impl LiveReverbBatch {
         }
     }
 
-    fn observe_inserts(&mut self, event: &crate::AudioEvent) {
+    /// Return the chain eligible for room sends. The callback checks which
+    /// effects are actually available when the note starts.
+    fn observe_inserts(&mut self, event: &crate::AudioEvent) -> Option<u64> {
         self.latency = self.latency.max(event.controls.effect_latency());
         let chain = event.controls.insert_chain();
+        let mut has_effects = false;
         for (place, effect) in event.controls.effects.iter().enumerate() {
             if let Some(effect) = effect {
+                has_effects = true;
                 let slot = crate::insert::effect_slot(chain, effect.stage(place));
                 self.request_insert(slot, effect.key);
             }
@@ -129,6 +129,7 @@ impl LiveReverbBatch {
         if let Some(instrument) = event.controls.instrument {
             self.request_insert(crate::insert::instrument_slot(chain), instrument.key);
         }
+        (has_effects && !event.controls.piano).then_some(chain)
     }
 
     /// Install an accepted batch's inserts before publishing its events.

@@ -107,8 +107,7 @@ pub(super) struct LoadState {
     /// What the installed score needs: its first window after a start,
     /// what its text names after an edit. Let go once none is loading.
     installed: Vec<Followed>,
-    /// A start holds its cycle zero until `installed` has loaded and
-    /// `start_plugins` is 0.
+    /// A start holds cycle zero for its samples, plugin copies and opening rooms.
     start_held: bool,
     /// The plugin copies of the first window not ready, at the last look
     /// of a held start.
@@ -279,7 +278,10 @@ impl StudioEngine {
 
     /// What the score just installed by a start plays in its first window,
     /// as its onsets resolve, and the maps its text imports.
-    fn followed_in_first_window(&mut self, source: &str) -> Result<Vec<Followed>, RuntimeError> {
+    fn followed_in_first_window(
+        &mut self,
+        source: &str,
+    ) -> Result<(Vec<Followed>, bool), RuntimeError> {
         let mut followed = imports_in(source);
         let now = self.device_time();
         let (sounds, impulses) = self.session.with_panic_recovery(now, |session| {
@@ -292,6 +294,7 @@ impl StudioEngine {
         let samples = sounds.into_iter().filter(|sound| {
             !rustel_voice::is_synth_only_sound(sound.banked.as_deref().unwrap_or(&sound.s))
         });
+        let has_rooms = !impulses.is_empty();
         for sound in samples.chain(impulses) {
             push_new(
                 &mut followed,
@@ -302,7 +305,7 @@ impl StudioEngine {
                 },
             );
         }
-        Ok(followed)
+        Ok((followed, has_rooms))
     }
 
     /// Whether any of `followed` is still loading.
@@ -562,7 +565,8 @@ impl StudioEngine {
         source: &str,
         language: Language,
     ) -> Result<(), RuntimeError> {
-        self.load.installed = self.followed_in_first_window(source)?;
+        let (installed, has_rooms) = self.followed_in_first_window(source)?;
+        self.load.installed = installed;
         #[cfg(feature = "vst")]
         {
             self.load.start_plugins = 0;
@@ -589,7 +593,9 @@ impl StudioEngine {
         #[cfg(not(feature = "vst"))]
         let _ = language;
         self.load.start_held = self.waits_for_sounds()
-            && (self.loading_among(&self.load.installed) || self.load.start_plugins > 0);
+            && (has_rooms
+                || self.loading_among(&self.load.installed)
+                || self.load.start_plugins > 0);
         Ok(())
     }
 
@@ -600,7 +606,7 @@ impl StudioEngine {
 
     /// One turn of a held start: the layout reaches the display so its
     /// sliders can move, and cycle zero stays just ahead. False once the
-    /// first window's sounds have loaded and its plugin copies are ready,
+    /// first window's sounds, plugin copies and rooms have settled,
     /// when the start goes on. A look that fails ends the wait for the
     /// copies. In [`LoadMode::Async`] a start holds while it waits for the
     /// copies a close sent home: see [`Self::start_returns`].
@@ -619,11 +625,16 @@ impl StudioEngine {
         if self.load.start_plugins > 0 && self.look_at_start_copies(false).is_err() {
             self.load.start_plugins = 0;
         }
-        if !returning && !self.loading_among(&self.load.installed) && self.load.start_plugins == 0 {
+        let live = self.live.as_ref().expect("a held start is live");
+        // Start the room timeout only after the samples have reached the device.
+        if !returning
+            && !self.loading_among(&self.load.installed)
+            && self.load.start_plugins == 0
+            && !self.session.opening_rooms_pending(&live.device)
+        {
             self.load.start_held = false;
             return false;
         }
-        let live = self.live.as_ref().expect("a held start is live");
         let anchor = live.device.clock_seconds()
             + live.device.schedule_lead_seconds()
             + self.config.start_preroll.as_secs_f64();
@@ -838,7 +849,6 @@ impl StudioEngine {
         }
         if !self.load.installed.is_empty() && !self.loading_among(&self.load.installed) {
             self.load.installed.clear();
-            self.load.start_held &= self.load.start_plugins > 0;
         }
         let still_waiting = self.load.held_edit.is_some()
             || self
@@ -1192,6 +1202,77 @@ pub(super) mod tests {
             turn_until(&mut engine, "playback while loading", |engine| {
                 engine.session.confirmed_audio_generation() == Some(engine.generation())
             });
+        }
+
+        #[test]
+        fn a_start_waiting_only_for_its_room_can_be_replaced_or_stopped() {
+            fn collect_first_room(engine: &StudioEngine) {
+                let device = &engine.live.as_ref().unwrap().device;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut batch = rustel_audio::LiveReverbBatch::default();
+                while device.memory().reverbs == 0 {
+                    assert!(Instant::now() < deadline, "the first build did not arrive");
+                    batch.flush(device);
+                    std::thread::yield_now();
+                }
+                assert!(device.take_ir_selections().is_empty());
+            }
+            let score = r#"s("sine").room(1).ir("kick")"#;
+            let replacement = r#"s("saw").room(1).ir("kick").irspeed(2)"#;
+            for action in ["edit", "launch", "stop"] {
+                let library = loading_kick();
+                if action == "edit" {
+                    library.finish_loading_sample_for_test();
+                }
+                let mut engine = studio(LoadMode::Wait, &library);
+                let first = start(&mut engine, score);
+                if action != "edit" {
+                    library.finish_loading_sample_for_test();
+                }
+                // The first poll queues the build. Only a later poll can collect it.
+                turn(&mut engine);
+                assert!(engine.start_is_held(), "{action}");
+                assert!(engine.session.confirmed_audio_generation().is_none());
+                if action == "stop" {
+                    engine.request_stop();
+                    collect_first_room(&engine);
+                    turn_until(&mut engine, "stop", |e| !e.is_playing());
+                    engine.idle_turn(|_| Ok(()));
+                    assert!(!engine.is_playing());
+                    assert!(!engine.start_is_held());
+                    continue;
+                }
+                if action == "launch" {
+                    assert!(
+                        engine
+                            .arm_launch(replacement, Language::Strudel, 1.0, false)
+                            .expect("launch")
+                            .is_none()
+                    );
+                } else {
+                    assert!(engine.evaluate("s(", Language::Strudel).is_err());
+                    assert_eq!(engine.active_source(), Some(score));
+                    assert_eq!(engine.generation(), first.generation);
+                    assert!(engine.start_is_held());
+                }
+                let before = device_now(&engine);
+                let next = engine
+                    .evaluate(replacement, Language::Strudel)
+                    .expect("replace");
+                collect_first_room(&engine);
+                turn(&mut engine);
+                assert!(engine.start_is_held(), "the new room needs its own build");
+                assert_eq!(
+                    engine.live.as_ref().unwrap().initial_start_generation,
+                    Some(next.generation)
+                );
+                turn_until(&mut engine, "replacement", |e| {
+                    e.session.confirmed_audio_generation() == Some(next.generation)
+                });
+                assert!(engine.session.cycle_at_time(before) < 0.0);
+                assert_eq!(engine.active_source(), Some(replacement));
+                assert!(!engine.start_is_held());
+            }
         }
 
         #[test]

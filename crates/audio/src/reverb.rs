@@ -151,6 +151,31 @@ pub struct IrParams {
     pub begin: f32,
 }
 
+impl IrParams {
+    /// Fraction of the source used as the starting offset of the IR walk.
+    pub fn clamp_begin(begin: f32) -> f32 {
+        begin.clamp(0.0, 1.0)
+    }
+}
+
+impl crate::ReverbControls {
+    /// The parameters that shape the response, independent of send level.
+    /// Only the generated impulse uses the fade and lowpass ramp.
+    pub fn response_params(self) -> ReverbParams {
+        let generated = self.ir.is_none();
+        ReverbParams {
+            size_secs: self.size_secs,
+            fade_secs: if generated { self.fade_secs } else { 0.0 },
+            lp_start_hz: if generated { self.lp_start_hz } else { 0.0 },
+            lp_end_hz: if generated { self.lp_end_hz } else { 0.0 },
+            ir: self.ir.map(|ir| IrParams {
+                begin: IrParams::clamp_begin(ir.begin),
+                ..ir
+            }),
+        }
+    }
+}
+
 /// Largest `roomsize` accepted: the partition count (and with it the
 /// callback's multiply-accumulate cost) grows linearly with the tail.
 pub const MAX_REVERB_SECONDS: f32 = 10.0;
@@ -2768,7 +2793,91 @@ impl OrbitReverb {
     /// Whether the reverb can still give a sample other than zero while its
     /// input is zero from now on: its tail still sounds.
     pub(crate) fn rings(&self) -> bool {
-        self.left.rings() || self.right.rings()
+        self.left.rings()
+            || self.right.rings()
+            || (self.left.wet_len == 0
+                && [&self.left, &self.right].iter().any(|c| {
+                    c.stage[..c.stage_fill]
+                        .iter()
+                        .any(|s| s.abs() > SILENCE_EPSILON)
+                }))
+    }
+
+    /// Keep a newly selected room on the callback's hop grid. Only the
+    /// switch needs a partial transform on an otherwise aligned stream.
+    pub(crate) fn start_segment(&mut self, frame: u64, slot: usize, offset: usize) {
+        self.spread_tail_hops(frame, slot);
+        for channel in [&mut self.left, &mut self.right] {
+            channel.stage[..offset].fill(0.0);
+            channel.stage_fill = offset;
+        }
+    }
+
+    /// A room switch can split a hop. The usual short-block bridge adds
+    /// one hop of silence, which would move sound before the switch.
+    pub(crate) fn process_segment(
+        &mut self,
+        split: bool,
+        input: [&[f32]; 2],
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        if self.left.wet_len != 0
+            || (self.left.stage_fill == 0 && (!split || left.len() == REVERB_BLOCK))
+        {
+            return self.process_block(input[0], input[1], left, right);
+        }
+        let mut at = 0;
+        while at < left.len() {
+            let start = self.left.stage_fill;
+            let count = (REVERB_BLOCK - start).min(left.len() - at);
+            let end = start + count;
+            for (channel, samples) in [&mut self.left, &mut self.right].into_iter().zip(input) {
+                channel.dirty = true;
+                channel.stage[start..end].copy_from_slice(&samples[at..at + count]);
+                channel.stage[end..].fill(0.0);
+                channel.stage_fill = end % REVERB_BLOCK;
+            }
+            let (l, r) = (self.left.stage, self.right.stage);
+            let mut wet = [[0.0; REVERB_BLOCK]; 2];
+            let [wl, wr] = &mut wet;
+            if end == REVERB_BLOCK {
+                self.process_block(&l, &r, wl, wr);
+            } else {
+                if !self.rings() {
+                    break;
+                }
+                // Only the head depends on this hop. Preview its causal
+                // prefix with zero padding. The next preview or complete
+                // hop overwrites the same (oldest) history row.
+                let previous = |c: &MonoConvolver| (c.previous_block, c.head, c.filled);
+                let saved = [previous(&self.left), previous(&self.right)];
+                compute_stereo_head_wet(&mut self.left, &mut self.right, &l, &r);
+                for (channel, state) in [&mut self.left, &mut self.right].into_iter().zip(saved) {
+                    (channel.previous_block, channel.head, channel.filled) = state;
+                }
+                for i in start..end {
+                    let z = self.left.work[REVERB_BLOCK + i];
+                    wl[i] = z.re / FFT_SIZE as f32;
+                    wr[i] = z.im / FFT_SIZE as f32;
+                }
+                for (channel, out) in [&self.left, &self.right].into_iter().zip(&mut wet) {
+                    for tail in channel.tails.iter().flatten() {
+                        for (sample, value) in out[start..end]
+                            .iter_mut()
+                            .zip(&tail.wet[tail.wet_read + start..])
+                        {
+                            *sample += value;
+                        }
+                    }
+                }
+            }
+            for i in 0..count {
+                left[at + i] += wet[0][start + i];
+                right[at + i] += wet[1][start + i];
+            }
+            at += count;
+        }
     }
 
     /// Convolve one ≤128-frame block of the orbit's stereo send and ADD the
@@ -3004,7 +3113,7 @@ fn custom_ir(
             pcm.get(idx).copied().unwrap_or(0.0)
         };
         let len = src_frames as f64;
-        let offset = (f64::from(ir.begin).clamp(0.0, 1.0) * len).floor();
+        let offset = (f64::from(IrParams::clamp_begin(ir.begin)) * len).floor();
         let fill = ((f64::from(src_rate) * f64::from(params.size_secs)) as usize)
             .min(src_frames)
             .min(out_frames);
@@ -3174,6 +3283,48 @@ mod tests {
         }
         // And the wet stream carries real (nonzero) signal after the bridge.
         assert!(b[2176..].iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn split_room_returns_match_both_channels_through_the_tail() {
+        let mut aligned = OrbitReverb::generate(
+            48_000,
+            ReverbParams {
+                ir: None,
+                size_secs: 0.3,
+                fade_secs: 0.01,
+                lp_start_hz: 15_000.0,
+                lp_end_hz: 1_000.0,
+            },
+        );
+        let mut split = aligned.response().reverb();
+        let mut left = [0.0; REVERB_BLOCK];
+        let mut right = [0.0; REVERB_BLOCK];
+        left[17] = 1.0;
+        right[102] = -0.5;
+        for block in 0..128 {
+            let [mut l, mut r] = [[0.0; REVERB_BLOCK]; 2];
+            let [mut a, mut b] = [[0.0; REVERB_BLOCK]; 2];
+            aligned.process_block(&left, &right, &mut l, &mut r);
+            let cut = 1 + block % 127;
+            for range in [0..cut, cut..REVERB_BLOCK] {
+                split.process_segment(
+                    true,
+                    [&left[range.clone()], &right[range.clone()]],
+                    &mut a[range.clone()],
+                    &mut b[range],
+                );
+            }
+            for (expected, actual) in l.into_iter().chain(r).zip(a.into_iter().chain(b)) {
+                assert!((actual - expected).abs() < 1e-6, "block {block}");
+            }
+            if block == 4 {
+                left.fill(0.0);
+            }
+            if block == 8 {
+                right.fill(0.0);
+            }
+        }
     }
 
     #[test]

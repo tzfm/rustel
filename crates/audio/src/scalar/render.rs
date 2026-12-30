@@ -3307,6 +3307,33 @@ impl ScalarBackend {
         let pool = &mut self.ir_pool;
         let inline_responses = &mut self.inline_responses;
         let chain_rooms = &mut self.chain_rooms;
+        pool.begin_segment(start, end, |pool, pending| {
+            // A cut can withdraw a note until it reaches its send. After
+            // that the instrument or send line owns the queued audio.
+            if pending.source_frame >= start {
+                let voice = self.voices.iter().find(|v| v.id == pending.owner)?;
+                if voice
+                    .end
+                    .cut_from()
+                    .is_some_and(|at| at < pending.source_frame)
+                    || voice
+                        .end
+                        .cull_from()
+                        .is_some_and(|at| at < pending.source_frame)
+                {
+                    return None;
+                }
+            }
+            let slot = pending.slot();
+            let room = match pending.chain {
+                Some(id) => chain_rooms[slot]
+                    .as_deref_mut()
+                    .filter(|room| room.chain == id)
+                    .map(|room| &mut room.custom),
+                None => Some(&mut custom_rooms[slot]),
+            }?;
+            pending.resume(pool, room)
+        });
         let chain_room_budget = self.chain_room_budget.0;
         let chain_room_fallbacks = &mut self.chain_room_fallbacks;
         let insert_chains = &mut self.insert_chains;
@@ -4061,30 +4088,85 @@ impl ScalarBackend {
                     dispatch,
                     budget: chain_room_budget,
                 });
+                // The stages that serve the note, in signal order.
+                let instrument_stage = instrument.as_ref().map(|wanted| (crate::insert::instrument_slot(chain), wanted));
+                let stages = || instrument_stage.into_iter().chain(effects.into_iter().flatten());
+                // Each stage that does not serve the note starts its source
+                // that much later, and the output comes on its frame.
+                let delay = start_delay(&e.controls, stages().map(|(_, wanted)| wanted));
+                let output_lead = e.controls.chain_latency().saturating_sub(delay);
+                // The frame the source starts on, after the stages that do
+                // not serve the note.
+                let start_frame = e.onset_frame.saturating_add(u64::from(delay));
+                // The latency of the effects that serve the note. Its sends
+                // wait that long in the send lines, as its sound waits in the
+                // effects: see `SendLines`.
+                let send_lead = effects
+                    .iter()
+                    .flatten()
+                    .map(|(_, wanted)| wanted.latency())
+                    .fold(0, u32::saturating_add);
+                // A compressor runs the silence before the note from the
+                // first frame of the file.
+                let compressor_start = start_frame.saturating_sub(preroll);
+                // A rewind's cut ends the notes the instrument holds on the
+                // cut, less the output lead of the newest note of the chain. A
+                // note of the restarted score through a chain whose lead grew
+                // starts before that frame. The instrument then ends its notes
+                // on the start of that note, so the note sounds whole. A note
+                // of the score the cut ends that starts on that frame or after
+                // it gets no note, as the cut leaves out a note that waits. An
+                // instrument that renders ahead took its note at admission.
+                let instrument_at = crate::insert::instrument_slot(chain);
+                let (recut, left_out) = match (insert_bus, instrument, self.armed_takeover_cut) {
+                    (Some(bus), Some(_), Some((cut_frame, outgoing)))
+                        if !e.controls.piano
+                            && inserts[instrument_at.physical(bus)].as_ref().is_some_and(|held| !held.renders_ahead()) =>
+                    {
+                        let held_cut = cut_frame.saturating_sub(u64::from(insert_leads[bus]));
+                        (e.generation > outgoing && start_frame < held_cut, e.generation <= outgoing && start_frame >= held_cut)
+                    }
+                    _ => (false, false),
+                };
+                // SBD builds its graph before the note. A served instrument
+                // accepts the note at its input and owns its delayed output,
+                // even when the engine voice ends before that output arrives.
+                let source_frame = if instrument.is_some() {
+                    e.onset_frame.max(start).saturating_add(u64::from(delay))
+                } else {
+                    start_frame.max(start)
+                };
+                let instrument_output_frame = source_frame.saturating_add(u64::from(instrument.map_or(0, |stage| stage.latency())));
                 let muted = e.sample.is_some_and(|sample| sample.muted);
                 let mut room_missed = false;
                 let (reverb_wet, chain_reverb) = match e.controls.reverb {
                     Some(reverb) if reverb.wet > 0.0 => {
                         let orbit = (e.controls.orbit as usize).min(MAX_ORBITS - 1);
                         if !allow_inline_reverb {
-                            let send = crate::live_ir::RoomSend {
+                            let mut send = crate::live_ir::RoomSend {
                                 controls: reverb,
                                 generation: e.generation,
                                 orbit: orbit as u8,
                                 expected: ir_identity,
                                 identity: reverb.ir.and_then(|ir| bank.get(ir.sample)).map(crate::DecodedSample::identity),
                                 rate: sample_rate,
-                                frame: start,
+                                frame: instrument_output_frame,
+                                owner: self.next_voice_id + 1,
+                                source_frame,
                             };
-                            if muted {
+                            if muted || left_out {
                                 (0.0, false)
                             } else if room_bus.is_some_and(|bus| chain_rooms[bus].as_deref_mut().is_some_and(|room| {
-                                room.custom.activate(pool, send, Some(chain), room.reverb.as_deref_mut(), bus)
+                                room.custom.activate(pool, send, Some(chain), room.reverb.is_some(), bus)
                             })) {
                                 (reverb.wet, true)
                             } else {
                                 room_missed |= room_bus.is_some();
-                                let wet = if custom_rooms[orbit].activate(pool, send, None, reverbs[orbit].as_deref_mut(), orbit) {
+                                // Only the orbit send waits in the effect delay lines.
+                                if self.send_lines.as_ref().is_some_and(|lines| send_lead <= lines.reach()) {
+                                    send.frame = send.frame.saturating_add(u64::from(send_lead));
+                                }
+                                let wet = if custom_rooms[orbit].activate(pool, send, None, reverbs[orbit].is_some(), orbit) {
                                     reverb.wet
                                 } else {
                                     *missing_reverb_events += 1;
@@ -4115,46 +4197,6 @@ impl ScalarBackend {
                     }
                     _ => (0.0, false),
                 };
-                // The stages that serve the note, in signal order.
-                let instrument_stage = instrument.as_ref().map(|wanted| (crate::insert::instrument_slot(chain), wanted));
-                let stages = || instrument_stage.into_iter().chain(effects.into_iter().flatten());
-                // Each stage that does not serve the note starts its source
-                // that much later, and the output comes on its frame.
-                let delay = start_delay(&e.controls, stages().map(|(_, wanted)| wanted));
-                let output_lead = e.controls.chain_latency().saturating_sub(delay);
-                // The frame the source starts on, after the stages that do
-                // not serve the note.
-                let start_frame = e.onset_frame.saturating_add(u64::from(delay));
-                // A compressor runs the silence before the note from the
-                // first frame of the file.
-                let compressor_start = start_frame.saturating_sub(preroll);
-                // A rewind's cut ends the notes the instrument holds on the
-                // cut, less the output lead of the newest note of the chain. A
-                // note of the restarted score through a chain whose lead grew
-                // starts before that frame. The instrument then ends its notes
-                // on the start of that note, so the note sounds whole. A note
-                // of the score the cut ends that starts on that frame or after
-                // it gets no note, as the cut leaves out a note that waits. An
-                // instrument that renders ahead took its note at admission.
-                let instrument_at = crate::insert::instrument_slot(chain);
-                let (recut, left_out) = match (insert_bus, instrument, self.armed_takeover_cut) {
-                    (Some(bus), Some(_), Some((cut_frame, outgoing)))
-                        if !e.controls.piano
-                            && inserts[instrument_at.physical(bus)].as_ref().is_some_and(|held| !held.renders_ahead()) =>
-                    {
-                        let held_cut = cut_frame.saturating_sub(u64::from(insert_leads[bus]));
-                        (e.generation > outgoing && start_frame < held_cut, e.generation <= outgoing && start_frame >= held_cut)
-                    }
-                    _ => (false, false),
-                };
-                // The latency of the effects that serve the note. Its sends
-                // wait that long in the send lines, as its sound waits in the
-                // effects: see `SendLines`.
-                let send_lead = effects
-                    .iter()
-                    .flatten()
-                    .map(|(_, wanted)| wanted.latency())
-                    .fold(0, u32::saturating_add);
                 // Each stage gets the values of the note when the input of
                 // the note reaches it: the instrument at the start delay,
                 // and each effect after the latency of each stage before it.
@@ -4274,11 +4316,7 @@ impl ScalarBackend {
                     // from the start of the segment for a note that came late,
                     // as its values do. Its level changes at the output of
                     // that frame.
-                    let frame = e
-                        .onset_frame
-                        .max(start)
-                        .saturating_add(u64::from(delay))
-                        .saturating_add(u64::from(wanted.latency()));
+                    let frame = instrument_output_frame;
                     if offline || instrument_outputs.changes.len() < instrument_outputs.changes.capacity()
                     {
                         let index = instrument_outputs.changes.partition_point(|change| {
@@ -5164,6 +5202,7 @@ impl ScalarBackend {
             let mut sub_start = 0usize;
             while sub_start < frames {
                 let sub_len = (frames - sub_start).min(crate::reverb::REVERB_BLOCK);
+                pool.frame = start + sub_start as u64;
                 clear_orbit_slices(blocks, sends, active_blocks, active_sends, sub_len);
                 let mut dmask = active_delay_mask;
                 while dmask != 0 {
@@ -5253,6 +5292,7 @@ impl ScalarBackend {
             let mut sub_start = 0usize;
             while sub_start < frames {
                 let sub_len = (frames - sub_start).min(crate::reverb::REVERB_BLOCK);
+                pool.frame = start + sub_start as u64;
                 // The keyboard shares the output and master processing, but is
                 // not a score orbit. Score faders, ducking, DJF and routing must
                 // neither silence it nor redirect it to another output pair.
