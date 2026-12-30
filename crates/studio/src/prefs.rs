@@ -887,7 +887,7 @@ impl StudioPrefs {
     }
 
     /// When exactly one collaboration server is configured, borrow its display
-    /// name for the Scene menu heading (`Collab (<name>)`).
+    /// name for the File menu heading (`Collab (<name>)`).
     pub fn single_collab_server_name(&self) -> Option<&str> {
         if let Some(servers) = &self.collab_servers {
             return match servers.as_slice() {

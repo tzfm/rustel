@@ -1388,7 +1388,7 @@ pub struct MenuContext<'a> {
     /// At least one collaboration server is configured in Settings.
     pub has_collab_servers: bool,
     /// When exactly one collaboration server is configured, its display name
-    /// (for the `Collab (<name>)` heading in the Scene menu); `None` for 0 or 2+.
+    /// (for the `Collab (<name>)` heading in the File menu); `None` for 0 or 2+.
     pub single_collab_server: Option<&'a str>,
     /// The Collab side panel is currently visible for the active scene.
     pub collab_panel_open: bool,
@@ -1580,6 +1580,10 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 .enabled(cx.allows(LocalOnly::Export)),
         ]);
     }
+    let collab_heading = match cx.single_collab_server {
+        Some(name) => format!("Collab ({name})"),
+        None => "Collab".to_owned(),
+    };
     file_items.extend([
         MenuItem::action(MenuAction::ImportMidi, "Import MIDI\u{2026}", 'm', "")
             .enabled(cx.allows(LocalOnly::ImportFiles)),
@@ -1597,14 +1601,16 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
         MenuItem::separator(),
         // The set is a folder, and the desktop can show it.
         MenuItem::action(MenuAction::ShowSet, show_set_label(), 's', ""),
+        MenuItem::heading(&collab_heading),
+        MenuItem::action(MenuAction::HostCollab, "Host…", 'h', "")
+            .enabled(cx.has_collab_servers && !cx.in_collab_session),
+        MenuItem::action(MenuAction::JoinCollab, "Join…", 'j', "")
+            .enabled(cx.has_collab_servers && !cx.in_collab_session),
+        MenuItem::action(MenuAction::LeaveCollab, "Leave", 'v', "").enabled(cx.in_collab_session),
         MenuItem::separator(),
         MenuItem::action(MenuAction::Quit, "Quit", 'q', hint(BindAction::Quit)),
     ]);
     let file = Menu::new("File", 'F', file_items);
-    let collab_heading = match cx.single_collab_server {
-        Some(name) => format!("Collab ({name})"),
-        None => "Collab".to_owned(),
-    };
     let scene = Menu::new(
         "Scene",
         'S',
@@ -1695,13 +1701,6 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 hint(BindAction::SceneRewind),
             )
             .enabled(!cx.on_prebake && cx.allows(LocalOnly::Rewind)),
-            MenuItem::heading(&collab_heading),
-            MenuItem::action(MenuAction::HostCollab, "Host…", 'h', "")
-                .enabled(cx.has_collab_servers && !cx.in_collab_session),
-            MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
-                .enabled(cx.has_collab_servers && !cx.in_collab_session),
-            MenuItem::action(MenuAction::LeaveCollab, "Leave", 'v', "")
-                .enabled(cx.in_collab_session),
             MenuItem::heading("Language"),
         ]
         .into_iter()
@@ -2238,6 +2237,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_session_commands_live_under_collab_in_file() {
+        let built = menus(&context());
+        let file = built.iter().find(|menu| menu.title == "File").unwrap();
+        let heading = file
+            .items
+            .iter()
+            .position(|item| item.label == "Collab (Flok)")
+            .unwrap();
+        let actions = [
+            MenuAction::HostCollab,
+            MenuAction::JoinCollab,
+            MenuAction::LeaveCollab,
+        ];
+        for (row, action) in actions.into_iter().enumerate() {
+            assert_eq!(file.items[heading + 1 + row].id(), Some(action));
+            assert!(!built.iter().any(|menu| {
+                menu.title == "Scene" && menu.items.iter().any(|item| item.id() == Some(action))
+            }));
+        }
+    }
+
     /// File ▸ Strudel patterns is one collapsible group: closed it is a
     /// single header, and choosing the header puts its Import and Export
     /// rows in the same list, drawn under it. A MIDI import is a row of
@@ -2526,7 +2547,7 @@ mod tests {
         let menus = menus(&context());
         let mut state = MenuState::dropped_on(&menus, 0);
         assert_eq!(
-            state.key(&press(KeyCode::Char('j')), &menus),
+            state.key(&press(KeyCode::Char('z')), &menus),
             MenuKey::Consumed,
             "an unmatched letter fell through to the score"
         );
