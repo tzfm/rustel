@@ -54,6 +54,25 @@ impl From<&rustel_core::reference::ReferenceEntry> for Entry {
 }
 
 impl Entry {
+    fn needs_event_inputs(&self) -> bool {
+        self.heading() == "kabelsalat" && matches!(self.name.as_str(), "S" | "m" | "pat")
+    }
+
+    /// Show the graph body in help. The reference corpus keeps a playable
+    /// Strudel score, as do examples that use pattern inputs.
+    pub fn code_examples(&self) -> impl Iterator<Item = &str> {
+        let graph = self.heading() == "kabelsalat" && !self.needs_event_inputs();
+        self.examples.iter().map(move |score| {
+            if graph
+                && let Some(body) = score.strip_prefix("note(\"a3\").K(() => { ")
+                && let Some(body) = body.strip_suffix(" })")
+            {
+                return body;
+            }
+            score.as_str()
+        })
+    }
+
     /// Whether this entry names a sound, a scale or a chord. A score writes
     /// such a name in a string, so a call can have the same name.
     pub fn is_string_word(&self) -> bool {
@@ -99,6 +118,14 @@ impl Entry {
             &self.origin,
             &self.tags,
         )
+    }
+
+    /// In `saw(110).lpf(0.4)`, the receiver fills the first parameter of
+    /// `lpf`, so `0.4` sets the cutoff. Method-only entries omit the receiver.
+    pub fn parameter_index(&self, scope: ReferenceScope, argument: usize) -> usize {
+        let receiver = scope == ReferenceScope::KabelsalatMember
+            && !self.tags.iter().any(|tag| tag == "method");
+        argument + usize::from(receiver)
     }
 
     /// The parameter that the positional argument at `argument` fills. A
@@ -560,14 +587,17 @@ impl Reference {
     /// Whether a list in `scope` holds `entry` when no search narrows it:
     /// the search and the counts above share this.
     fn holds(&self, index: usize, entry: &Entry, scope: ReferenceScope) -> bool {
-        in_namespace(entry, scope) && !is_bypass(entry) && self.admits(index, entry, scope)
+        in_namespace(entry, scope) && !is_bypass(entry) && self.admits(index, scope)
     }
 
     /// Whether the position `scope` stands for takes `entry`: a graph node
     /// member after a dot in `K(...)`, a pattern call outside it, every name
     /// in a browser.
-    fn admits(&self, index: usize, entry: &Entry, scope: ReferenceScope) -> bool {
-        let graph = self.by_kabel_name.get(&entry.name) == Some(&index);
+    pub fn admits(&self, index: usize, scope: ReferenceScope) -> bool {
+        let Some(entry) = self.entry(index) else {
+            return false;
+        };
+        let graph = self.is_kabel_entry(index);
         match scope {
             ReferenceScope::Hydra => {
                 !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "method")
@@ -575,7 +605,8 @@ impl Reference {
             ReferenceScope::HydraMember => {
                 !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "global")
             }
-            ReferenceScope::Kabelsalat => {
+            ReferenceScope::KabelsalatSource if entry.needs_event_inputs() => false,
+            ReferenceScope::Kabelsalat | ReferenceScope::KabelsalatSource => {
                 graph && !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "method")
             }
             ReferenceScope::KabelsalatMember => {
@@ -652,9 +683,9 @@ impl Reference {
             ReferenceScope::Tidal => {
                 self.lookup_spelling(rustel_transpiler::tidal_library_name(word))
             }
-            ReferenceScope::Kabelsalat | ReferenceScope::KabelsalatMember => {
-                self.by_kabel_name.get(word).copied()
-            }
+            ReferenceScope::Kabelsalat
+            | ReferenceScope::KabelsalatSource
+            | ReferenceScope::KabelsalatMember => self.by_kabel_name.get(word).copied(),
             ReferenceScope::Hydra | ReferenceScope::HydraAll => self
                 .by_hydra_name
                 .get(word)
@@ -795,9 +826,7 @@ impl Reference {
             })
             // Hydra names stay in Hydra code, even for an explicit tag:
             // `osc` and `shape` mean something else in a pattern.
-            .filter(|(index, entry)| {
-                in_namespace(entry, scope) && self.admits(*index, entry, scope)
-            })
+            .filter(|(index, entry)| in_namespace(entry, scope) && self.admits(*index, scope))
             // An underscore asks for an inline/underscored callable, not a
             // one-character typo for `H`, `i`, `n`, etc. Keep fuzzy matching
             // within that family so partial names and typos still work.

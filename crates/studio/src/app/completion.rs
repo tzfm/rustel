@@ -120,6 +120,9 @@ impl App {
         if self.scenes.current().language() == Language::Tidal {
             return ReferenceScope::Tidal;
         }
+        if self.scenes.current().language() == Language::KabelSalat {
+            return ReferenceScope::KabelsalatSource;
+        }
         let source = self.editor().source();
         #[cfg(feature = "hydra")]
         if super::hydra_scope::in_hydra_code(&source, at.0, |name| {
@@ -127,7 +130,7 @@ impl App {
         }) {
             return ReferenceScope::Hydra;
         }
-        reference_scope(&source, at.0)
+        strudel_scope_at(&source, at.0).0
     }
 
     pub(super) fn reference_scope_at_caret(&self) -> ReferenceScope {
@@ -139,7 +142,7 @@ impl App {
     pub(super) fn reference_name_scope_at(&self, at: ByteOffset) -> ReferenceScope {
         let scope = self.reference_scope_at(at);
         if self.editor().source()[..at.0].trim_end().ends_with('.') {
-            member_scope(scope)
+            scope.member()
         } else {
             scope
         }
@@ -148,7 +151,7 @@ impl App {
     fn chain_reference_scope(&self, range: &Range<ByteOffset>) -> ReferenceScope {
         let scope = self.reference_name_scope_at(range.start);
         if range.is_empty() {
-            member_scope(scope)
+            scope.member()
         } else {
             scope
         }
@@ -285,7 +288,7 @@ impl App {
         // Where the argument's text starts, the quote that closes it, and
         // the call it belongs to.
         let (inside, quote, callee) = match language {
-            Language::Mini => return None,
+            Language::Mini | Language::KabelSalat => return None,
             Language::Mondo => {
                 let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
                 let open = open_quote(&source.as_bytes()[line..caret.0]);
@@ -307,7 +310,14 @@ impl App {
             #[cfg(feature = "supercollider")]
             Language::SuperCollider => return None,
             Language::Strudel => {
-                let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
+                let start = match rustel_runtime::lint::kabelsalat_body_at(&source, caret.0) {
+                    Some((Language::Strudel, expression)) => expression.start,
+                    Some(_) => return None,
+                    None => 0,
+                };
+                let line = source[start..caret.0]
+                    .rfind('\n')
+                    .map_or(start, |at| start + at + 1);
                 let (open, quote) = open_quote(&source.as_bytes()[line..caret.0])?;
                 let object_callee = self
                     .object_key_before_string_at_caret()
@@ -886,8 +896,8 @@ impl App {
         let Some(before) = source.get(..caret) else {
             return LinkPlace::Here;
         };
-        let code = rustel_runtime::lint::code_only(&source);
-        let typed = rustel_runtime::lint::code_only(before);
+        let code = code_at(&source, caret);
+        let typed = code_at(before, caret);
         let past = |open: usize, callee: String| match super::args::members(&code, open, false)
             .and_then(|members| members.last().map(|last| last.end))
         {
@@ -1083,6 +1093,7 @@ impl App {
                     let caret = self.completion_scope_at_caret();
                     (!panel.scope.is_browser() && panel.scope != caret)
                         || panel.scope.is_hydra() != caret.is_hydra()
+                        || panel.scope.is_kabelsalat() != caret.is_kabelsalat()
                 }
             });
         let retarget = self.reference_panel.is_some()
@@ -1150,7 +1161,7 @@ impl App {
                         (None, Some((word, _))) => {
                             ReferencePanel::browse_in(&self.reference, word, scope)
                         }
-                        (None, None) if enclosing.is_some() => {
+                        (None, None) if enclosing.is_some() || scope.is_kabelsalat() => {
                             ReferencePanel::browse_in(&self.reference, "", scope)
                         }
                         (None, None) if scope.is_hydra() => {
@@ -1270,16 +1281,6 @@ fn word_ending(text: &str) -> Option<String> {
         .then(|| name.to_owned())
 }
 
-/// The namespace of a name written after a dot. Pattern methods share
-/// their namespace with pattern globals.
-fn member_scope(scope: ReferenceScope) -> ReferenceScope {
-    match scope {
-        ReferenceScope::Kabelsalat => ReferenceScope::KabelsalatMember,
-        ReferenceScope::Hydra => ReferenceScope::HydraMember,
-        other => other,
-    }
-}
-
 /// Whether `code` ends in the graph of the call opened at `open`. The
 /// arguments of a `K(…)` after its graph are ordinary code.
 fn in_graph_of(code: &str, open: usize) -> bool {
@@ -1301,20 +1302,42 @@ pub(super) fn ends_in_graph(code: &str) -> bool {
     false
 }
 
-fn reference_scope(source: &str, caret: usize) -> ReferenceScope {
-    let in_graph = source
-        .get(..caret)
-        .is_some_and(|prefix| ends_in_graph(&rustel_runtime::lint::code_only(prefix)));
-    if in_graph {
+/// The pattern or graph namespace at a Strudel caret and the code to
+/// scan there. Inside a graph literal the enclosing quotes belong to Strudel.
+pub fn strudel_scope_at(source: &str, caret: usize) -> (ReferenceScope, Range<usize>) {
+    let body = match rustel_runtime::lint::kabelsalat_body_at(source, caret) {
+        Some((Language::Strudel, expression)) => expression,
+        Some((_, graph)) => return (ReferenceScope::KabelsalatSource, graph),
+        None => 0..source.len(),
+    };
+    let in_graph = source.get(body.start..caret).is_some_and(|prefix| {
+        prefix.contains('K') && ends_in_graph(&rustel_runtime::lint::code_only(prefix))
+    });
+    let scope = if in_graph {
         ReferenceScope::Kabelsalat
     } else {
         ReferenceScope::Pattern
-    }
+    };
+    (scope, body)
+}
+
+/// Keep the offsets of a graph written inside a Strudel string. Only the
+/// graph's own calls belong to the help, completion and knob controls.
+pub(super) fn code_at(source: &str, caret: usize) -> String {
+    use rustel_runtime::lint::{code_only, kabelsalat_body_at};
+    let Some((_, body)) = kabelsalat_body_at(source, caret) else {
+        return code_only(source);
+    };
+    let mut code = String::with_capacity(source.len());
+    code.extend(std::iter::repeat_n(' ', body.start));
+    code.push_str(&code_only(&source[body]));
+    code.extend(std::iter::repeat_n(' ', source.len() - code.len()));
+    code
 }
 
 /// Static graph helpers keep their receiver when searched or replaced.
 /// Ordinary node methods remain unqualified names such as `sine`.
-fn reference_name_range(source: &str, name: Range<usize>) -> Range<usize> {
+pub fn reference_name_range(source: &str, name: Range<usize>) -> Range<usize> {
     if name.start > 0 && source.as_bytes()[name.start - 1] == b'.' {
         let receiver = scan::name_ending_at(source, name.start - 1);
         if matches!(&source[receiver.clone()], "Node" | "nodeRegistry") {
@@ -1325,7 +1348,7 @@ fn reference_name_range(source: &str, name: Range<usize>) -> Range<usize> {
 }
 
 fn enclosing_call_argument(source: &str, caret: usize) -> Option<(Range<usize>, usize)> {
-    let code = rustel_runtime::lint::code_only(source.get(..caret)?);
+    let code = code_at(source.get(..caret)?, caret);
     scan::open_parens(&code, code.len()).find_map(|open| {
         let name = reference_name_range(&code, scan::name_before(&code, open)?);
         Some((name, call_argument_index(&code, open)))
@@ -1487,12 +1510,22 @@ pub(super) fn word_before(
 
 #[cfg(test)]
 mod argument_context_tests {
-    use super::{ReferenceScope, enclosing_call_argument, reference_scope};
+    use super::{ReferenceScope, enclosing_call_argument, strudel_scope_at};
 
     #[test]
     fn graph_and_pattern_boundaries_follow_the_caret_context() {
+        let reference_scope = |source: &str, at| strudel_scope_at(source, at).0;
         for (source, scope) in [
             ("sine(", ReferenceScope::Pattern),
+            ("kabelsalat`\nsine(", ReferenceScope::KabelsalatSource),
+            (
+                r"kabelsalat`noise().delay(.1, '\${si",
+                ReferenceScope::KabelsalatSource,
+            ),
+            ("kabelsalat('sine(", ReferenceScope::KabelsalatSource),
+            ("kabelsalat`sine(220).out()`.gain(", ReferenceScope::Pattern),
+            ("// kabelsalat`sine(", ReferenceScope::Pattern),
+            ("other_kabelsalat`sine(", ReferenceScope::Pattern),
             ("note('c3').K(() => sine(", ReferenceScope::Kabelsalat),
             (
                 "note('c3').worklet (() => {\n sine(",
@@ -1568,6 +1601,8 @@ mod argument_context_tests {
             ("K(() => Node.parseInput (", "Node.parseInput", 0),
             ("K(() => nodeRegistry.get(", "nodeRegistry.get", 0),
             ("K(() => input.sine(", "sine", 0),
+            ("stack(kabelsalat('sine(220).lpf(0.5, ", "lpf", 1),
+            ("stack(kabelsalat`\nconst wave = sine(", "sine", 0),
         ] {
             let (name, actual) = enclosing_call_argument(source, source.len())
                 .unwrap_or_else(|| panic!("missing call: {source}"));
@@ -1609,6 +1644,8 @@ mod scoped_completion_tests {
             ("$: |s(\"bd\").gain(0.5)\n", "s"),
             ("$: s(\"bd\").gain|(0.5)\n", "gain"),
             ("$: stack(s(\"bd\").|gain(0.5))\n", "gain"),
+            ("$: kabelsalat`sine(220).|lpf(0.4).out()`\n", "lpf"),
+            ("$: kabelsalat('sine(220).|lpf(0.4).out()')\n", "lpf"),
         ] {
             seed(&mut app, marked);
             app.sync_editor_keybindings();
@@ -1617,6 +1654,36 @@ mod scoped_completion_tests {
             }
             assert_eq!(app.status, format!("reference - {name}"), "{marked}");
         }
+    }
+
+    #[test]
+    fn vim_menu_switches_to_graph_help_even_without_a_k_call() {
+        use crate::app::tests::support::press;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = crate::app::tests::support::app_over(directory.path());
+        app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+        app.ui_settings.vim_list_navigation = true;
+        app.vim_config.set_mappings_for_test(
+            crate::vim_config::VimMappings::parse_with_defaults("").expect("mappings"),
+        );
+        app.frame = Rect::new(0, 0, 120, 32);
+        seed(&mut app, "|sine(220).out()");
+        app.sync_editor_keybindings();
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+        // Plain k moves up while Vim list navigation is on.
+        press(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+        assert_eq!(app.scenes.current().language(), Language::KabelSalat);
+        for key in ['g', 'd'] {
+            press(&mut app, KeyCode::Char(key), KeyModifiers::NONE);
+        }
+        let panel = app.reference_panel.as_ref().expect("graph help");
+        assert_eq!(panel.scope, ReferenceScope::KabelsalatSource);
+        assert_eq!(
+            panel.selected_result(),
+            app.reference.lookup_in("sine", ReferenceScope::Kabelsalat)
+        );
     }
 
     /// Vim's block caret on the quote that opens a string stands in that
@@ -1652,6 +1719,23 @@ mod scoped_completion_tests {
         let directory = tempfile::tempdir().expect("temp dir");
         let mut app = crate::app::tests::support::app_over(directory.path());
         for (marked, scope, query) in [
+            ("kabelsalat`si|`", ReferenceScope::KabelsalatSource, "si"),
+            (
+                "kabelsalat`sine(${sine| ? 220 : 110}).out()`",
+                ReferenceScope::Pattern,
+                "sine",
+            ),
+            ("kabelsalat`sine(${si|", ReferenceScope::Pattern, "si"),
+            (
+                "kabelsalat`sine(${Number(`2${2}0`)}).lp|`",
+                ReferenceScope::KabelsalatMember,
+                "lp",
+            ),
+            (
+                "kabelsalat('sine(220).lp|')",
+                ReferenceScope::KabelsalatMember,
+                "lp",
+            ),
             ("K(|", ReferenceScope::Kabelsalat, ""),
             ("K(() => S(|", ReferenceScope::Pattern, ""),
             ("K(() => si|)", ReferenceScope::Kabelsalat, "si"),
@@ -1745,6 +1829,20 @@ mod scoped_completion_tests {
             );
             assert_eq!(panel.selected_result(), Some(graph_sine));
         }
+    }
+
+    #[test]
+    fn changing_the_language_dismisses_a_completion_for_the_old_language() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = crate::app::tests::support::app_over(directory.path());
+        seed(&mut app, "sine|");
+        app.toggle_reference_browse();
+        assert!(app.reference_panel.is_some());
+        app.set_scene_language(Language::KabelSalat);
+        assert!(app.reference_panel.is_none());
+        app.toggle_reference_browse();
+        let graph = app.reference_panel.as_ref().expect("graph completion");
+        assert_eq!(graph.scope, ReferenceScope::KabelsalatSource);
     }
 
     #[test]

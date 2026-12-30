@@ -164,8 +164,34 @@ fn kabelsalat_completion_inserts_values_without_call_parentheses() {
 }
 
 #[test]
+fn a_kabelsalat_scene_plays_the_completed_graph() {
+    let mut studio = hermetic();
+    studio.set_score("sine.mul(0.1).out()");
+    for key in [KeyCode::F(1), KeyCode::Char('s'), KeyCode::Char('k')] {
+        studio.press(key, KeyModifiers::NONE);
+    }
+    let scene = studio.current_scene().expect("a scene");
+    let file = studio.set_directory().join(format!("{scene}.kabel"));
+    assert!(file.is_file());
+    studio.set_caret(4);
+    studio.chord("ctrl+space");
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.type_text("220");
+    assert_eq!(studio.score(), "sine(220).mul(0.1).out()");
+    studio.chord("ctrl+s");
+    studio.pump_until(
+        std::time::Duration::from_secs(6),
+        "KabelSalat scene plays",
+        |s| s.studio.is_playing() && s.studio.master_peak() > 0.01,
+    );
+    assert_eq!(studio.studio.errors(), None);
+}
+
+#[test]
 fn kabelsalat_completion_distinguishes_oscillator_calls_from_pattern_signals() {
     for (text, occurrence, expected) in [
+        ("$: kabelsalat`sine`", 0, "$: kabelsalat`sine()`"),
+        ("$: kabelsalat('sine')", 0, "$: kabelsalat('sine()')"),
         (
             "$: note(\"c3\").K(() => sine)",
             0,

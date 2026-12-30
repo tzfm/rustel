@@ -177,6 +177,96 @@ fn overlapping_graphs_have_independent_state_and_mix() {
     assert_eq!(backend.missing_kabel_events(), 0);
 }
 
+fn whole_graph(program: Program, start: f64, end: f64, lane: u64) -> OnsetEvent {
+    let rate = f64::from(RATE);
+    let mut onset = event(program, start.ceil() as u64, end.ceil() as u64, 1.0);
+    onset.duration_secs = ((end - start) / rate) as f32;
+    onset.onset_lead = (start.ceil() - start) as f32;
+    onset.controls.kabel_continuation = std::num::NonZeroU64::new(lane);
+    let graph = onset.controls.kabel.as_mut().expect("graph onset");
+    graph.start_secs = start / rate;
+    graph.gate_end_secs = end / rate;
+    graph.end_secs = end / rate;
+    onset
+}
+
+#[test]
+fn a_whole_graph_keeps_its_clock_and_delay_across_cycles() {
+    let source = r#"{"nodes":[
+        {"type":"time"},{"type":"n","value":0.001},{"type":"delay","inputs":[0,1]},
+        {"type":"n","value":441},{"type":"sine","inputs":[3]},
+        {"type":"n","value":1},{"type":"output","inputs":[2]},{"type":"output","inputs":[4,5]}
+    ]}"#;
+    let graph = || Program::from_json(source).unwrap();
+    // First switch exactly on a block boundary, then between samples at 137 BPM.
+    let cycle = 240.0 * f64::from(RATE) / 137.0;
+    let end = 256.0 + 2.0 * cycle;
+    let continuous = [whole_graph(graph(), 0.0, end, 1)];
+    let cycles = [
+        whole_graph(graph(), 0.0, 256.0, 1),
+        whole_graph(graph(), 256.0, 256.0 + cycle, 1),
+        // A MIDI press requeries the same score under a fresh generation.
+        whole_graph(graph(), 256.0 + cycle, end, 1).with_generation(1),
+    ];
+    let stop = end.ceil() as usize;
+    let reference = render_after(256, stop + 128, &continuous);
+    assert!(reference[(stop - 1) * 2] > 0.1);
+    assert!(reference[stop * 2..].iter().all(|s| *s == 0.0));
+    assert!(render_after(256, stop + 128, &cycles) == reference);
+}
+
+#[test]
+fn simultaneous_graphs_keep_their_clocks_when_the_order_changes() {
+    let clock = stereo(r#"{"type":"time"}"#);
+    let silent = stereo(r#"{"type":"n","value":0}"#);
+    let events = [
+        whole_graph(silent, 0.0, 256.0, 1),
+        whole_graph(clock, 0.0, 256.0, 1),
+        whole_graph(clock, 256.0, 512.0, 1),
+        whole_graph(silent, 256.0, 512.0, 1),
+    ];
+    let reference = [whole_graph(clock, 0.0, 512.0, 1)];
+    assert!(render_after(0, 512, &events) == render_after(0, 512, &reference));
+}
+
+#[test]
+fn a_new_lane_a_gap_or_per_note_k_starts_its_own_graph() {
+    let clock = stereo(r#"{"type":"time"}"#);
+    for (lane, next, gap) in [(1, 2, 0), (1, 1, 16), (0, 0, 0)] {
+        let start = (256 + gap) as f64;
+        let events = [
+            whole_graph(clock, 0.0, 256.0, lane),
+            whole_graph(clock, start, start + 256.0, next),
+        ];
+        let pcm = render_after(0, 512 + gap, &events);
+        assert!(pcm[510] > 0.0);
+        assert_eq!(pcm[..512], pcm[512 + 2 * gap..]);
+    }
+}
+
+#[test]
+fn only_the_same_lane_inherits_a_named_delay_on_a_live_edit() {
+    // The edit changes the delay input within a render block. The next
+    // patch must still play every sample of the previous 96-frame tail.
+    let source = r#"{"nodes":[
+        {"type":"n","value":VALUE},{"type":"n","value":0.002},{"type":"n","value":"echo"},
+        {"type":"delay","inputs":[0,1,2]},{"type":"output","inputs":[3]}
+    ]}"#;
+    let graph = |value| Program::from_json(&source.replace("VALUE", value)).unwrap();
+    for lane in [1, 2] {
+        let events = [
+            whole_graph(graph("0.5"), 0.0, 200.5, 1),
+            whole_graph(graph("0"), 200.5, 512.0, lane).with_generation(1),
+        ];
+        let pcm = render_after(0, 512, &events);
+        let expected = if lane == 1 { 0.5 } else { 0.0 };
+        for frame in 201..297 {
+            assert!((pcm[frame * 2] - expected).abs() < 1e-6, "frame {frame}");
+        }
+        assert!(pcm[297 * 2..].iter().all(|s| s.abs() < 1e-6));
+    }
+}
+
 #[test]
 fn pooled_graphs_follow_a_new_sample_rate() {
     let sine = Program::from_json(

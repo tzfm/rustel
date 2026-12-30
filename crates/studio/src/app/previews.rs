@@ -538,10 +538,11 @@ impl App {
                 .as_ref()
                 .is_none_or(|sounding| sounding.restore.is_some());
         if over_a_score
-            && self
-                .audible_scene
-                .and_then(|id| self.scenes.get(id))
-                .is_some_and(|scene| scene.language() != Language::Strudel)
+            && (self.installed_language != Language::Strudel
+                || self
+                    .audible_scene
+                    .and_then(|id| self.scenes.get(id))
+                    .is_some_and(|scene| scene.language() != Language::Strudel))
         {
             self.toast("a snippet plays under a Strudel score only");
             return;
@@ -2529,6 +2530,13 @@ mod tests {
 
             app.preview_snippet_score("$: s(\"hh\")");
 
+            assert!(app.snippet_preview.is_none());
+            assert!(app.pending_evaluation.is_none());
+
+            // Changing the editor language does not change what plays.
+            app.set_scene_language(Language::Strudel);
+            app.installed_language = Language::KabelSalat;
+            app.preview_snippet_score("$: s(\"hh\")");
             assert!(app.snippet_preview.is_none());
             assert!(app.pending_evaluation.is_none());
         }

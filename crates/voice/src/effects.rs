@@ -823,6 +823,28 @@ pub(super) fn diode_controls(
     })
 }
 
+/// Keep the lane across equal events. A change in pattern controls such as
+/// gain starts a fresh voice. The renderer compares the program itself.
+pub(super) fn kabel_continuation(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Option<std::num::NonZeroU64> {
+    use std::hash::{Hash, Hasher};
+    let lane = object.get("_kabelContinuous")?.as_f64()?;
+    if !(1.0..=f64::from(u32::MAX)).contains(&lane)
+        || lane.fract() != 0.0
+        || !object.contains_key("workletGraph")
+    {
+        return None;
+    }
+    let mut key = rustel_core::WordHasher::default();
+    for (name, value) in object {
+        if name != "workletGraph" {
+            (name, value).hash(&mut key);
+        }
+    }
+    std::num::NonZeroU64::new(key.finish())
+}
+
 pub(super) fn kabel_controls(
     object: &serde_json::Map<String, serde_json::Value>,
     start_secs: f64,

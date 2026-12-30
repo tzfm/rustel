@@ -501,6 +501,10 @@ impl App {
                 .as_ref()
                 .is_none_or(|update| update.scene != scene)
             && self.installed_revision.as_deref() == Some(source_revision(source).as_str())
+            && self
+                .scenes
+                .get(scene)
+                .is_some_and(|entry| entry.language() == self.installed_language)
             && !self.controls_diverged_from(source)
     }
 

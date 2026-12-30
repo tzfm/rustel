@@ -3,6 +3,7 @@ use super::*;
 mod bindings;
 mod gamepad;
 mod midi;
+pub(super) use midi::InputOpener;
 mod patterns;
 mod script_helpers;
 mod strudel_surface;

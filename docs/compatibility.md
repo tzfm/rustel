@@ -8,7 +8,7 @@ Studio's reference describes each call and its limits.
 
 | Feature | Limit |
 | --- | --- |
-| KabelSalat graphs | Graphs run natively with `K`, `worklet`, `S` and `audioin`. Custom JS ugens (`registerUgen`) and inline widgets are not supported, and graphs have bounded resource limits. See [KabelSalat graphs](kabelsalat.md) for details. |
+| KabelSalat graphs | Play a `.kabel` score or use the `kabelsalat` tag in Strudel. The same native engine runs `K` and `worklet` graphs. Custom JS ugens (`registerUgen`) and inline widgets are not supported, and graphs have bounded resource limits. See [KabelSalat graphs](kabelsalat.md) for details. |
 | Csound | Native instruments are supported. Requires double-precision Csound 6.18 or later 6.x. One-shot commands require `--allow-csound`. Studio enables native orchestras at startup. Audio uses the host sample rate, stereo output and `ksmps=1`. See [Csound](csound.md) for loading, instruments and routing. |
 | `mousex`, `mouseX`, `mousey`, `mouseY` | Follow the mouse over the terminal in Studio, from 0 to 1. Elsewhere and in exports they return 0. |
 | `keyDown`, `_keyDown`, `whenKey` | Follow held terminal keys in Studio when playback is running (terminals without key-release reporting use a short hold window). Elsewhere and in exports they return `false`. |

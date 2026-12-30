@@ -106,6 +106,7 @@ impl LiveScalarDevice {
             fx_reverb_cache: std::sync::Mutex::new(Vec::with_capacity(8)),
             chain_room_cache: std::sync::Mutex::new(ChainRoomCache::new()),
             kabel_cache: std::sync::Mutex::new(Vec::with_capacity(crate::MAX_KABEL_GRAPHS)),
+            kabel_inputs: std::sync::Mutex::new(None),
             program_cache: std::sync::Mutex::new(Vec::new()),
             insert_cache: std::sync::Mutex::new(Vec::with_capacity(
                 crate::insert::INSERT_SLOTS * 3,
@@ -3776,9 +3777,15 @@ mod tests {
         #[cfg(feature = "test-support")]
         #[test]
         fn pending_stop_preserves_new_kabel_assets_and_discards_old_onsets() {
+            struct Port(f64);
+            impl rustel_kabel::Inputs for Port {
+                fn control(&self, _id: f64) -> Option<f64> {
+                    Some(self.0)
+                }
+            }
             let _tripwire_guard = tripwire_assertion_guard();
             let program = rustel_kabel::Program::from_json(
-                r#"{"nodes":[{"type":"n","value":0.25},{"type":"output","inputs":[0]}]}"#,
+                r#"{"nodes":[{"type":"n","value":1},{"type":"cc","inputs":[0]},{"type":"output","inputs":[1]}]}"#,
             )
             .unwrap();
             let note = |frame| {
@@ -3793,12 +3800,15 @@ mod tests {
             };
             let mut manual = ManualLiveOutput::new(48_000, 7).unwrap();
             let mut output = [0.0; 128 * 2];
+            manual
+                .device()
+                .set_kabel_inputs(Arc::new(|| Arc::new(Port(0.25))));
             let initial = note(0);
             let publication = manual.device().ensure_kabel(&initial).unwrap();
             assert!(manual.device().push(initial));
             drop(publication);
             manual.render(&mut output);
-            assert!(output.iter().any(|sample| sample.abs() > 1e-6));
+            assert!(output.iter().any(|sample| *sample > 1e-6));
 
             let old = [note(2048), note(128)];
             let publication = manual.device().prepare_kabel_events(&old).unwrap();
@@ -3808,6 +3818,9 @@ mod tests {
             manual.device().stop();
             manual.device().resume();
 
+            manual
+                .device()
+                .set_kabel_inputs(Arc::new(|| Arc::new(Port(-0.25))));
             let new = [note(640), note(640)];
             let publication = manual.device().prepare_kabel_events(&new).unwrap();
             assert!(manual.device().push(new[0].clone()));
@@ -3820,7 +3833,7 @@ mod tests {
             }
             assert!(!manual.device().stop_pending());
             manual.render(&mut output);
-            assert!(output.iter().any(|sample| sample.abs() > 1e-6));
+            assert!(output.iter().any(|sample| *sample < -1e-6));
             assert_eq!(manual.device().report().accepted_events, 3);
             assert_eq!(manual.device().report().refused_voices, 0);
             assert_eq!(manual.device().report().ring_depth, 0);

@@ -156,6 +156,8 @@ pub(crate) const MAX_KABEL_PROGRAMS: usize = 4096;
 /// Immutable graph code retained until every queued use has finished.
 pub(crate) struct PreparedKabelProgram {
     pub program: rustel_kabel::Program,
+    /// The producer owns publication and final release. The callback only borrows.
+    pub inputs: Option<std::sync::Arc<dyn rustel_kabel::Inputs>>,
     pub until_frame: u64,
 }
 
@@ -736,6 +738,7 @@ mod tests {
                 r#"{"nodes":[{"type":"n","value":0.25},{"type":"output","inputs":[0]}]}"#,
             )
             .expect("program"),
+            inputs: None,
             until_frame: 128,
         }))
     }

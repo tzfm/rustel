@@ -73,7 +73,7 @@ fn invalid_graph_replacements_keep_the_playing_score() {
             .reload_at_cancellable("pure('playing')", Language::Strudel, 0.0, &stopped)
             .expect("initial score");
         for source in [
-            "K(midifreq().out())",
+            "K(noSuchNode().out())",
             "K(n(1).raw('unknown(t)').out())",
             "K(n(Infinity).out())",
             "K(n(1) + )",
@@ -94,5 +94,138 @@ fn invalid_graph_replacements_keep_the_playing_score() {
                 "{source}"
             );
         }
+    });
+}
+
+#[test]
+fn a_whole_graph_and_its_literal_keep_time_across_cycles() {
+    on_score_thread(|| {
+        let graph = "const amp = 0.05; time().mul(amp).out()";
+        let mut session = Session::new().expect("session");
+        session
+            .evaluate_as(graph, Language::KabelSalat)
+            .expect("score");
+        let pcm = session.render_pcm(2.2).expect("render");
+        let at =
+            |seconds: f64| pcm[(seconds * f64::from(session.config().sample_rate)) as usize * 2];
+        assert!(at(0.5) > 0.0);
+        assert!(
+            at(2.1) > at(1.9),
+            "graph time restarted at a cycle boundary"
+        );
+        for source in [
+            Language::KabelSalat.as_strudel(graph),
+            format!("kabelsalat('{graph}')"),
+            format!("kabelsalat(\"{graph}\")"),
+        ] {
+            session.evaluate(&source).expect("score");
+            assert!(session.render_pcm(2.2).expect("render") == pcm, "{source}");
+        }
+    });
+}
+
+#[test]
+fn template_escapes_sound_the_same_with_or_without_substitutions() {
+    on_score_thread(|| {
+        let expected = render("kabelsalat('n(0.1).out()')");
+        for score in [
+            r"kabelsalat`n(\`a\${1}\`.length * 0.05).out()`",
+            r"kabelsalat`n(\`a\${1}\`.length * ${0.05}).out()`",
+            r"kabelsalat`n(/\\d/.test('5') ? 0.1 : 0.2).out()`",
+        ] {
+            assert!(render(score) == expected, "{score}");
+        }
+    });
+}
+
+#[test]
+fn the_same_graph_in_two_parts_has_independent_clocks() {
+    on_score_thread(|| {
+        let mut session = Session::new().expect("session");
+        for (part, order) in [(u64::MAX - 1, "p, silence"), (u64::MAX, "silence, p")] {
+            let source = format!("const p = kabelsalat`time().mul(.05).out()`; slowcat({order})");
+            session
+                .evaluate_part(rustel_runtime::PartId(part), &source, Language::Strudel)
+                .expect("part");
+        }
+        let pcm = session.render_pcm(2.1).expect("render");
+        let boundary = session.config().sample_rate as usize * 4;
+        assert!(pcm[boundary - 2] > 0.01);
+        assert!(pcm[boundary + 512] > 0.0);
+        assert_eq!(pcm[..1024], pcm[boundary..boundary + 1024]);
+    });
+}
+
+#[test]
+fn a_mixed_score_keeps_graph_names_local_and_k_per_note() {
+    on_score_thread(|| {
+        let mut session = Session::new().expect("session");
+        session
+            .evaluate(
+                r#"
+            $: kabelsalat`const osc = module("osc", x => sine(x)); osc(220).mul(.1).out()`
+            $: note("a2 c3").K(sine(sFreq).mul(.1).out())
+            $: tidal`s "sine"`
+            $: mondo`s bd`
+        "#,
+            )
+            .expect("score");
+        let events = session.query(Fraction::ZERO, Fraction::ONE).expect("query");
+        let count = |key| {
+            events
+                .iter()
+                .filter(|hap| hap.value.get(key).is_some())
+                .count()
+        };
+        assert_eq!(count("_kabelContinuous"), 1);
+        assert_eq!(count("workletGraph"), 3);
+        assert_eq!(events.len(), 5);
+        assert!(
+            session
+                .evaluate_as("noSuchNode().out()", Language::KabelSalat)
+                .is_err()
+        );
+        let after = session.query(Fraction::ZERO, Fraction::ONE).expect("query");
+        assert_eq!(after.len(), events.len());
+    });
+}
+
+#[test]
+fn only_graphs_that_read_midi_open_the_default_input() {
+    on_score_thread(|| {
+        for (lang, text) in [
+            (
+                Language::KabelSalat,
+                "sine(midifreq()).mul(midigate()).out()",
+            ),
+            (Language::Strudel, "K(midicc(1).out())"),
+            (Language::Strudel, "K(n(74).midicc().out())"),
+        ] {
+            let mut session = Session::new().expect("session");
+            session.evaluate_as(text, lang).expect("score");
+            assert!(session.midi_input_bus().find("0").is_some());
+            session
+                .evaluate_as("sine(440).out()", Language::KabelSalat)
+                .expect("score");
+            assert!(session.midi_input_bus().is_empty());
+        }
+    });
+}
+
+#[test]
+fn a_repeated_graph_call_keeps_its_lane_across_reloads() {
+    on_score_thread(|| {
+        let mut session = Session::new().expect("session");
+        let mut evaluate = || {
+            session
+                .evaluate("kabelsalat('sine(220).out()')")
+                .expect("score");
+            session
+                .query(Fraction::ZERO, Fraction::ONE)
+                .expect("query")
+                .remove(0)
+                .value
+        };
+        assert_eq!(evaluate(), evaluate());
     });
 }

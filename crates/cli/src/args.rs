@@ -705,7 +705,7 @@ pub(crate) enum Command {
     ///
     /// The score is edited and visualized in-process; F5 updates and plays,
     /// F8 stops, and Ctrl+S also updates. A missing `.strudel`, `.mondo`,
-    /// `.tidal` or `.scd` file opens as a new score in that language. Any
+    /// `.tidal`, `.kabel` or `.scd` file opens as a new score in that language. Any
     /// other missing path opens as a new set folder.
     #[cfg(feature = "studio")]
     Studio {
@@ -718,7 +718,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 0.5)]
         cps: f64,
         /// The language of a new set's first scene: `strudel`, `mondo`,
-        /// `tidal` or `scd`. A new score path's extension names it instead;
+        /// `tidal`, `kabel` or `scd`. A new score path's extension names it instead;
         /// otherwise Settings' default language names it.
         #[arg(long, value_name = "LANG", value_parser = rustel_studio::parse_scene_language)]
         lang: Option<Language>,
@@ -1033,7 +1033,7 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct SourceInput {
-    /// Path to a score file. A `.scd`, `.mondo`, `.tidal` or `.mini` file is read in
+    /// Path to a score file. A `.scd`, `.mondo`, `.tidal`, `.kabel` or `.mini` file is read in
     /// that language; any other is Strudel.
     pub(crate) file: Option<PathBuf>,
     /// Inline score expression: JavaScript, with mini-notation inside quotes.

@@ -194,10 +194,13 @@ fn nonempty(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The `line[:column]` of a stack's first frame - QuickJS writes frames as
-/// `    at fn (source:LINE:COLUMN)` or `    at fn (source:LINE)`.
+/// The first position in the score. A Function constructor, as used for
+/// a KabelSalat graph, numbers its own text from one in `<input>`. Only
+/// the calling frame can be mapped back through the score's line map.
 fn first_stack_position(stack: &str) -> Option<(u32, Option<u32>)> {
-    let frame = stack.lines().find(|line| line.contains(':'))?;
+    let frame = stack
+        .lines()
+        .find(|line| line.contains(':') && !line.contains("<input>:"))?;
     let inside = frame.rsplit_once('(').map_or(frame, |(_, tail)| tail);
     let inside = inside.trim_end_matches([')', ' ']);
     let mut numbers = inside

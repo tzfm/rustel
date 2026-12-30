@@ -2,7 +2,7 @@ use super::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
-struct InputOpener {
+pub(in crate::install) struct InputOpener {
     bus: Arc<rustel_core::midi_in::InputBus>,
     handles: Rc<RefCell<MidiInputHandles>>,
     transaction: Rc<RefCell<EffectTransaction>>,
@@ -11,7 +11,7 @@ struct InputOpener {
 }
 
 impl InputOpener {
-    fn new(runtime: &JsRuntime) -> Self {
+    pub(in crate::install) fn new(runtime: &JsRuntime) -> Self {
         Self {
             bus: runtime.midi_input_bus(),
             handles: Rc::clone(runtime.midi_handles()),
@@ -19,6 +19,11 @@ impl InputOpener {
             policy: Rc::clone(&runtime.bridge().effect_policy),
             refusal: Rc::clone(&runtime.bridge().effect_policy_refusal),
         }
+    }
+
+    pub(in crate::install) fn open_default(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+        self.open(ctx, "0".into())?.track_notes();
+        Ok(())
     }
 
     fn open(

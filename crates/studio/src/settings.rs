@@ -784,7 +784,7 @@ impl Row {
                 "withHap, splitQueries and other hap plumbing · tag:internals lists them anyway"
             }
             Self::ReferenceCategory(Category::Kabelsalat) => {
-                "K() graphs, nodes and inputs · tag:kabelsalat lists them anyway"
+                "graph nodes and inputs · tag:kabelsalat lists them anyway"
             }
             Self::ReferenceCategory(Category::Hydra) => {
                 "Hydra names, offered only in Hydra code · tag:hydra lists them there"

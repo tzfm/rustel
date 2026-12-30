@@ -639,6 +639,7 @@ pub(super) fn apply_fx_stage(
     block_n: f32,
     sample_rate: f32,
     quantum_secs: f64,
+    programs: &[Box<crate::assets::PreparedKabelProgram>],
     // The transient shaper's frame-based begin and end gate.
     transient_live: bool,
     // Tremolo and phaser share the gate with f32-rounded begin and end times.
@@ -658,7 +659,7 @@ pub(super) fn apply_fx_stage(
     let mut right = if stereo { right } else { left };
 
     if let Some(kabel) = &mut state.kabel {
-        (left, right) = kabel.process(left, quantum_secs, f64::from(sample_rate));
+        (left, right) = kabel.process(left, quantum_secs, f64::from(sample_rate), programs);
     }
 
     // Stretch and the transient shaper precede the gain stage

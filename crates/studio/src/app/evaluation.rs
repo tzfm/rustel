@@ -544,6 +544,7 @@ impl App {
             && formatted != Some((id, revision))
             && !prebake_changed
             && language == Language::Strudel
+            && self.installed_language == language
             && !self.launch_arming.is_armed()
             && self.pending_evaluation.is_none()
             && self.inflight.is_empty()
@@ -2572,6 +2573,13 @@ mod tests {
 
             app.set_scene_language(Language::Tidal);
             assert!(!app.install_would_be_redundant(scene, &score));
+
+            // A layout sent before the switch can still arrive afterwards.
+            app.set_scene_language(Language::KabelSalat);
+            playing_this(&mut app, scene, &score);
+            assert!(!app.install_would_be_redundant(scene, &score));
+            app.installed_language = Language::KabelSalat;
+            assert!(app.install_would_be_redundant(scene, &score));
         }
 
         /// A paused edit that adds no instruction sends nothing to the

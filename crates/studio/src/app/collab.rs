@@ -1894,16 +1894,7 @@ impl App {
         self.dirty_frame = true;
         self.sync_reference_compat();
         if language.is_none() {
-            self.lint.remove(&scene);
-            self.readiness.remove(&scene);
-            if self.error_jump.is_some_and(|(id, _)| id == scene) {
-                self.error_jump = None;
-            }
-            self.disarm_slider_for_scene(scene);
-            if self.live_sliders.remove(&scene).is_some() {
-                self.sync_scene_pins(scene);
-                self.rebuild_slider_spans();
-            }
+            self.clear_language_state(scene);
         }
         if stopped_playing {
             self.withdraw_launches_of(scene);

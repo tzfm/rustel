@@ -4,6 +4,7 @@ impl<K> From<OscillatorControls<K>> for VoiceRenderControls {
     fn from(controls: OscillatorControls<K>) -> Self {
         let OscillatorControls {
             kabel: _,
+            kabel_continuation,
             live_controls: _,
             group: _,
             group_update: _,
@@ -55,6 +56,7 @@ impl<K> From<OscillatorControls<K>> for VoiceRenderControls {
             partials,
         } = controls;
         Self {
+            kabel_continuation,
             noise,
             waveform,
             envelope,

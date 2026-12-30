@@ -8,6 +8,8 @@
 
 mod assets;
 mod diagnostics;
+#[cfg(feature = "device-audio")]
+mod graph_inputs;
 mod installation;
 mod live_numbers;
 mod origin;
@@ -2028,6 +2030,7 @@ impl Session {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             device.set_restart_lead(Arc::clone(&self.restart_lead));
         }
+        device.set_kabel_inputs(self.graph_inputs());
         device.set_insert_provider(self.csound().provider(false));
         let csound = self.csound().clone();
         #[cfg(feature = "vst")]

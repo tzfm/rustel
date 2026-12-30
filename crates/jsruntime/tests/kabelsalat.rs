@@ -32,6 +32,23 @@ fn output(value: &Value) -> [f64; 2] {
 }
 
 #[test]
+fn a_generated_graph_error_points_to_the_call_in_the_score() {
+    let runtime = runtime();
+    let options = TranspileOptions {
+        registered_languages: rustel_transpiler::builtin_languages(),
+        ..TranspileOptions::default()
+    };
+    for body in ["sine(220)..out()", "missingNode().out()"] {
+        let source =
+            format!("const graph = '\\n\\n{body}'\n\n// From a string\n$: kabelsalat`${{graph}}`");
+        let error = runtime
+            .evaluate_score(&source, &options)
+            .expect_err("invalid generated graph");
+        assert!(error.ends_with(" - line 4"), "{source}: {error}");
+    }
+}
+
+#[test]
 fn graph_uses_final_pitch_inputs_and_controls() {
     let runtime = runtime();
     for source in [

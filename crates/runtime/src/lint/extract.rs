@@ -167,11 +167,14 @@ fn scan_blanked(source: &str, mut visit: impl FnMut(usize, usize, Lexeme)) {
             quote @ (b'"' | b'\'' | b'`') => {
                 let start = index;
                 index += 1;
+                if quote == b'`' {
+                    index += rustel_transpiler::scan_template(&bytes[index..], |_| {});
+                }
                 while index < bytes.len() && bytes[index] != quote {
                     if bytes[index] == b'\\' {
                         index += 1;
                     }
-                    if index < bytes.len() && quote != b'`' && bytes[index] == b'\n' {
+                    if index < bytes.len() && bytes[index] == b'\n' {
                         break;
                     }
                     index += 1;
@@ -213,6 +216,53 @@ pub fn blanked_at(source: &str, at: usize) -> Option<Blanked> {
         }
     });
     found
+}
+
+/// The code at the caret inside a KabelSalat tag or string call. A template
+/// expression runs in the surrounding Strudel score. Include the position
+/// before a closing quote or brace so completion works while typing.
+pub fn kabelsalat_body_at(source: &str, at: usize) -> Option<(Language, std::ops::Range<usize>)> {
+    if !source.contains("kabelsalat") {
+        return None;
+    }
+    let mut body = None;
+    scan_blanked(source, |_, _, lexeme| {
+        if let Lexeme::String(literal) = lexeme
+            && (literal.content.start..=literal.content.end).contains(&at)
+        {
+            body = Some(literal.content);
+        }
+    });
+    let body = body?;
+    let quote = body.start - 1;
+    let code = code_only(&source[..quote]);
+    let delimiter = source.as_bytes()[quote];
+    if inline_language(&code, quote, delimiter) != Some("kabelsalat") {
+        return None;
+    }
+    if delimiter == b'`' {
+        let mut substitution = None;
+        rustel_transpiler::scan_template(&source.as_bytes()[body.clone()], |range| {
+            if (range.start..=range.end).contains(&(at - body.start)) {
+                substitution = Some(body.start + range.start..body.start + range.end);
+            }
+        });
+        if let Some(expression) = substitution {
+            return Some((Language::Strudel, expression));
+        }
+    }
+    Some((Language::KabelSalat, body))
+}
+
+pub(super) fn inline_language(code: &str, quote: usize, delimiter: u8) -> Option<&str> {
+    if delimiter == b'`'
+        && let Some(tag) = template_tag_before(code, quote)
+    {
+        return rustel_transpiler::BUILTIN_LANGUAGES
+            .contains(&tag)
+            .then_some(tag);
+    }
+    (callee_before(code, quote) == Some("kabelsalat")).then_some("kabelsalat")
 }
 
 /// The bank names that `aliasBank(bank, alias)` and

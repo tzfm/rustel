@@ -217,6 +217,7 @@ fn native_event(event: &FixtureEvent, sample_rate: u32) -> OnsetEvent {
     )
     .with_controls(OscillatorControls {
         kabel: None,
+        kabel_continuation: None,
         limit: None,
         live_controls: [0; 4],
         group: None,

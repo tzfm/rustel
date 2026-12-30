@@ -8,6 +8,7 @@ use rquickjs::{
     Coerced, Exception, FromJs, IntoJs, Result,
     function::{Rest, This},
 };
+use rustel_kabel::{MAX_GRAPH_NODES, MAX_INPUTS};
 use std::collections::{HashMap, HashSet};
 
 mod schemas;
@@ -15,7 +16,6 @@ mod schemas;
 const MAX_TRANSIENT_NODES: usize = 8192;
 const MAX_OPERATIONS: usize = 32768;
 const MAX_DEPTH: usize = 64;
-const MAX_NODES: usize = 256;
 
 #[derive(JsLifetime)]
 pub(super) struct State<'js> {
@@ -114,7 +114,7 @@ fn check_inputs(ctx: &Ctx<'_>, count: usize) -> Result<()> {
     if count > MAX_INPUTS {
         Err(Exception::throw_range(
             ctx,
-            "KabelSalat graph input list exceeds 1024 values",
+            &format!("KabelSalat graph input list exceeds {MAX_INPUTS} values"),
         ))
     } else {
         Ok(())
@@ -253,6 +253,9 @@ pub(super) fn get_node<'js>(
 ) -> Result<Value<'js>> {
     let _depth = enter(ctx)?;
     check_inputs(ctx, args.len())?;
+    // A callback may retain its output, so use the first real feedback
+    // edge to measure expansion. A throwaway probe would escape the graph.
+    let first = node(ctx, type_name, None)?;
     let mut expanded = 1;
     let mut arguments = Vec::with_capacity(args.len());
     for mut arg in args {
@@ -264,30 +267,32 @@ pub(super) fn get_node<'js>(
                 poly(ctx, values)?
             };
         }
-        if arg.is_function() {
-            let peek = node(ctx, "peek", None)?;
-            let returned = invoke(ctx, &arg, vec![peek])?;
-            if is_poly(&returned)? {
-                expanded = expanded.max(inputs(ctx, &returned)?.len());
-            }
+        let feedback = if arg.is_function() {
+            Some(invoke(ctx, &arg, vec![first.clone()])?)
+        } else {
+            None
+        };
+        let input = feedback.as_ref().unwrap_or(&arg);
+        if is_poly(input)? {
+            expanded = expanded.max(inputs(ctx, input)?.len());
         }
-        if is_poly(&arg)? {
-            expanded = expanded.max(inputs(ctx, &arg)?.len());
-        }
-        arguments.push(arg);
+        arguments.push((arg, feedback));
     }
     if expanded == 1 {
-        let next = node(ctx, type_name, None)?;
         let ins = arguments
             .into_iter()
-            .map(|arg| parse_input(ctx, arg, Some(&next)))
+            .map(|(arg, feedback)| match feedback {
+                Some(value) => Ok(value),
+                None => parse_input(ctx, arg, Some(&first)),
+            })
             .collect::<Result<_>>()?;
-        set_inputs(ctx, &next, ins)?;
-        return Ok(next);
+        set_inputs(ctx, &first, ins)?;
+        return Ok(first);
     }
     if type_name == "exit" {
         let mut ins = Vec::new();
-        for arg in arguments {
+        for (arg, feedback) in arguments {
+            let arg = feedback.unwrap_or(arg);
             if is_poly(&arg)? {
                 for input in inputs(ctx, &arg)? {
                     ins.push(parse_input(ctx, input, None)?);
@@ -297,15 +302,18 @@ pub(super) fn get_node<'js>(
             }
             check_inputs(ctx, ins.len())?;
         }
-        let next = node(ctx, type_name, None)?;
-        set_inputs(ctx, &next, ins)?;
-        return Ok(next);
+        set_inputs(ctx, &first, ins)?;
+        return Ok(first);
     }
     let mut channels = Vec::with_capacity(expanded);
     for index in 0..expanded {
-        let next = node(ctx, type_name, None)?;
+        let next = if index == 0 {
+            first.clone()
+        } else {
+            node(ctx, type_name, None)?
+        };
         let mut ins = Vec::with_capacity(arguments.len());
-        for arg in &arguments {
+        for (arg, feedback) in &arguments {
             let input = if is_poly(arg)? {
                 let values = inputs(ctx, arg)?;
                 let value = if values.is_empty() {
@@ -317,7 +325,10 @@ pub(super) fn get_node<'js>(
                 inherit(&value, arg)?;
                 value
             } else {
-                let value = parse_input(ctx, arg.clone(), Some(&next))?;
+                let value = match feedback {
+                    Some(value) if index == 0 => value.clone(),
+                    _ => parse_input(ctx, arg.clone(), Some(&next))?,
+                };
                 if is_poly(&value)? {
                     inputs(ctx, &value)?
                         .get(index)
@@ -453,12 +464,28 @@ fn invoke_registration<'js>(
     registration: Registration<'js>,
     args: Vec<Value<'js>>,
 ) -> Result<Value<'js>> {
-    if registration.module {
+    if !registration.module {
+        return invoke(ctx, registration.function.as_value(), args);
+    }
+    let build = |args| {
         let (converted, id) = module_inputs(ctx, &registration.name, args)?;
         let result = invoke(ctx, registration.function.as_value(), converted)?;
-        return module_output(ctx, &registration.name, id, result);
+        module_output(ctx, &registration.name, id, result)
+    };
+    if !args.iter().any(Value::is_array) {
+        return build(args);
     }
-    invoke(ctx, registration.function.as_value(), args)
+    // Expand before the module callback so each channel can use the
+    // scalar value of a selector to choose a different graph builder.
+    let expanded = get_node(ctx, "module", args)?;
+    if !is_poly(&expanded)? {
+        return build(inputs(ctx, &expanded)?);
+    }
+    let outputs = inputs(ctx, &expanded)?
+        .into_iter()
+        .map(|channel| build(inputs(ctx, &channel)?))
+        .collect::<Result<Vec<_>>>()?;
+    poly(ctx, outputs)
 }
 
 const CORE_NAMES: &[&str] = &[
@@ -482,6 +509,7 @@ const CORE_NAMES: &[&str] = &[
     "registerUgen",
 ];
 const METHODS: &[&str] = &[
+    "compile",
     "withIns",
     "inherit",
     "clone",
@@ -946,8 +974,16 @@ fn snapshot<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Snapshot<'js>> {
     })
 }
 
-fn snapshots<'js>(ctx: &Ctx<'js>, root: Value<'js>, postorder: bool) -> Result<Vec<Snapshot<'js>>> {
+struct Snapshots<'js> {
+    nodes: Vec<Snapshot<'js>>,
+    registers: HashMap<Value<'js>, usize>,
+}
+
+fn snapshots<'js>(ctx: &Ctx<'js>, root: Value<'js>, postorder: bool) -> Result<Snapshots<'js>> {
     let state = state(ctx)?;
+    // The map and each snapshot share a JS object handle. Record discovery
+    // order for flatten(), or number registers on the way out for compile().
+    let mut registers = HashMap::from([(root.clone(), 0)]);
     let mut nodes = vec![snapshot(ctx, root)?];
     let mut edges = nodes[0].inputs.len();
     let mut stack = vec![(0usize, 0usize)];
@@ -955,44 +991,50 @@ fn snapshots<'js>(ctx: &Ctx<'js>, root: Value<'js>, postorder: bool) -> Result<V
     while let Some((index, next)) = stack.last_mut() {
         charge(ctx, &state)?;
         if *next == nodes[*index].inputs.len() {
-            sorted.push(*index);
+            if postorder {
+                *registers
+                    .get_mut(&nodes[*index].value)
+                    .expect("visited node") = sorted.len();
+                sorted.push(*index);
+            }
             stack.pop();
             continue;
         }
-        let child = nodes[*index].inputs[*next].clone();
+        let child = &nodes[*index].inputs[*next];
         *next += 1;
-        if nodes.iter().any(|node| node.value == child) {
+        if registers.contains_key(child) {
             continue;
         }
-        if nodes.len() >= MAX_NODES {
+        if nodes.len() >= MAX_GRAPH_NODES {
             return Err(Exception::throw_range(
                 ctx,
-                "KabelSalat graph exceeds 256 nodes",
+                &format!("KabelSalat graph exceeds {MAX_GRAPH_NODES} nodes"),
             ));
         }
-        let child = snapshot(ctx, child)?;
+        let child = snapshot(ctx, child.clone())?;
+        registers.insert(child.value.clone(), nodes.len());
         edges += child.inputs.len();
         if edges > MAX_INPUTS {
             return Err(Exception::throw_range(
                 ctx,
-                "KabelSalat graph exceeds 1024 inputs",
+                &format!("KabelSalat graph exceeds {MAX_INPUTS} inputs"),
             ));
         }
         stack.push((nodes.len(), 0));
         nodes.push(child);
     }
-    if !postorder {
-        return Ok(nodes);
+    if postorder {
+        let mut slots: Vec<_> = nodes.into_iter().map(Some).collect();
+        nodes = sorted
+            .into_iter()
+            .map(|index| slots[index].take().expect("unique node traversal"))
+            .collect();
     }
-    let mut nodes: Vec<Option<Snapshot>> = nodes.into_iter().map(Some).collect();
-    Ok(sorted
-        .into_iter()
-        .map(|index| nodes[index].take().expect("unique node traversal"))
-        .collect())
+    Ok(Snapshots { nodes, registers })
 }
 
 pub(super) fn serialize<'js>(ctx: &Ctx<'js>, root: Value<'js>) -> Result<String> {
-    let nodes = snapshots(ctx, root, true)?;
+    let Snapshots { nodes, registers } = snapshots(ctx, root, true)?;
     let mut json = String::from("{\"nodes\":[");
     for (index, node) in nodes.iter().enumerate() {
         if index != 0 {
@@ -1009,11 +1051,7 @@ pub(super) fn serialize<'js>(ctx: &Ctx<'js>, root: Value<'js>) -> Result<String>
             if input_index != 0 {
                 json.push(',');
             }
-            let register = nodes
-                .iter()
-                .position(|node| node.value == *input)
-                .expect("snapshot visited every edge");
-            json.push_str(&register.to_string());
+            json.push_str(&registers[input].to_string());
         }
         json.push_str("]}");
     }
@@ -1022,7 +1060,7 @@ pub(super) fn serialize<'js>(ctx: &Ctx<'js>, root: Value<'js>) -> Result<String>
 }
 
 fn flatten<'js>(ctx: &Ctx<'js>, root: Value<'js>) -> Result<Value<'js>> {
-    let nodes = snapshots(ctx, root, false)?;
+    let Snapshots { nodes, registers } = snapshots(ctx, root, false)?;
     let array = Array::new(ctx.clone())?;
     for (index, node) in nodes.iter().enumerate() {
         let object = Object::new(ctx.clone())?;
@@ -1033,14 +1071,7 @@ fn flatten<'js>(ctx: &Ctx<'js>, root: Value<'js>) -> Result<Value<'js>> {
         let ins = node
             .inputs
             .iter()
-            .map(|input| {
-                nodes
-                    .iter()
-                    .position(|node| node.value == *input)
-                    .expect("snapshot visited every edge")
-                    .to_string()
-                    .into_js(ctx)
-            })
+            .map(|input| registers[input].to_string().into_js(ctx))
             .collect::<Result<_>>()?;
         object.set("ins", self::array(ctx, ins)?)?;
         array.set(index, object)?;

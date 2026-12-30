@@ -78,8 +78,11 @@ pub(super) fn browser_imports(
 
 /// Whether the text right after a name opens a call of it: with a bracket,
 /// or with the template of a tag, as in ``mondo`bd sd` ``.
-fn opens_call(after: &str) -> bool {
-    after.starts_with(['(', '`'])
+fn opens_call(source: &str, after: &str) -> bool {
+    after.starts_with('(')
+        || (after.starts_with('`')
+            && rustel_runtime::lint::kabelsalat_body_at(source, source.len() - after.len())
+                .is_none())
 }
 
 /// What a key on the reference column comes to.
@@ -328,14 +331,17 @@ impl App {
     /// otherwise at the caret.
     pub(super) fn insert_reference_name(&mut self, name: String) -> Result<(), RuntimeError> {
         let anchor = self.reference_anchor.take();
-        // Only Strudel writes a function as a call or a link of a chain:
-        // Mondo and Tidal apply it by name, as in `# fast 2`.
+        // Strudel and KabelSalat write calls and chains. Mondo and Tidal
+        // apply a function by name, as in `# fast 2`.
         let landing = anchor
             .as_ref()
             .map_or(Landing::Bare, |anchor| anchor.landing);
         let landing = match landing {
             Landing::Call | Landing::Member
-                if self.scenes.current().language() != Language::Strudel =>
+                if !matches!(
+                    self.scenes.current().language(),
+                    Language::Strudel | Language::KabelSalat
+                ) =>
             {
                 Landing::Bare
             }
@@ -403,7 +409,7 @@ impl App {
                 let next = source.as_bytes().get(at.end).copied();
                 let following = &source[at.end..];
                 let trimmed = following.trim_start_matches([' ', '\t']);
-                if opens_call(trimmed) {
+                if opens_call(&source, trimmed) {
                     // The call already has its argument: its name is being
                     // put right, not a new link going in.
                     let inside = name.len() + following.len() - trimmed.len() + 1;
@@ -511,8 +517,8 @@ impl App {
         // The enclosing call owns argument help until a new chain link starts.
         let enclosing = self.enclosing_call_at_caret();
         let source = self.editor().source();
-        let code = rustel_runtime::lint::code_only(&source);
         let caret = self.name_caret();
+        let code = completion::code_at(&source, caret.0);
         let word = self.word_range_at_caret();
         let class = word
             .as_ref()
@@ -530,7 +536,7 @@ impl App {
                 (enclosing.is_none()
                     || source[..range.start.0].ends_with('.')
                     || source[range.start.0..range.end.0].contains('.'))
-                    && !opens_call(source[range.end.0..].trim_start())
+                    && !opens_call(&source, source[range.end.0..].trim_start())
             });
         if unfinished_link && let Some(panel) = self.chain_completion_panel() {
             self.set_reference_panel(Some(panel));
@@ -549,14 +555,16 @@ impl App {
                 && code.get(range.start.0..range.end.0) == Some(name.as_str())
                 // A comment before the bracket is blank in `code`, and so is
                 // the template of a tag.
-                && (opens_call(code[range.end.0..].trim_start())
-                    || opens_call(source[range.end.0..].trim_start())
+                && (code[range.end.0..].trim_start().starts_with('(')
+                    || opens_call(&source, source[range.end.0..].trim_start())
                     || self.graph_value_at(name, range.start))
         });
         let named_entry = class.or_else(|| named_entry.cloned());
         let Some((word, range)) = named_entry.or(enclosing).or(word) else {
             let scope = self.reference_scope_at_caret();
-            let mut panel = if scope.is_hydra() {
+            let mut panel = if scope.is_kabelsalat() {
+                ReferencePanel::browse_in(&self.reference, "", scope)
+            } else if scope.is_hydra() {
                 ReferencePanel::browse_in(&self.reference, "", scope.browser())
             } else {
                 ReferencePanel::browse_for(&self.reference, "")

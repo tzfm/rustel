@@ -52,7 +52,7 @@ struct Slot {
 /// it. Results arrive on a channel the interface drains each turn.
 pub struct Linter {
     slot: Arc<Slot>,
-    results: Receiver<LintResult>,
+    results: Receiver<(Language, LintResult)>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -86,6 +86,10 @@ impl Linter {
     }
 
     pub fn try_recv(&self) -> Option<LintResult> {
+        self.try_recv_with_language().map(|(_, result)| result)
+    }
+
+    pub(crate) fn try_recv_with_language(&self) -> Option<(Language, LintResult)> {
         self.results.try_recv().ok()
     }
 }
@@ -103,7 +107,7 @@ impl Drop for Linter {
     }
 }
 
-fn run(slot: &Slot, sender: Sender<LintResult>) {
+fn run(slot: &Slot, sender: Sender<(Language, LintResult)>) {
     loop {
         let request = {
             let mut guard = slot.request.lock().unwrap_or_else(|e| e.into_inner());
@@ -126,15 +130,13 @@ fn run(slot: &Slot, sender: Sender<LintResult>) {
             request.library.as_deref(),
             &request.context,
         );
-        if sender
-            .send(LintResult {
-                scene: request.scene,
-                revision: request.revision,
-                input_channels: request.context.input_channels,
-                diagnostics,
-            })
-            .is_err()
-        {
+        let result = LintResult {
+            scene: request.scene,
+            revision: request.revision,
+            input_channels: request.context.input_channels,
+            diagnostics,
+        };
+        if sender.send((request.language, result)).is_err() {
             break;
         }
     }

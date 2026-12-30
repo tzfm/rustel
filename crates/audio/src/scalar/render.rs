@@ -3113,6 +3113,7 @@ impl AudioBackend for ScalarBackend {
         let mut offset = 0;
         while offset < frames {
             let count = self.instrument_revision_frames(frames - offset);
+            let count = self.kabel_revision_frames(count);
             self.process_segment(
                 &mut out[offset * 2..(offset + count) * 2],
                 count,
@@ -3450,6 +3451,15 @@ impl ScalarBackend {
                 }
                 #[cfg(feature = "device-audio")]
                 let missing_reverbs_before = *missing_reverb_events;
+                if e.controls.kabel_continuation.is_some()
+                    && kabelsalat::continue_voice(&mut self.voices, &self.kabel_programs, e, preroll, sr)
+                {
+                    #[cfg(feature = "device-audio")]
+                    if let (Some(consumer), Some(tag)) = (&mut *confirmations, confirmation) {
+                        consumer.activation(tag, crate::confirmation::ActivationOutcome::Activated);
+                    }
+                    return false;
+                }
                 if voice_count + activated >= MAX_ACTIVE_VOICES {
                     // Ceiling: drop this onset rather than let the mix cost
                     // grow without bound. Retiring voices free slots, so a
@@ -3887,9 +3897,9 @@ impl ScalarBackend {
                 if let Some(end) = kabel_controls(&e.controls).map(|kabel| kabel.end_secs).reduce(f64::max) {
                     // Worklets silence their outputs after their final quantum,
                     // even if the underlying sample would have played longer.
-                    let end_frame = (end * sr / 128.0).ceil() * 128.0;
-                    let onset = e.onset_frame as f64 - preroll as f64;
-                    source_stop_secs = ((end_frame - onset) / sr) as f32;
+                    source_stop_secs = kabelsalat::source_stop(
+                        end, e.onset_frame, preroll, sr, e.controls.kabel_continuation.is_some(),
+                    );
                 }
                 let stop_secs = stop_secs_for(
                     source_stop_secs,
@@ -4425,7 +4435,11 @@ impl ScalarBackend {
                     .saturating_add(u64::try_from(faded).unwrap_or(u64::MAX));
                 // Lease before the Voice literal so the FX-stage block can
                 // borrow the same pool without overlapping the main-chain pop.
-                let kabel = e.controls.kabel.map(|controls| lease_kabel(&mut self.kabel_pool, &self.kabel_programs, controls, f64::from(self.sample_rate)));
+                let kabel = e.controls.kabel.map(|controls| {
+                    let mut state = lease_kabel(&mut self.kabel_pool, &self.kabel_programs, controls, sr);
+                    kabelsalat::take_named_delays(&mut state, &mut self.voices, e, controls, sr);
+                    state
+                });
                 let stretch = e.controls.stretch.and_then(|_| self.stretch_pool.pop());
                 let fx_stage_state = if voice_controls.fx_stages.iter().all(Option::is_none) {
                     None
@@ -6688,6 +6702,7 @@ impl ScalarBackend {
                                             block_n,
                                             sr as f32,
                                             quantum_secs(),
+                                            &self.kabel_programs,
                                             transient_open && note_alive,
                                             lfo_live,
                                             &stage_adds,
@@ -6696,7 +6711,13 @@ impl ScalarBackend {
                                     }
                                 }
                                 if let Some(kabel) = &mut v.kabel {
-                                    (wave_l, wave_r) = kabel.process(wave_l, quantum_secs(), sr);
+                                    let now = if v.controls.kabel_continuation.is_some() {
+                                        (abs as f64 - preroll as f64) / sr
+                                    } else {
+                                        quantum_secs()
+                                    };
+                                    (wave_l, wave_r) =
+                                        kabel.process(wave_l, now, sr, &self.kabel_programs);
                                 }
                                 // Signal order: earlier .FX() stages -> vocoder ->
                                 // transient shaper -> main gain -> filters -> ... ->

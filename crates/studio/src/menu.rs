@@ -181,6 +181,7 @@ fn language_mnemonic(language: Language) -> char {
         Language::Strudel => 'u',
         Language::Mondo => 'm',
         Language::Tidal => 'a',
+        Language::KabelSalat => 'k',
         #[cfg(feature = "supercollider")]
         Language::SuperCollider => 'o',
         // Studio writes no Mini scene, so the menu has no Mini row.
@@ -1371,6 +1372,7 @@ pub struct MenuContext<'a> {
     pub keybinds: &'a super::keybinds::Keybinds,
     pub can_undo: bool,
     pub can_redo: bool,
+    pub can_format: bool,
     pub has_selection: bool,
     /// The caret is somewhere the quick action has an answer for.
     pub can_smart_action: bool,
@@ -1753,7 +1755,8 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 'm',
                 hint(BindAction::ToggleComment),
             ),
-            MenuItem::action(MenuAction::Format, "Format", 't', hint(BindAction::Format)),
+            MenuItem::action(MenuAction::Format, "Format", 't', hint(BindAction::Format))
+                .enabled(cx.can_format),
             MenuItem::action(
                 MenuAction::Find,
                 "Find\u{2026}",
@@ -2140,6 +2143,7 @@ mod tests {
             can_undo: true,
             can_redo: true,
             has_selection: true,
+            can_format: true,
             can_smart_action: true,
             scene_rewinds: false,
             scene_caps: crate::collab::SceneCapabilities::FULL,
@@ -2854,9 +2858,12 @@ mod tests {
             .map(|row| row.trim_matches(|c| c == ' ' || c == '│').trim())
             .collect();
         #[cfg(not(feature = "supercollider"))]
-        assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal"]);
+        assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal", "KabelSalat"]);
         #[cfg(feature = "supercollider")]
-        assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal", "SuperCollider"]);
+        assert_eq!(
+            languages,
+            ["Strudel", "Mondo", "✓Tidal", "SuperCollider", "KabelSalat"]
+        );
     }
 
     #[test]

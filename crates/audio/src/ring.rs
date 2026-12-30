@@ -816,6 +816,7 @@ mod kabel_snapshot_tests {
         for program in programs {
             let entry = Box::new(crate::assets::PreparedKabelProgram {
                 program: *program,
+                inputs: None,
                 until_frame: 0,
             });
             assert!(backend.install_kabel_program(entry, drop).is_none());

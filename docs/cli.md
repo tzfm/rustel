@@ -10,7 +10,7 @@ rustel play song.strudel
 rustel play song.strudel --watch
 ```
 
-A `.mondo` file is read as Mondo, a `.tidal` file as Tidal, a `.scd` file as
+A `.kabel` file is read as KabelSalat, a `.mondo` file is read as Mondo, a `.tidal` file as Tidal, a `.scd` file as
 SuperCollider and a `.mini` file as mini-notation. Any other score is Strudel.
 
 Press Ctrl+C to stop. With `--watch`, each saved change updates playback.

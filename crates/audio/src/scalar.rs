@@ -218,6 +218,7 @@ pub const MAX_KABEL_GRAPHS: usize = 128;
 #[derive(Debug)]
 struct KabelState {
     graph: Box<rustel_kabel::Graph>,
+    inputs: Option<kabelsalat::InputSlot>,
     start_secs: f64,
     gate_end_secs: f64,
     end_secs: f64,
@@ -291,6 +292,7 @@ pub const MAX_PENDING_EVENTS: usize = 8192;
 /// render-time or activation-only.
 #[derive(Clone, Copy, Debug)]
 struct VoiceRenderControls {
+    kabel_continuation: Option<std::num::NonZeroU64>,
     noise: f32,
     waveform: Waveform,
     envelope: Envelope,
@@ -1864,6 +1866,7 @@ pub struct ScalarBackend {
     disable_plain_path: bool,
     #[allow(clippy::vec_box)]
     kabel_programs: Vec<Box<crate::assets::PreparedKabelProgram>>,
+    kabel_inputs: Option<Arc<dyn rustel_kabel::Inputs>>,
     kabel_program_protected: Vec<bool>,
     kabel_queued: bool,
     #[allow(clippy::vec_box)]

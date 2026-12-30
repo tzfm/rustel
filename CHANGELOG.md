@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Play a continuous [KabelSalat graph](docs/kabelsalat.md) in a `.kabel` file or a `kabelsalat` tag in Strudel. Graphs can read MIDI and the Studio pointer.
 - Drag tabs and pane titles to place scores. Press Ctrl+F10 to arrange panes or use View > Resize pane.
 
 ## v0.1.14

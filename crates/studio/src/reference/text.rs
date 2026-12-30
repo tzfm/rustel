@@ -109,7 +109,7 @@ pub fn entry_body(entry: &Entry, width: usize) -> Vec<BodyLine> {
         }
         lines.push(blank());
     }
-    for example in &entry.examples {
+    for example in entry.code_examples() {
         for code in example.lines() {
             for wrapped in wrap_code(code, width) {
                 lines.push(line(wrapped, BodyKind::Example));

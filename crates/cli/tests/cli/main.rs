@@ -4860,25 +4860,15 @@ fn a_variable_named_m_is_named_in_the_error() {
     assert!(said.contains("the name m is reserved"), "{said}");
 }
 
-/// A word where K() wants a number is named: in a delay, with the delay
-/// form K() has, and elsewhere as a double-quoted string.
+/// K treats double quotes as numeric patterns even where text IDs are legal.
 #[test]
 fn a_word_in_a_kabelsalat_graph_is_named() {
-    for (graph, word, hint) in [
-        (
-            r#"sine(sFreq).mul(0.2).delay("d1", 0.1).out()"#,
-            "d1",
-            "use delay(input, seconds)",
-        ),
-        (
-            r#"delay(sine(sFreq), "d1", 0.1).out()"#,
-            "d1",
-            "use delay(input, seconds)",
-        ),
+    for (graph, word) in [
+        (r#"sine(sFreq).mul(0.2).delay(0.1, "d1").out()"#, "d1"),
+        (r#"delay(sine(sFreq), 0.1, "d1").out()"#, "d1"),
         (
             r#"() => { const voice = module("voice", f => f.saw()); voice(n(sFreq)).out(); }"#,
             "voice",
-            "a double-quoted string in K() is a mini pattern",
         ),
     ] {
         let score = format!(r#"note("c3").s("sine").K({graph})"#);
@@ -4889,7 +4879,7 @@ fn a_word_in_a_kabelsalat_graph_is_named() {
             said.contains(&format!(r#"KabelSalat input "{word}" is not a number"#)),
             "{said}"
         );
-        assert!(said.contains(hint), "{said}");
+        assert!(said.contains("Use single quotes for text"), "{said}");
     }
 }
 

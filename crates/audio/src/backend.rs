@@ -132,6 +132,9 @@ pub struct GroupUpdate {
 pub struct OscillatorControls<K = KabelControls> {
     /// KabelSalat runs at the beginning of the main effects chain.
     pub kabel: Option<K>,
+    /// Adjacent notes of a whole graph share this lane and control key.
+    /// Ordinary K() voices have no key and always start a new graph.
+    pub kabel_continuation: Option<std::num::NonZeroU64>,
     /// Host-only direct slider bindings: gain, lowpass cutoff, lowpass
     /// resonance, then the direct FM route's index. Zero is unbound. Tokens
     /// never cross score evaluations or arbitrary value maps.
@@ -1099,6 +1102,7 @@ impl<K> Default for OscillatorControls<K> {
     fn default() -> Self {
         Self {
             kabel: None,
+            kabel_continuation: None,
             live_controls: [0; 4],
             group: None,
             group_update: None,
@@ -1414,6 +1418,7 @@ impl<K> OscillatorControls<K> {
     pub(crate) fn map_kabel<L>(self, mut map: impl FnMut(K) -> L) -> OscillatorControls<L> {
         OscillatorControls {
             kabel: self.kabel.map(&mut map),
+            kabel_continuation: self.kabel_continuation,
             live_controls: self.live_controls,
             group: self.group,
             group_update: self.group_update,

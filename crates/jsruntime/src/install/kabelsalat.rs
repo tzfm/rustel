@@ -1,7 +1,10 @@
 //! Rust graph construction on the score thread, producing bounded native IR.
 
 use super::*;
-use rquickjs::{Array, Object, Value, function::Args};
+use rquickjs::{
+    Array, Object, Value,
+    function::{Args, Rest},
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -16,22 +19,99 @@ pub(super) fn reference_entries()
     reference::ENTRIES.iter().chain(reference::BYPASSES.iter())
 }
 
-const MAX_SOURCE_BYTES: usize = 64 * 1024;
-const MAX_INPUTS: usize = 1024;
+pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
 #[derive(JsLifetime)]
 struct GraphCompiler<'js> {
     function_constructor: Function<'js>,
+    midi: compat::InputOpener,
+    call_number: Cell<u32>,
     active: RefCell<Vec<Rc<graph::State<'js>>>>,
 }
 
-pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+pub(super) fn install<'js>(runtime: &JsRuntime, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     let function_constructor = ctx.globals().get("Function")?;
     ctx.store_userdata(GraphCompiler {
         function_constructor,
+        midi: compat::InputOpener::new(runtime),
+        call_number: Cell::new(0),
         active: RefCell::new(Vec::new()),
     })?;
+    let language = Function::new(ctx.clone(), score)?;
+    configure_function(&language, "kabelsalat", 1, false)?;
+    ctx.globals().set("kabelsalat", language)
+}
+
+/// Whole graphs compile once. Unlike K(), their pitch and inputs do not depend on an event.
+fn score<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<Value<'js>>,
+) -> rquickjs::Result<rquickjs::Class<'js, NativePatternWrapper<'js>>> {
+    let (source, offset) =
+        extract_tagged_source_and_offset(&ctx, &args.0, "kabelsalat", MAX_SOURCE_BYTES)?;
+    let graph = compile_graph(&ctx, &source, &[], 440.0)?;
+    let program = validate(&ctx, &graph)?;
+    let compiler = ctx
+        .userdata::<GraphCompiler>()
+        .expect("installed graph compiler");
+    if program.uses_midi() {
+        compiler.midi.open_default(&ctx)?;
+    }
+    // A literal uses its position. Direct calls without positions get distinct lanes.
+    let lane = match offset {
+        Some(at) if at < i32::MAX as usize => at as u32 + 1,
+        _ => {
+            let id = compiler.call_number.get();
+            compiler.call_number.set(id.wrapping_add(1));
+            id | (1 << 31)
+        }
+    };
+    let mut controls = rustel_core::OrderedMap::new();
+    controls.insert("workletGraph".into(), rustel_core::Value::Str(graph.into()));
+    controls.insert(
+        "_kabelContinuous".into(),
+        rustel_core::Value::F64(f64::from(lane)),
+    );
+    if program.uses_audio_input() {
+        controls.insert("s".into(), rustel_core::Value::Str("in".into()));
+    }
+    drop(compiler);
+    derive_wrapper(
+        ctx,
+        rustel_core::pure(rustel_core::Value::Object(controls)),
+        &[],
+    )
+}
+
+pub(super) fn validate(ctx: &Ctx<'_>, graph: &str) -> rquickjs::Result<rustel_kabel::Program> {
+    rustel_kabel::Program::from_json(graph)
+        .map_err(|error| rquickjs::Exception::throw_type(ctx, &error))
+}
+
+/// K compiles after the score commits. Stage its inputs while the score still owns them.
+pub(super) fn stage_inputs(ctx: &Ctx<'_>, source: &str) -> rquickjs::Result<()> {
+    if source.contains("midi")
+        && rustel_transpiler::global_reads_and_method_calls(source)
+            .iter()
+            .any(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "midifreq" | "midigate" | "midivel" | "midicc"
+                )
+            })
+    {
+        ctx.userdata::<GraphCompiler>()
+            .expect("installed graph compiler")
+            .midi
+            .open_default(ctx)?;
+    }
     Ok(())
+}
+
+pub(crate) fn begin_score(ctx: &Ctx<'_>) {
+    if let Some(compiler) = ctx.userdata::<GraphCompiler>() {
+        compiler.call_number.set(0);
+    }
 }
 
 pub(crate) fn clear(ctx: &Ctx<'_>) {
@@ -41,7 +121,7 @@ pub(crate) fn clear(ctx: &Ctx<'_>) {
 /// Compiles a fresh graph with this event's numeric inputs and frequency in Hz.
 /// User score execution retains the surrounding realm's CPU and heap limits.
 /// Native graph construction has independent depth, operation and size limits.
-pub(crate) fn compile_graph<'js>(
+pub(super) fn compile_graph<'js>(
     ctx: &Ctx<'js>,
     source: &str,
     inputs: &[f64],
@@ -53,7 +133,7 @@ pub(crate) fn compile_graph<'js>(
             "KabelSalat source exceeds 64 KiB",
         ));
     }
-    if inputs.len() > MAX_INPUTS {
+    if inputs.len() > rustel_kabel::MAX_INPUTS {
         return Err(rquickjs::Exception::throw_range(
             ctx,
             "KabelSalat pattern inputs exceed 1024 values",
@@ -124,7 +204,7 @@ mod tests {
     fn graph(source: &str, inputs: &[f64], frequency: f64) -> String {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            install(&ctx).expect("graph bindings");
+            install(&runtime, &ctx).expect("graph bindings");
             compile_graph(&ctx, source, inputs, frequency).expect("graph")
         })
     }
@@ -159,7 +239,7 @@ mod tests {
         .expect("fixtures");
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            install(&ctx).expect("graph bindings");
+            install(&runtime, &ctx).expect("graph bindings");
             for fixture in fixtures.as_array().expect("cases") {
                 let name = fixture["name"].as_str().expect("name");
                 let source = fixture["source"].as_str().expect("source");
@@ -200,7 +280,7 @@ mod tests {
     fn repeated_inspection_charges_the_construction_budget() {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            install(&ctx).expect("graph bindings");
+            install(&runtime, &ctx).expect("graph bindings");
             for source in [
                 "let x = n(0); for (let i = 0; i < 100; i++) x = x.add(1); for (let i = 0; i < 1000; i++) x.select('missing')",
                 "let x = n(0); for (let i = 0; i < 100; i++) x = x.add(1); for (let i = 0; i < 1000; i++) x.flatten()",
@@ -221,10 +301,13 @@ mod tests {
     fn oversized_and_nonfinite_graphs_fail() {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            install(&ctx).expect("graph bindings");
+            install(&runtime, &ctx).expect("graph bindings");
             for source in [
                 "n(Infinity).out()",
-                "let x = n(0); for (let i = 0; i < 256; i++) x = x.add(1); x.out()",
+                &format!(
+                    "let x = n(0); for (let i = 0; i < {}; i++) x = x.add(1); x.out()",
+                    rustel_kabel::MAX_GRAPH_NODES
+                ),
                 "n({type: 'n', ins: [], value: {}}).out()",
             ] {
                 assert!(compile_graph(&ctx, source, &[], 220.0).is_err());
@@ -259,7 +342,7 @@ mod tests {
     fn construction_limits_and_throwing_getters_leave_the_next_graph_usable() {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            install(&ctx).expect("graph bindings");
+            install(&runtime, &ctx).expect("graph bindings");
             for source in [
                 "const x = []; x.push(x); n(x).out()",
                 "for (let i = 0; i < 9000; i++) n(i)",
@@ -278,7 +361,7 @@ mod tests {
     fn escaped_registration_cannot_resolve_to_a_later_graph() {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            install(&ctx).expect("graph bindings");
+            install(&runtime, &ctx).expect("graph bindings");
             compile_graph(
                 &ctx,
                 "globalThis.savedVoice = module('voice', x => x.sine())",
@@ -304,7 +387,7 @@ mod tests {
     fn graph_registrations_do_not_escape_the_event() {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            install(&ctx).expect("graph bindings");
+            install(&runtime, &ctx).expect("graph bindings");
             compile_graph(
                 &ctx,
                 "register('privateVoice', x => x.sine()); n(220).privateVoice().out()",

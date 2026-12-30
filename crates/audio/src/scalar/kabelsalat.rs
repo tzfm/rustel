@@ -14,24 +14,64 @@ pub(crate) fn kabel_graph_bytes(graph: &rustel_kabel::Graph) -> usize {
     std::mem::size_of::<rustel_kabel::Graph>() + graph.heap_bytes()
 }
 
+/// A program can move when another entry leaves the bank. Resolve its slot
+/// once and check its identity before borrowing the controls.
+#[derive(Debug)]
+pub(super) struct InputSlot {
+    id: rustel_kabel::ProgramId,
+    index: usize,
+}
+
+impl InputSlot {
+    fn new(program: &rustel_kabel::Program) -> Option<Self> {
+        program.uses_controls().then_some(Self {
+            id: program.id(),
+            index: 0,
+        })
+    }
+
+    fn get<'a>(
+        &mut self,
+        programs: &'a [Box<crate::assets::PreparedKabelProgram>],
+    ) -> Option<&'a dyn rustel_kabel::Inputs> {
+        if programs
+            .get(self.index)
+            .is_none_or(|entry| entry.program.id() != self.id)
+        {
+            self.index = programs
+                .binary_search_by_key(&self.id, |entry| entry.program.id())
+                .ok()?;
+        }
+        programs[self.index].inputs.as_deref()
+    }
+}
+
 impl KabelState {
     pub(super) fn process(
         &mut self,
         input: f32,
-        quantum_secs: f64,
+        now_secs: f64,
         sample_rate: f64,
+        programs: &[Box<crate::assets::PreparedKabelProgram>],
     ) -> (f32, f32) {
-        if quantum_secs < self.start_secs || quantum_secs >= self.end_secs {
+        if now_secs < self.start_secs || now_secs >= self.end_secs {
             return (0.0, 0.0);
         }
         // Worklets receive the left input channel and expose two outputs.
-        // Their time starts at the first quantum that passes the start gate.
-        let gate = if quantum_secs > self.gate_end_secs {
+        // Their clock starts at the first sample through the start gate.
+        let gate = if now_secs > self.gate_end_secs {
             0.0
         } else {
             1.0
         };
-        let out = self.graph.process([f64::from(input); 2], gate, self.time);
+        let inputs = self
+            .inputs
+            .as_mut()
+            .and_then(|slot| slot.get(programs))
+            .unwrap_or(&());
+        let out = self
+            .graph
+            .process_with_inputs([f64::from(input); 2], gate, self.time, inputs);
         self.time += 1.0 / sample_rate;
         (silent_unless_finite(out[0]), silent_unless_finite(out[1]))
     }
@@ -77,6 +117,7 @@ pub(super) fn lease_kabel(
     debug_assert!(restarted);
     KabelState {
         graph,
+        inputs: InputSlot::new(program),
         start_secs: controls.start_secs,
         gate_end_secs: controls.gate_end_secs,
         end_secs: controls.end_secs,
@@ -92,6 +133,110 @@ fn find_kabel_program(
         .binary_search_by_key(&id, |entry| entry.program.id())
         .ok()
         .map(|index| &programs[index].program)
+}
+
+/// A K worklet ends at a 128-frame quantum. Keep a whole patch leased
+/// through the next boundary so an adjacent onset can extend its state.
+pub(super) fn source_stop(
+    end_secs: f64,
+    onset: u64,
+    preroll: u64,
+    sample_rate: f64,
+    continuous: bool,
+) -> f32 {
+    let last = (end_secs * sample_rate / 128.0).ceil();
+    let end_frame = (last + if continuous { 1.0 } else { 0.0 }) * 128.0;
+    ((end_frame - (onset as f64 - preroll as f64)) / sample_rate) as f32
+}
+
+/// Only a contiguous, uncut patch in this lane can pass on state. A
+/// standalone K worklet and a patch with independent sources retrigger.
+fn previous_patch<'a>(
+    voices: &'a mut [Voice],
+    event: &OnsetEvent<CompactKabelControls>,
+    next: CompactKabelControls,
+    sample_rate: f64,
+    matches: impl Fn(&Voice, &KabelState) -> bool,
+) -> Option<&'a mut Voice> {
+    let lane = event.controls.kabel_continuation?;
+    if event.controls.fx_stages.iter().any(Option::is_some)
+        || event.controls.instrument.is_some()
+        || event.sample.is_some()
+        || event.cut.is_some()
+    {
+        return None;
+    }
+    voices.iter_mut().find(|voice| {
+        voice.controls.kabel_continuation == Some(lane)
+            && voice.generation <= event.generation
+            && voice.preview_epoch == event.controls.preview_epoch
+            && !voice.end.has_fade()
+            && voice.kabel.as_ref().is_some_and(|held| {
+                (next.start_secs - held.gate_end_secs).abs() * sample_rate <= 1.0
+                    && next.gate_end_secs > held.gate_end_secs
+                    && matches(voice, held)
+            })
+    })
+}
+
+/// Extend the running voice before it reaches the graph's next gate. The
+/// program bank assigns fresh identities even to identical graphs.
+pub(super) fn continue_voice(
+    voices: &mut [Voice],
+    programs: &[Box<crate::assets::PreparedKabelProgram>],
+    event: &OnsetEvent<CompactKabelControls>,
+    preroll: u64,
+    sample_rate: f64,
+) -> bool {
+    let Some(next) = event.controls.kabel else {
+        return false;
+    };
+    let Some(program) = find_kabel_program(programs, next.program) else {
+        return false;
+    };
+    let Some(voice) = previous_patch(voices, event, next, sample_rate, |voice, held| {
+        voice.fx_post_gain * voice.live_gain.target() == event.gain * event.controls.velocity
+            && held.graph.program() == program
+    }) else {
+        return false;
+    };
+    // A MIDI press can requery the same patch under a new generation.
+    // A transport cut already excluded a fading voice in previous_patch.
+    voice.generation = event.generation;
+    let held = voice.kabel.as_mut().expect("running patch");
+    if let Some(inputs) = &mut held.inputs {
+        inputs.id = program.id();
+    }
+    held.gate_end_secs = next.gate_end_secs;
+    held.end_secs = next.end_secs;
+    voice.duration_secs = (held.gate_end_secs - held.start_secs) as f32;
+    voice.hap_duration_secs = voice.duration_secs;
+    voice.gate_value = ScalarBackend::gate_value(voice.duration_secs, voice.controls.envelope);
+    voice.controls.lfo_end_secs = event.controls.lfo_end_secs;
+    voice.controls.filter_lfo_end_secs = event.controls.filter_lfo_end_secs;
+    voice.end = VoiceEnd::new(stop_secs_for(
+        source_stop(held.end_secs, voice.start_frame, preroll, sample_rate, true),
+        voice.has_filters || voice.controls.vowel.is_some(),
+        sample_rate as f32,
+    ));
+    true
+}
+
+pub(super) fn take_named_delays(
+    state: &mut KabelState,
+    voices: &mut [Voice],
+    event: &OnsetEvent<CompactKabelControls>,
+    next: CompactKabelControls,
+    sample_rate: f64,
+) {
+    if state.graph.has_named_delays()
+        && let Some(voice) = previous_patch(voices, event, next, sample_rate, |_, held| {
+            held.graph.has_named_delays() && held.end_secs <= next.start_secs + 1.0 / sample_rate
+        })
+        && let Some(held) = &mut voice.kabel
+    {
+        state.graph.take_named_delays(&mut held.graph);
+    }
 }
 
 pub(super) fn kabel_available(
@@ -120,6 +265,35 @@ pub(super) fn kabel_available(
 }
 
 impl ScalarBackend {
+    /// The callback activates a segment's onsets before rendering any of it.
+    /// Finish writing the old delay before its new owner takes the ring.
+    pub(super) fn kabel_revision_frames(&self, maximum: usize) -> usize {
+        let mut end = self.frame.saturating_add(maximum as u64);
+        if self.kabel_count == 0 || self.pending.min_onset.is_none_or(|first| first >= end) {
+            return maximum;
+        }
+        for &slot in &self.pending.order {
+            let Some(event) = self.pending.slots[slot].event.as_ref() else {
+                continue;
+            };
+            if event.onset_frame > self.frame
+                && event.onset_frame < end
+                && event.controls.kabel_continuation.is_some()
+                && let Some(next) = event.controls.kabel
+                && find_kabel_program(&self.kabel_programs, next.program)
+                    .is_some_and(rustel_kabel::Program::has_named_delays)
+            {
+                end = event.onset_frame;
+            }
+        }
+        (end - self.frame) as usize
+    }
+
+    /// Connects graphs prepared from now on to the session's live inputs.
+    pub fn set_kabel_inputs(&mut self, inputs: Arc<dyn rustel_kabel::Inputs>) {
+        self.kabel_inputs = Some(inputs);
+    }
+
     /// Installs a processor prepared off the callback, returning refused storage
     /// to the caller for destruction on the producer thread.
     pub fn install_kabel(
@@ -283,16 +457,23 @@ impl ScalarBackend {
                 (controls.end_secs.max(0.0) * f64::from(self.sample_rate)).ceil() as u64;
             // The end counts from the file, and the clock from the pre-roll.
             let until_frame = until_frame.saturating_add(256).saturating_add(self.preroll);
+            let inputs = self
+                .kabel_inputs
+                .as_ref()
+                .filter(|_| controls.program.uses_controls())
+                .cloned();
             if let Some(entry) = self
                 .kabel_programs
                 .iter_mut()
                 .find(|entry| entry.program.id() == controls.program.id())
             {
                 entry.until_frame = entry.until_frame.max(until_frame);
+                entry.inputs = inputs;
                 continue;
             }
             let entry = Box::new(crate::assets::PreparedKabelProgram {
                 program: *controls.program,
+                inputs,
                 until_frame,
             });
             if self.install_kabel_program(entry, drop).is_some() {

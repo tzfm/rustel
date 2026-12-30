@@ -857,6 +857,13 @@ mod tests {
                 app.dispatch_editor(Command::SelectAll).expect("select all");
                 let strudel = language == Language::Strudel;
                 assert_eq!(app.smart_action_offers(), strudel, "{language:?}");
+                let format = app
+                    .menus()
+                    .into_iter()
+                    .flat_map(|menu| menu.items)
+                    .find(|item| item.id() == Some(crate::menu::MenuAction::Format))
+                    .expect("Format row");
+                assert_eq!(format.enabled, strudel, "{language:?}");
                 if strudel {
                     continue;
                 }

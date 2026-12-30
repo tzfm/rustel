@@ -21,6 +21,7 @@ pub(super) struct State {
     index: usize,
     random: u32,
     flags: u8,
+    press: u64,
     /// The envelope stage. Only ADSR nodes use it.
     stage: Stage,
     pub(super) boolean: bool,
@@ -53,6 +54,28 @@ impl State {
             _ => {}
         }
         state
+    }
+    /// A new press forces one zero sample, including on a retrigger.
+    /// The last pitch and velocity survive note-off through the release.
+    pub(super) fn midi(&mut self, op: Op, note: Option<super::Note>) -> f64 {
+        let Some(note) = note.filter(|note| note.velocity > 0) else {
+            self.flags = 0;
+            if op == Op::MidiGate {
+                self.v[0] = 0.0;
+            }
+            return self.v[0];
+        };
+        if self.flags == 0 || self.press != note.sequence {
+            self.flags = 1;
+            self.press = note.sequence;
+            self.v[0] = match op {
+                Op::MidiFreq => super::midi_frequency(f64::from(note.note)),
+                Op::MidiVel => f64::from(note.velocity) / 127.0,
+                _ => 1.0,
+            };
+            return 0.0;
+        }
+        self.v[0]
     }
     fn random(&mut self) -> f64 {
         self.random = self.random.wrapping_mul(1664525).wrapping_add(1013904223);
