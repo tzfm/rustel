@@ -1,5 +1,74 @@
 use super::*;
 
+/// Keep the spelling on the producer. Only numeric identities cross the audio ring.
+#[cfg(feature = "device-audio")]
+pub(super) struct LiveImpulse {
+    generation: u64,
+    orbit: u8,
+    sample: rustel_audio::SampleId,
+    label: String,
+    reported: Option<rustel_audio::LiveIrResult>,
+}
+
+#[cfg(feature = "device-audio")]
+impl Session {
+    pub(super) fn remember_live_impulse(
+        &mut self,
+        event: &rustel_audio::AudioEvent,
+        sample: rustel_audio::SampleId,
+        name: &str,
+        index: Option<&serde_json::Value>,
+    ) {
+        let orbit = event.controls.orbit;
+        let generation = event.generation;
+        if self.live_impulses.iter().any(|entry| {
+            entry.generation == generation && entry.orbit == orbit && entry.sample == sample
+        }) {
+            return;
+        }
+        if self.live_impulses.len() == MAX_PENDING_SESSION_DIAGNOSTICS {
+            self.live_impulses.pop_front();
+        }
+        self.live_impulses.push_back(LiveImpulse {
+            generation,
+            orbit,
+            sample,
+            label: match index {
+                Some(index) => format!("{name}:{index}"),
+                None => name.to_owned(),
+            },
+            reported: None,
+        });
+    }
+
+    /// Describe a room the callback selected, once per response and again
+    /// on fallback or recovery. A patterned bank can repeat every beat.
+    pub fn live_ir_message(&mut self, selection: rustel_audio::LiveIrSelection) -> Option<String> {
+        use rustel_audio::{LiveIrFallback, LiveIrResult};
+
+        let entry = self.live_impulses.iter_mut().find(|entry| {
+            entry.generation == selection.generation
+                && entry.orbit == selection.orbit
+                && entry.sample == selection.ir.sample
+        })?;
+        if entry.reported.replace(selection.result) == Some(selection.result) {
+            return None;
+        }
+        let room = format!("orbit {} · impulse response '{}'", entry.orbit, entry.label);
+        let fallback = match selection.result {
+            LiveIrResult::Custom => return Some(format!("{room} active")),
+            LiveIrResult::Generated => "using generated reverb",
+            LiveIrResult::Dry => "playing dry",
+        };
+        let reason = match selection.reason {
+            Some(LiveIrFallback::MissingSample) => "sample unavailable",
+            Some(LiveIrFallback::ReplacedSample) => "sample changed",
+            Some(LiveIrFallback::NotReady) | None => "response not ready",
+        };
+        Some(format!("{room} · {reason} · {fallback}"))
+    }
+}
+
 impl Session {
     /// Select whether recoverable live diagnostics are written to stderr.
     ///
@@ -62,6 +131,16 @@ impl Session {
             }
             if notice.record.get("sample_hidden").is_some() {
                 self.report_hidden_sample(notice.message, notice.record);
+                continue;
+            }
+            if notice.record.get("ir_fallback").is_some() {
+                if self.refusals_reported.len() < MAX_PENDING_SESSION_DIAGNOSTICS
+                    && self
+                        .refusals_reported
+                        .insert((IR_FALLBACK_DIAGNOSTIC, notice.message.clone()))
+                {
+                    self.report_diagnostic(IR_FALLBACK_DIAGNOSTIC, notice.message, notice.record);
+                }
                 continue;
             }
             let pending = self.pending_diagnostics.iter().any(|diagnostic| {
@@ -266,6 +345,34 @@ all(pattern => pattern.add("x"))"#,
                 !warnings[0].contains("log is not defined"),
                 "the contained filter leaked through a silent throw: {warnings:?}"
             );
+        }
+
+        #[test]
+        fn a_missing_impulse_warns_once_across_live_windows() {
+            let mut session = quiet_session(r#"s("sine*16").room(.5).ir("absent")"#);
+            session.transport().start();
+            let mut warnings = Vec::new();
+            let mut hits = 0;
+            for now in [0.0, 0.1, 0.2, 0.3] {
+                let Ok(batch) = session.schedule_audio_live_at(
+                    now,
+                    RATE,
+                    Duration::from_millis(20),
+                    LiveQueryBudgetMode::Steady,
+                ) else {
+                    panic!("an unavailable impulse must not refuse the notes");
+                };
+                hits += batch.events.len();
+                warnings.extend(
+                    session
+                        .take_diagnostics()
+                        .into_iter()
+                        .filter(|line| line.kind == IR_FALLBACK_DIAGNOSTIC),
+                );
+            }
+            assert!(hits > 1);
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].message.contains("absent"));
         }
 
         #[test]

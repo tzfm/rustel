@@ -1,6 +1,15 @@
 use super::*;
 use crate::samples::SampleLibrary;
 
+/// Keep just the room controls from the existing warm-up query. Reading
+/// the score again could advance a stateful pattern before its first beat.
+#[cfg(feature = "device-audio")]
+#[derive(Default)]
+pub(super) struct OpeningRooms {
+    requests: Vec<serde_json::Map<String, serde_json::Value>>,
+    started: Option<Instant>,
+}
+
 /// The default library, and why it did not read the set's folder.
 pub(super) struct DefaultLibrary {
     library: Arc<SampleLibrary>,
@@ -627,22 +636,18 @@ impl Session {
         let Some(library) = self.samples.clone() else {
             return Vec::new();
         };
-        let haps = self.window_haps(from_cycle, cycles, ceiling);
+        let (sources, impulses) = self.window_sounds_with_impulses(from_cycle, cycles, ceiling);
         let mut resolved: std::collections::BTreeMap<String, std::collections::BTreeSet<i64>> =
             std::collections::BTreeMap::new();
         // A dense window plays one sound at many onsets. A name that misses
         // its exact spelling scans every bank, and one scan per onset held
         // the engine past a live edit's takeover. Look each sound up once.
         let mut seen = std::collections::HashSet::new();
-        for sound in Self::sounds_in(&haps) {
-            if !seen.insert((
-                sound.s.clone(),
-                sound.banked.clone(),
-                sound.n.to_bits(),
-                sound.midi.to_bits(),
-            )) {
-                continue;
-            }
+        for (sound, impulse) in sources
+            .iter()
+            .map(|s| (s, false))
+            .chain(impulses.iter().map(|s| (s, true)))
+        {
             // `.bank("tr909")` makes the sound `tr909_bd`. Warming only `bd`
             // fetches a different bank's files, and the lane's first hit is
             // refused. Warm the banked spelling too, as the voice looks it up.
@@ -655,7 +660,10 @@ impl Session {
             {
                 // A synth has no file to load or keep. `one` and `blue` play
                 // a sample when a bank has one, so they are warmed.
-                if rustel_voice::is_synth_only_sound(name) {
+                if !impulse && rustel_voice::is_synth_only_sound(name) {
+                    continue;
+                }
+                if !seen.insert((name, sound.n.to_bits(), sound.midi.to_bits())) {
                     continue;
                 }
                 let _ = rustel_voice::SampleLookup::resolve(
@@ -682,7 +690,93 @@ impl Session {
         cycles: f64,
         ceiling: Duration,
     ) -> Vec<WindowSound> {
-        Self::sounds_in(&self.window_haps(from_cycle, cycles, ceiling))
+        Self::sounds_in(&self.window_haps(from_cycle, cycles, ceiling), None)
+    }
+
+    /// The sources and custom room impulses of a single query. An impulse
+    /// has its own index and key even when the source has no sample.
+    pub fn window_sounds_with_impulses(
+        &mut self,
+        from_cycle: f64,
+        cycles: f64,
+        ceiling: Duration,
+    ) -> (Vec<WindowSound>, Vec<WindowSound>) {
+        let haps = self.window_haps(from_cycle, cycles, ceiling);
+        let mut impulses = Vec::new();
+        let sounds = Self::sounds_in(&haps, Some(&mut impulses));
+        #[cfg(feature = "device-audio")]
+        {
+            self.opening_rooms = OpeningRooms::default();
+            if !impulses.is_empty() {
+                for hap in haps {
+                    let crate::ValueJson::Raw(serde_json::Value::Object(mut object)) = hap.value
+                    else {
+                        continue;
+                    };
+                    if !object.get("ir").is_some_and(serde_json::Value::is_string)
+                        || !object
+                            .get("room")
+                            .and_then(rustel_voice::numeric)
+                            .is_some_and(|wet| wet > 0.0)
+                    {
+                        continue;
+                    }
+                    object.retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "ir" | "i"
+                                | "irspeed"
+                                | "irbegin"
+                                | "orbit"
+                                | "room"
+                                | "roomsize"
+                                | "roomfade"
+                                | "roomlp"
+                                | "roomdim"
+                        )
+                    });
+                    let requests = &mut self.opening_rooms.requests;
+                    if !requests.contains(&object) {
+                        requests.push(object);
+                        if requests.len() == 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        (sounds, impulses)
+    }
+
+    /// Poll after installing decoded samples and before anchoring cycle
+    /// zero. A slow response cannot hold the transport indefinitely.
+    #[cfg(feature = "device-audio")]
+    pub fn opening_rooms_pending(&mut self, device: &rustel_audio::LiveScalarDevice) -> bool {
+        let Some(library) = &self.samples else {
+            return false;
+        };
+        let rooms = &mut self.opening_rooms;
+        if rooms.requests.is_empty() {
+            return false;
+        }
+        if rooms.started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500) {
+            rooms.requests.clear();
+            return false;
+        }
+        // The scheduled note owns the diagnostics, including any fallback.
+        rustel_voice::with_diagnostic_policy(false, || {
+            rooms.requests.retain(|object| {
+                let orbit = object
+                    .get("orbit")
+                    .and_then(rustel_voice::numeric)
+                    .unwrap_or(1.0);
+                let Ok(Some(send)) = rustel_voice::reverb_controls(object, library.as_ref()) else {
+                    return false;
+                };
+                (0.0..16.0).contains(&orbit) && device.warm_orbit_ir(orbit as u8, send)
+            });
+        });
+        !rooms.requests.is_empty()
     }
 
     /// The plugin copies the notes of the score need from `from_cycle` for
@@ -870,12 +964,32 @@ impl Session {
         (begin, begin.add(span))
     }
 
-    fn sounds_in(haps: &[crate::HapJson]) -> Vec<WindowSound> {
+    fn sounds_in(
+        haps: &[crate::HapJson],
+        mut impulses: Option<&mut Vec<WindowSound>>,
+    ) -> Vec<WindowSound> {
         let mut sounds = Vec::new();
         for hap in haps {
             let crate::ValueJson::Raw(serde_json::Value::Object(object)) = &hap.value else {
                 continue;
             };
+            if let Some(impulses) = &mut impulses
+                && let Some(name) = object.get("ir").and_then(|value| value.as_str())
+                && object
+                    .get("room")
+                    .and_then(rustel_voice::numeric)
+                    .is_some_and(|wet| wet > 0.0)
+            {
+                impulses.push(WindowSound {
+                    s: name.to_owned(),
+                    banked: None,
+                    n: object
+                        .get("i")
+                        .and_then(rustel_voice::numeric)
+                        .unwrap_or(1.0),
+                    midi: 36.0,
+                });
+            }
             // `s("808")` is the number 808: name it as the voice does.
             let spelled;
             let s = match object.get("s") {
@@ -1068,6 +1182,36 @@ mod tests {
             (2, 0),
             "one load each for hh and one"
         );
+    }
+
+    #[test]
+    fn a_live_window_warms_impulses_independently_of_the_source() {
+        let mut session = Session::new().expect("session");
+        let library = Arc::new(crate::samples::SampleLibrary::with_unasked_banks_for_test(
+            &["plate", "kit_hit", "hall", "unused", "kit_hall"],
+        ));
+        session.samples = Some(Arc::clone(&library));
+        let score = r#"
+            const response = 'pla' + 'te'
+            $: note("c5").s("sine").room(1).ir(response)
+            $: note("c4").room(1).ir("plate:0")
+            $: s("hit:4").bank("kit").iresponse("hall:2").room(.4)
+            $: s("sine").room(0).ir("unused")
+            $: s("sine").ir("unused")
+        "#;
+        session.evaluate(score).expect("score");
+        let window = session.kick_sample_loads_within(0.0, 2.0, Duration::from_secs(5));
+        let only = |n| crate::sounds::Variants::Only([n].into());
+        assert_eq!(
+            window,
+            [
+                ("hall".into(), only(2)),
+                ("hit".into(), only(4)),
+                ("kit_hit".into(), only(4)),
+                ("plate".into(), crate::sounds::Variants::Only([0, 1].into())),
+            ]
+        );
+        assert_eq!(library.queued_loads_for_test(), (3, 0));
     }
 
     /// `s("808")` is a number in mini-notation, and its bank still warms.

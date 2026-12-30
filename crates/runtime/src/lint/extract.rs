@@ -525,13 +525,12 @@ pub(super) fn literal_role<'a>(source: &'a str, literal: &Literal) -> Option<&'a
     }
 }
 
-/// A sound the live code of a score names: a word of an `s("…")` or
-/// `sound("…")` string.
+/// A sound or impulse response named by a score.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedSound {
     /// The name as written, without its index.
     pub name: String,
-    /// The variant its `:` picks, or zero.
+    /// The variant its `:` picks. Live impulses default to one.
     pub n: f64,
     /// The machines of the `.bank()` it plays through, in whose spelling
     /// (`{bank}_{name}`) the voice looks it up; empty for none.
@@ -539,6 +538,16 @@ pub struct NamedSound {
 }
 
 impl NamedSound {
+    /// Literal impulse responses on live lanes with a positive room send.
+    /// Computed controls are resolved by the installed score's window.
+    pub fn live_impulses(source: &str) -> Vec<Self> {
+        if !source.contains("ir") || !source.contains("room") {
+            return Vec::new();
+        }
+        crate::catch_score_panic(|| sample_words(source, SampleScan::LiveImpulses))
+            .unwrap_or_default()
+    }
+
     /// The names the voice looks the sound up by: one for each machine of
     /// its bank, else its own.
     pub fn spellings(&self) -> Vec<String> {
@@ -695,9 +704,7 @@ pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::
 /// another instrument plays and a bank named by anything but a quoted string
 /// name nothing here; nor do rests, numbers and the input `in`.
 pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
-    let words = sample_words(source).into_iter();
-    let live = words.filter(|word| !word.muted && !word.impulse);
-    live.map(|word| word.sound).collect()
+    sample_words(source, SampleScan::LiveSounds)
 }
 
 /// Every sample the code names, in the order written: the sounds, and the
@@ -705,33 +712,58 @@ pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
 /// and so do the calls of a Mondo or a Tidal text. The rest is read as in
 /// [`live_sound_names`].
 pub fn named_samples(source: &str) -> Vec<NamedSound> {
-    let words = sample_words(&crate::sounds::with_calls(source)).into_iter();
-    words.map(|word| word.sound).collect()
+    sample_words(&crate::sounds::with_calls(source), SampleScan::All)
 }
 
-/// A word of the code that names a sample.
-struct SampleWord {
-    sound: NamedSound,
-    /// It names the impulse response of a reverb.
-    impulse: bool,
-    /// The lane of the word has a mute.
-    muted: bool,
+enum SampleScan {
+    LiveSounds,
+    LiveImpulses,
+    All,
+}
+
+fn positive_room(source: &str, links: &[scan::Link]) -> bool {
+    let Some(room) = links
+        .iter()
+        .rev()
+        .find(|link| &source[link.name.clone()] == "room")
+    else {
+        return false;
+    };
+    let Some(close) = room.close else {
+        return false;
+    };
+    let argument = source[room.open + 1..close].trim();
+    let positive = |value: &str| value.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0);
+    if let Some(pattern) = crate::sounds::string_argument(argument) {
+        return mini_words_of(&pattern).is_some_and(|words| {
+            words
+                .iter()
+                .any(|word| positive(word.text.split(':').next().unwrap_or_default()))
+        });
+    }
+    argument == "true" || positive(argument)
 }
 
 /// Each word of the code that names a sample, in the order written.
-fn sample_words(source: &str) -> Vec<SampleWord> {
+fn sample_words(source: &str, scan: SampleScan) -> Vec<NamedSound> {
     let code = code_only(source);
     let parens = scan::ParenIndex::new(&code);
     let lines = LineSpans::new(&code);
     let mut named = Vec::new();
     for literal in string_literals(source) {
         let impulse = match literal_role(source, &literal) {
-            Some("s" | "sound") => false,
-            Some("ir" | "iresponse") => true,
+            Some("s" | "sound") if !matches!(scan, SampleScan::LiveImpulses) => false,
+            Some("ir" | "iresponse") if !matches!(scan, SampleScan::LiveSounds) => true,
             _ => continue,
         };
         let links = literal_applied_links(&code, &parens, &literal);
-        if links_play_elsewhere(&code, &links) {
+        if links_play_elsewhere(&code, &links)
+            || (!matches!(scan, SampleScan::All)
+                && in_muted_lane(&code, &parens, &lines, literal.content.start))
+            || (matches!(scan, SampleScan::LiveImpulses)
+                && (!positive_room(source, &links)
+                    || !taken_as_written(source, &code, &literal, b')')))
+        {
             continue;
         }
         let (banks, banked_opaquely) = if impulse {
@@ -745,7 +777,6 @@ fn sample_words(source: &str) -> Vec<SampleWord> {
         if banked_opaquely {
             continue;
         }
-        let muted = in_muted_lane(&code, &parens, &lines, literal.content.start);
         for word in words {
             let mut parts = word.text.split(':');
             let head = parts.next().unwrap_or_default();
@@ -756,15 +787,15 @@ fn sample_words(source: &str) -> Vec<SampleWord> {
                 .next()
                 .and_then(|index| index.parse::<f64>().ok())
                 .filter(|n| n.is_finite())
-                .unwrap_or(0.0);
-            named.push(SampleWord {
-                sound: NamedSound {
-                    name: head.to_owned(),
-                    n,
-                    banks: banks.clone(),
-                },
-                impulse,
-                muted,
+                .unwrap_or(if matches!(scan, SampleScan::LiveImpulses) {
+                    1.0
+                } else {
+                    0.0
+                });
+            named.push(NamedSound {
+                name: head.to_owned(),
+                n,
+                banks: banks.clone(),
             });
         }
     }

@@ -621,13 +621,21 @@ fn sounds_in_score(source: &str) -> Named {
 ///
 /// With no `n`, `s("recordings recordings:3")` can play takes 0 and 3 and
 /// nothing else; `.n("<0 1 2>")` adds 0, 1 and 2 to every name; a computed
-/// `n` makes every name play any.
+/// `n` makes every name play any. Live room impulses keep their own
+/// indices, independent of the source bank and `n`.
 pub fn to_keep(source: &str) -> Vec<(String, Variants)> {
     crate::catch_score_panic(|| to_keep_scan(source)).unwrap_or_default()
 }
 
 fn to_keep_scan(source: &str) -> Vec<(String, Variants)> {
-    kept_in_score(source).list
+    let mut kept = kept_in_score(source);
+    for impulse in crate::lint::NamedSound::live_impulses(source) {
+        kept.merge(
+            impulse.name,
+            &Variants::Only([Variants::index(impulse.n)].into()),
+        );
+    }
+    kept.list
 }
 
 /// [`to_keep`] narrowed to what a tab loads before its first play. A name
@@ -655,7 +663,7 @@ fn to_load_ahead_scan(source: &str, every_variant: bool) -> Vec<(String, Variant
         .collect()
 }
 
-/// [`to_keep`], with the plain indices each name is spelled with.
+/// The sources in [`to_keep`], with the plain indices each name is spelled with.
 fn kept_in_score(source: &str) -> Named {
     let source = &*with_calls(source);
     let selection = variant_selection(source);
@@ -1607,6 +1615,29 @@ samples('local:\1')"#,
 
         // A bracket still open reads no further than its line.
         assert_eq!(asked(Mondo, "$ s [bd hh\n$ s cp"), ["bd:0", "hh:0", "cp:0"]);
+    }
+
+    #[test]
+    fn live_impulses_keep_their_own_variants_without_widening_source_loads() {
+        let source = r#"
+            $: s("bd").bank("kit").n(4).ir("<plate plate:0>").room(".5:2")
+            $: note("c4").room(1).iresponse("hall:2")
+            $: s("bd").room(0).ir("zero")
+            $: s("bd").room(1).ir("part" + suffix)
+            $: s("bd").ir("dry")
+            _$: s("bd").room(1).ir("muted")
+            // s("bd").room(1).ir("comment")
+        "#;
+        let kept = to_keep(source);
+        assert_eq!(
+            &kept[2..],
+            &[
+                ("plate".to_owned(), Variants::Only([0, 1].into())),
+                ("hall".to_owned(), Variants::Only([2].into())),
+            ]
+        );
+        assert_eq!(to_warm(source, false), ["kit_bd:0,4", "bd:0,4"]);
+        assert_eq!(to_load_ahead(source, false), kept[..2]);
     }
 
     /// A load-ahead asks for the same files as a warm of the same text.

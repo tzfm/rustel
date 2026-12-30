@@ -24,10 +24,9 @@ mod sources;
 use effects::{
     compressor_controls, delay_controls, distort_controls, duck_controls, effect_controls,
     filter_controls, fx_stages, group_update, kabel_controls, limit_controls, phaser_controls,
-    pitch_env_controls, plugin_controls, reverb_controls, transient_controls, tremolo_controls,
-    vowel_controls,
+    pitch_env_controls, plugin_controls, transient_controls, tremolo_controls, vowel_controls,
 };
-pub use effects::{plugin_params, plugin_value_skipped};
+pub use effects::{plugin_params, plugin_value_skipped, reverb_controls};
 use modulators::{ModulatedNote, modulator_controls_with_samples};
 #[cfg(test)]
 use modulators::{filter_lfo_control, modulator_controls};

@@ -1610,6 +1610,12 @@ impl Session {
             if left_out_events.binary_search(&index).is_ok() {
                 continue;
             }
+            if let Some(ir) = event.controls.reverb.and_then(|room| room.ir)
+                && let crate::ValueJson::Raw(value) = &onset.value
+                && let Some(name) = value.get("ir").and_then(serde_json::Value::as_str)
+            {
+                self.remember_live_impulse(event, ir.sample, name, value.get("i"));
+            }
             let onset_frame = crate::render::onset_frame_at(onset.target_time, sample_rate);
             let musical = event.controls.musical(event.target_frame);
             let entry = handover::ConvertedOnset {

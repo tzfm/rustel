@@ -61,7 +61,7 @@ pub(super) fn delay_controls(
 /// Reverb controls: `room` enables the effect; roomsize, roomfade, roomlp and
 /// roomdim default to 2, 0.1, 15000 and 1000. `ir` selects a sample-backed
 /// impulse response, with optional `irspeed` and `irbegin` controls.
-pub(super) fn reverb_controls(
+pub fn reverb_controls(
     object: &serde_json::Map<String, serde_json::Value>,
     samples: &dyn SampleLookup,
 ) -> Result<Option<rustel_audio::ReverbControls>, String> {
@@ -101,7 +101,7 @@ pub(super) fn reverb_controls(
                         SampleResolution::Unknown => ("unknown", "is not a known sound"),
                         SampleResolution::Found { .. } => unreachable!(),
                     };
-                    report_notice(
+                    report_repeated_notice(
                         format!("impulse response '{name}' {reason}; the generated reverb plays"),
                         serde_json::json!({ "ir_fallback": { "name": name, "state": state } }),
                     );
