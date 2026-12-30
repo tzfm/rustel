@@ -1,5 +1,33 @@
 # KabelSalat graphs
 
+Run `rustel studio --lang kabel` or save a graph as `voice.kabel`
+and run `rustel play voice.kabel`. Use the graph functions directly.
+Studio also accepts `--lang kabelsalat` and opens existing `.kabelsalat` files.
+
+```kabelsalat
+const pitch = sine(0.25).range(110, 165)
+sine(pitch).mul(0.1).out()
+```
+
+In Strudel, put the same code inside a `kabelsalat` tag. You can mix a
+continuous graph with notes or other languages in the same score.
+
+```javascript
+$: kabelsalat`
+  const pitch = sine(0.25).range(110, 165)
+  sine(pitch).mul(0.1).out()
+`
+$: note("a3 e4").K(sine(sFreq).mul(0.08).out())
+```
+
+A file or tag builds one graph when you run the score. It keeps its
+oscillator phase, clock and delay lines across cycles while the graph
+and its pattern controls stay the same. In a continuous graph, `sFreq`
+is 440 Hz and `sGate` stays high. You can also pass a string to
+`kabelsalat('sine(110).mul(0.1).out()')`.
+
+## A graph per note
+
 Use `K(...)` to build a synth or process another sound with a KabelSalat
 graph. End each audible branch with `.out()`:
 
@@ -12,8 +40,9 @@ is one event a cycle, so a `note` applied after it plays only its first note.
 
 `sFreq` is the event's final frequency in Hz, from its `note` or `freq`
 control. It is rounded in its last digits, so every platform binds the same
-value. `sGate` is the event's gate. `time()` starts at zero for each graph. Graph state belongs to one voice, so overlapping notes
-have independent oscillators, envelopes, noise generators and delay lines.
+value. `sGate` is the event's gate. `time()` starts at zero for each graph.
+Overlapping notes have independent oscillators, envelopes, noise generators
+and delay lines.
 
 ## Patterns and envelopes
 
@@ -48,7 +77,7 @@ $: note("c3 e3").worklet('sine(sFreq).mul(pat[0]).out()', "0.1 0.2")
 
 A later `K` or `worklet` on the same pattern replaces the graph and its inputs.
 
-Graph code runs when the final event is queried. Pattern values and pitch
+With `K`, graph code runs when the final event is queried. Pattern values and pitch
 are resolved before the graph is compiled. Node names such as `saw`, `adsr`
 and `audioin` are local to this graph. They do not replace score functions.
 
@@ -76,6 +105,25 @@ $: note("c3 g3")
 The graph has 16 internal output channels. Native stereo playback reads
 channels 0 and 1. These output indices are local to the graph, not Rustel's
 named audio buses.
+
+## Live inputs
+
+Use `midifreq()`, `midigate()` and `midivel()` to play a graph from MIDI
+input 0. Pass a channel from 1 to 16 to select it. Leave it out to hear
+all channels. Fork each of these three nodes the same number of times to
+play up to 16 voices per channel. Use `midicc(74)` to read controller 74.
+The controller and Studio pointer values `mouseX` and `mouseY` run from
+-1 to 1. Use `cc('mouseX')` or `cc('mouseY')` for the same pointer values.
+Other `cc(id, initial)` nodes keep their initial value unless the host
+supplies a control with that ID.
+
+```kabelsalat
+sine(midifreq()).mul(midigate()).mul(midivel()).mul(0.15).out()
+```
+
+In a file or tag, `audioin()` reads the live input. Set up the input as for
+`s("in")`. In `K`, it reads the preceding stage. An offline render does
+not open a MIDI device.
 
 ## Graph construction
 
@@ -143,7 +191,8 @@ Nonfinite samples become silence at the graph output. This library version's
 
 - Graph source is limited to 64 KiB and numeric pattern inputs to 1024
   values. Inputs, frequency and numeric constants must be finite.
-- A graph has at most 256 native operations and 1024 input connections.
+- A graph can contain up to 1024 nodes and 1024 connections. The compiled
+  graph can use up to 384 operations.
   Expression operations count toward these limits. Each expression string
   is at most 8192 UTF-8 bytes. Expression nesting is limited to 64 levels.
 - Graph construction has a separate budget of 8192 temporary nodes,
@@ -156,11 +205,10 @@ Nonfinite samples become silence at the graph output. This library version's
   pool conservatively retains its reservations. Retry after playback drains.
 - The producer holds at most 4096 distinct compiled programs. Live graph
   preparation also has a bounded queue of 512 pending transfers.
-- Persistent delay identifiers report an error. Use `delay(input, seconds)`
-  or `input.delay(seconds)`. Every new voice starts with empty state.
-- `midifreq`, `midigate`, `midivel`, `midicc`, `cc`, `mouseX` and `mouseY`
-  have no external input connection and report an error. Use `sFreq`,
-  `sGate` and patterned numeric inputs for event controls.
+- Name a delay with `.delay(0.25, 'echo')` to keep its buffer when the
+  next graph takes over at the cycle boundary in the same lane. A new
+  `K` voice starts with empty state. Control and delay names share a
+  limit of 1024 UTF-8 bytes.
 - `scope` passes audio through without opening a visualizer. `B` and `_`
   construct constant nodes without interactive widgets.
 - Custom JavaScript audio processors registered with `registerUgen` cannot
@@ -172,15 +220,15 @@ Nonfinite samples become silence at the graph output. This library version's
   JavaScript graph expressions.
 
 The graph and library API is adapted from KabelSalat core 0.4.0 and library
-0.4.1 at revision `d114e806b6fd8ca948f19613db2cf787e4dcd1d6`. See
+0.4.1. See the [graph library](https://codeberg.org/froos/kabelsalat/src/commit/f392a3f586c57fdd958760d5a5fd5a9628061dbc) and
 [NOTICE](../NOTICE.md) for attribution. This version's graph macros and
 numeric behavior define the compatibility target.
 
 ## Editor reference
 
 Studio documents the graph functions, aliases, node methods and inputs under
-`tag:kabelsalat`. Ctrl+D opens help for the call at the caret. In the graph
-expression passed to `K(...)`, help and completion use the
+`tag:kabelsalat`. Ctrl+D opens help for the call at the caret. In a KabelSalat
+scene, a `kabelsalat` tag or a `K(...)` call, help and completion use the
 graph definitions of names such as `sine`, `seq` and `adsr`. Inside
 `S(pattern)`, they use the pattern definitions. Graph inputs such as `sFreq`
 and `sGate` insert as values.
@@ -193,32 +241,4 @@ it disables.
 Settings > Reference > KabelSalat hides these entries from browsing and
 completion. The setting persists across launches. An explicit
 `tag:kabelsalat` search or Ctrl+D lookup still opens their documentation.
-Unsupported external inputs and source generators explain their limits in
-the reference and do not appear as graph completion suggestions.
-
-## Implementation plan and verification
-
-The implementation crosses four boundaries. Each boundary has its own
-acceptance checks so a graph can be traced from source to rendered samples.
-
-1. Preserve graph syntax and pattern timing. The transpiler extracts
-   mini-notation and `S` inputs into the existing pattern combinators.
-   Checks cover expressions, blocks, methods, nested calls, source locations
-   and graph names that differ from score names.
-2. Compile the final event on the score thread. An isolated graph namespace
-   calls Rust graph and library functions and exports bounded node data.
-   Checks cover final pitch, numeric inputs, modules, multichannel wrapping, feedback,
-   independent registrations and resource refusals.
-3. Validate and execute native operations. The native program validates
-   node names, references, output channels and expressions before
-   scheduling. DSP checks cover oscillator phase, envelope and gate timing,
-   filters, sequencers, noise, Boolean identity and delay state.
-4. Prepare state before audio playback. Source and FX stages receive their
-   own prepared graph. Audio processing only evaluates native operations.
-   Render checks cover source replacement, `audioin`, FX order, stereo,
-   overlapping voices, release tails and live/offline agreement. Callback
-   checks cover allocation-free onset, processing and retirement, with
-   graph capacity enforced before an onset is accepted.
-
-JavaScript execution and expression parsing stay outside the audio callback.
-Invalid source fails with a diagnostic before the graph reaches playback.
+Unavailable source generators stay out of completion.

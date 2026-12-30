@@ -8,7 +8,7 @@
 //!        |
 //!        v
 //!   Program::parse / compile
-//!     - validates bounds (MAX_NODES = 256, MAX_INPUTS = 1024)
+//!     - validates graph, instruction and edge limits
 //!     - assigns monotonic ProgramId (retired assets never alias)
 //!     - compiles flat topological instruction list + explicit 1-sample feedback
 //!        |
@@ -17,15 +17,22 @@
 //!     - preallocates node state and delay buffers once
 //!     - per-sample tick runs allocation-free inside the audio callback
 //! ```
+mod delay;
 mod dsp;
 mod expression;
+mod inputs;
+pub use inputs::{Inputs, Note};
 use serde::Deserialize;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
-/// Maximum graph nodes, including instructions compiled from expressions.
-pub const MAX_NODES: usize = 256;
+/// Maximum serialized nodes before repeated numeric constants are shared.
+pub const MAX_GRAPH_NODES: usize = 1024;
+/// Maximum native operations, including instructions compiled from expressions.
+pub const MAX_NODES: usize = 384;
 /// Maximum input edges in one program.
 pub const MAX_INPUTS: usize = 1024;
+/// Combined byte limit for named control and delay inputs.
+pub const MAX_NAME_BYTES: usize = 1024;
 const MAX_CHANNELS: usize = 16;
 static NEXT_PROGRAM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -41,10 +48,19 @@ pub struct ProgramId(NonZeroU64);
 enum Op {
     #[default]
     Constant,
+    Name,
     Boolean,
     Gate,
     Time,
     Input,
+    MidiFreq,
+    MidiGate,
+    MidiVel,
+    MidiCc,
+    Cc,
+    NamedControl,
+    MouseX,
+    MouseY,
     Thru,
     Add,
     Mul,
@@ -149,6 +165,8 @@ struct Node {
 pub struct Program {
     nodes: [Node; MAX_NODES],
     inputs: [u16; MAX_INPUTS],
+    names: [u8; MAX_NAME_BYTES],
+    named_delays: bool,
     node_count: u16,
     graph_count: u16,
     input_count: u16,
@@ -158,6 +176,7 @@ impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
         self.nodes == other.nodes
             && self.inputs == other.inputs
+            && self.names == other.names
             && self.node_count == other.node_count
             && self.graph_count == other.graph_count
             && self.input_count == other.input_count
@@ -179,25 +198,41 @@ struct JsonNode {
     inputs: Vec<usize>,
 }
 
-/// Whether a node reads MIDI or other live control, which K() cannot give.
-fn reads_live_input(kind: &str) -> bool {
-    matches!(kind, "midifreq" | "midigate" | "midivel" | "midicc" | "cc")
-}
-
-/// The refusal of a live-input node, by the name the score wrote: `mouseX`
-/// and `mouseY` are `cc` nodes reading their own name.
-fn live_input_refusal(nodes: &[JsonNode], node: &JsonNode) -> String {
-    let mouse = (node.kind == "cc")
-        .then(|| node.inputs.first())
-        .flatten()
-        .and_then(|&id| nodes.get(id))
-        .filter(|id| id.kind == "n")
-        .and_then(|id| id.value.as_str())
-        .filter(|name| matches!(*name, "mouseX" | "mouseY"));
-    format!(
-        "KabelSalat node '{}' requires live control input, which is unavailable in K()",
-        mouse.unwrap_or(&node.kind)
-    )
+impl JsonProgram {
+    /// Long sequencers often repeat a small set of values. Share only plain
+    /// numbers, after the builder has finished mutating nodes. Leave graphs
+    /// that already fit alone because node order seeds the oscillators.
+    fn share_constants(&mut self) -> Result<(), String> {
+        if self.nodes.len() <= MAX_NODES {
+            return Ok(());
+        }
+        let mut constants = std::collections::HashMap::new();
+        let mut slots = Vec::with_capacity(self.nodes.len());
+        let mut next = 0;
+        self.nodes.retain(|node| {
+            if node.kind == "n"
+                && node.inputs.is_empty()
+                && let Some(number) = node.value.as_f64()
+            {
+                let slot = *constants.entry(number.to_bits()).or_insert(next);
+                if slot != next {
+                    slots.push(slot);
+                    return false;
+                }
+            }
+            slots.push(next);
+            next += 1;
+            true
+        });
+        for node in &mut self.nodes {
+            for input in &mut node.inputs {
+                *input = *slots
+                    .get(*input)
+                    .ok_or_else(|| format!("KabelSalat graph has invalid input {input}"))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Program {
@@ -206,21 +241,22 @@ impl Program {
         if source.len() > 256 * 1024 {
             return Err("KabelSalat graph exceeds 256 KiB".into());
         }
-        let graph: JsonProgram = serde_json::from_str(source)
+        let mut graph: JsonProgram = serde_json::from_str(source)
             .map_err(|error| format!("invalid KabelSalat graph: {error}"))?;
+        if graph.nodes.len() > MAX_GRAPH_NODES {
+            return Err(format!("KabelSalat graph exceeds {MAX_GRAPH_NODES} nodes"));
+        }
+        graph.share_constants()?;
         if graph.nodes.is_empty() || graph.nodes.len() > MAX_NODES {
             return Err(format!(
-                "KabelSalat graph must contain 1..={MAX_NODES} nodes"
+                "KabelSalat graph must contain 1..={MAX_NODES} operations"
             ));
-        }
-        // A node that reads live control is refused first, so the name it
-        // reads (`mouseX` is `cc("mouseX")`) is not judged as a scope ID.
-        if let Some(live) = graph.nodes.iter().find(|node| reads_live_input(&node.kind)) {
-            return Err(live_input_refusal(&graph.nodes, live));
         }
         let mut program = Self {
             nodes: [Node::default(); MAX_NODES],
             inputs: [0; MAX_INPUTS],
+            names: [0; MAX_NAME_BYTES],
+            named_delays: false,
             node_count: graph.nodes.len() as u16,
             graph_count: graph.nodes.len() as u16,
             input_count: 0,
@@ -229,7 +265,7 @@ impl Program {
         let mut delay_count = 0;
         let mut noise_count = 0;
         for (index, node) in graph.nodes.iter().enumerate() {
-            let op = match node.kind.as_str() {
+            let mut op = match node.kind.as_str() {
                 "n" => Op::Constant,
                 "gate" => Op::Gate,
                 "time" => Op::Time,
@@ -303,14 +339,13 @@ impl Program {
                 "qf" => Op::Qf,
                 "raw" | "floatbeat" => Op::Raw,
                 "bytebeat" => Op::Bytebeat,
-                kind if reads_live_input(kind) => {
-                    return Err(live_input_refusal(&graph.nodes, node));
-                }
+                "midifreq" => Op::MidiFreq,
+                "midigate" => Op::MidiGate,
+                "midivel" => Op::MidiVel,
+                "midicc" => Op::MidiCc,
+                "cc" => Op::Cc,
                 _ => return Err(format!("unsupported KabelSalat node '{}'", node.kind)),
             };
-            if op == Op::Delay && node.inputs.len() > 2 {
-                return Err("KabelSalat persistent delay IDs are unavailable in K(); use delay(input, seconds)".into());
-            }
             let start = usize::from(program.input_count);
             if start + node.inputs.len() > MAX_INPUTS {
                 return Err(format!("KabelSalat graph exceeds {MAX_INPUTS} input edges"));
@@ -326,10 +361,16 @@ impl Program {
                 for consumer in &graph.nodes {
                     for (inlet, &source) in consumer.inputs.iter().enumerate() {
                         if source == index {
-                            if consumer.kind != "scope" || inlet != 1 {
+                            if !matches!(
+                                (consumer.kind.as_str(), inlet),
+                                ("scope", 1) | ("cc", 0) | ("delay", 2)
+                            ) {
                                 return Err(format!(
-                                    "KabelSalat string constant {index} is only supported as a scope ID"
+                                    "KabelSalat string constant {index} is only supported as a scope ID, control ID or delay ID"
                                 ));
+                            }
+                            if consumer.kind != "scope" {
+                                op = Op::Name;
                             }
                             metadata_only = true;
                         }
@@ -371,6 +412,8 @@ impl Program {
             };
             program.input_count += node.inputs.len() as u16;
         }
+        program.prepare_inputs(&graph.nodes)?;
+        program.index_delays();
         for (index, node) in graph.nodes.iter().enumerate() {
             if matches!(program.nodes[index].op, Op::Raw | Op::Bytebeat) {
                 let source = node
@@ -628,15 +671,25 @@ impl Graph {
     }
     /// Processes one stereo frame. Audio input follows KabelSalat's left channel.
     pub fn process(&mut self, input: [f64; 2], gate: f64, time: f64) -> [f64; 2] {
+        self.process_with_inputs(input, gate, time, &())
+    }
+    /// Processes one frame with the host's current MIDI and control values.
+    pub fn process_with_inputs(
+        &mut self,
+        input: [f64; 2],
+        gate: f64,
+        time: f64,
+        controls: &dyn Inputs,
+    ) -> [f64; 2] {
         let mut output = [0.0; MAX_CHANNELS];
         for index in 0..usize::from(self.program.graph_count) {
             let node = self.program.nodes[index];
             if matches!(node.op, Op::Raw | Op::Bytebeat) {
                 for instruction in usize::from(node.auxiliary)..node.value as usize {
-                    self.process_node(instruction, input, gate, time, &mut output);
+                    self.process_node(instruction, input, gate, time, controls, &mut output);
                 }
             }
-            self.process_node(index, input, gate, time, &mut output);
+            self.process_node(index, input, gate, time, controls, &mut output);
         }
         [finite(output[0]), finite(output[1])]
     }
@@ -646,6 +699,7 @@ impl Graph {
         input: [f64; 2],
         gate: f64,
         time: f64,
+        controls: &dyn Inputs,
         output: &mut [f64; MAX_CHANNELS],
     ) {
         let node = self.program.nodes[index];
@@ -666,9 +720,39 @@ impl Graph {
         let b = get(1, 0.0);
         let result = match node.op {
             Op::Constant => node.value,
+            Op::Name => 0.0,
             Op::Gate => gate,
             Op::Time => time,
             Op::Input => input[0],
+            Op::MidiFreq | Op::MidiGate | Op::MidiVel => {
+                let channel = inputs::midi_channel(get(0, -1.0));
+                let key = channel.and_then(|channel| {
+                    controls.note(channel, usize::from(node.auxiliary), node.value as usize)
+                });
+                self.states[index].midi(node.op, key)
+            }
+            Op::MidiCc => {
+                let controller = get(0, -1.0);
+                inputs::midi_channel(get(1, -1.0))
+                    .filter(|_| controller.fract() == 0.0 && (0.0..=127.0).contains(&controller))
+                    .and_then(|channel| controls.cc(channel, controller as u8))
+                    .map_or_else(
+                        || get(2, -1.0),
+                        |value| f64::from(value) / 127.0 * 2.0 - 1.0,
+                    )
+            }
+            Op::MouseX => controls.mouse().0,
+            Op::MouseY => controls.mouse().1,
+            Op::Cc => controls.control(a).unwrap_or(b),
+            Op::NamedControl => {
+                let name = self
+                    .program
+                    .name(&self.program.nodes[usize::from(node.auxiliary)]);
+                std::str::from_utf8(name)
+                    .ok()
+                    .and_then(|name| controls.named_control(name))
+                    .unwrap_or(b)
+            }
             Op::Boolean => {
                 boolean = true;
                 node.value
@@ -820,7 +904,7 @@ impl Graph {
                     + get(1, f64::NAN)
             }
             Op::Remap => dsp::remap(a, get(1, -1.0), get(2, 1.0), get(3, -1.0), get(4, 1.0)),
-            Op::Midinote => 2.0_f64.powf((get(0, f64::NAN) - 69.0) / 12.0) * 440.0,
+            Op::Midinote => midi_frequency(get(0, f64::NAN)),
             Op::Src => channel(a).map_or(0.0, |c| self.sources[c]),
             Op::Output => {
                 if let Some(c) = channel(b) {
@@ -846,6 +930,9 @@ impl Graph {
         self.values[index] = result;
         self.booleans[index] = boolean;
     }
+}
+fn midi_frequency(note: f64) -> f64 {
+    2.0_f64.powf((note - 69.0) / 12.0) * 440.0
 }
 fn to_u32(value: f64) -> u32 {
     if value.is_finite() {

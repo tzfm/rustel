@@ -37,7 +37,12 @@ pub fn dispatch(port: &InputPort, now_nanos: u64, event: MidiEvent) {
         // Velocity zero is a note-off on the wire, which most keyboards use for
         // release. Recording it as a note would play a silent note on every key
         // the player lets go of.
-        MidiEvent::NoteOn { velocity: 0, .. } => {}
+        MidiEvent::NoteOn {
+            channel,
+            note,
+            velocity: 0,
+        }
+        | MidiEvent::NoteOff { channel, note, .. } => port.observe_note_off(channel, note),
         MidiEvent::NoteOn {
             channel,
             note,
@@ -676,6 +681,33 @@ mod tests {
         port.keys.select(0.0, 1.0, 0, Some((0, 1)), &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].note, out[0].velocity), (60, 100));
+    }
+
+    #[test]
+    fn continuous_instruments_share_keys_but_steal_voices_independently() {
+        let port = InputPort::new("fake".into());
+        port.track_notes();
+        port.set_transport_pads(&[(36, 1)]);
+        let key = |channel, voice, width| port.held_note(channel, voice, width).map(|n| n.0);
+        feed(&port, &[0x90, 36, 100]);
+        assert_eq!(key(0, 0, 1), None);
+        for pitch in [60, 64, 67] {
+            feed(&port, &[0x90, pitch, 100]);
+        }
+        assert_eq!(key(1, 0, 1), Some(67));
+        assert_eq!([key(1, 0, 2), key(1, 1, 2)], [Some(67), Some(64)]);
+        assert_eq!(key(1, 0, 3), Some(60));
+        feed(&port, &[0x80, 60, 0]);
+        assert_eq!(key(1, 0, 3), None);
+        assert_eq!(key(1, 0, 2), Some(67));
+        feed(&port, &[0x90, 64, 0]);
+        assert_eq!(key(1, 1, 2), None);
+        feed(&port, &[0x91, 67, 80]);
+        feed(&port, &[0xb0, 123, 0]);
+        assert_eq!(key(1, 0, 1), None);
+        assert_eq!(key(0, 0, 1), Some(67));
+        port.clear_keys();
+        assert_eq!(key(2, 0, 1), None);
     }
 
     struct RecordingListener {

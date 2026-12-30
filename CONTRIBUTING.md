@@ -1,11 +1,11 @@
 # Contributing
 
-Rustel is a native Rust live-coding music engine. It runs five score
+Rustel is a native Rust live-coding music engine. It runs six score
 languages, each named by its file extension: [Strudel](https://strudel.cc)
-(`.strudel`), Tidal (`.tidal`), Mondo (`.mondo`), mini-notation (`.mini`), and
-experimental SuperCollider (`.scd`). Preserve event timing and sound when you
-change the implementation. Both are part of the engine's compatibility
-contract.
+(`.strudel`), Tidal (`.tidal`), Mondo (`.mondo`), KabelSalat (`.kabel`),
+mini-notation (`.mini`), and experimental SuperCollider (`.scd`).
+Preserve event timing and sound when you change the implementation.
+Both are part of the engine's compatibility contract.
 
 See [Coding style](CODING_STYLE.md) for guidance on naming, comments, module
 boundaries, tests, documentation, and attribution.

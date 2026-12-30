@@ -1,9 +1,7 @@
 //! A set: up to sixteen scores, each its own file, one of them on screen.
 //!
-//! A scene is nothing more than a score file in the set's folder: `.strudel`,
-//! `.mondo`, `.tidal` or `.mini`, after its language. That keeps the studio's one
-//! contract intact - the file is what you hear - so saving, git, `--watch`,
-//! replay and every other tool see ordinary scores.
+//! A scene is a score file in the set's folder. Its extension names the
+//! language. Saving, git, `--watch` and replay all use that same file.
 //! Switching scenes swaps the editor on screen; playing one is the same
 //! evaluate as always. There is no second format for the music.
 //!
@@ -39,17 +37,13 @@ use rustel_transpiler::Language;
 /// The languages a scene is written in, in the order Studio offers them.
 /// Mini is not one: a `.mini` file is one pattern of sounds, played from the
 /// command line. Mondo's `s [bd sd]` plays the same pattern and grows.
-#[cfg(not(feature = "supercollider"))]
-pub(crate) const SCENE_LANGUAGES: [Language; 3] =
-    [Language::Strudel, Language::Mondo, Language::Tidal];
-
-/// The languages a scene is written in, in the order Studio offers them.
-#[cfg(feature = "supercollider")]
-pub(crate) const SCENE_LANGUAGES: [Language; 4] = [
+pub(crate) const SCENE_LANGUAGES: [Language; Language::ALL.len() - 1] = [
     Language::Strudel,
     Language::Mondo,
     Language::Tidal,
+    #[cfg(feature = "supercollider")]
     Language::SuperCollider,
+    Language::KabelSalat,
 ];
 
 /// The language of a scene file, from its extension, or `None` for a file
@@ -67,7 +61,7 @@ fn foreign_score(path: &Path) -> bool {
 pub fn parse_scene_language(name: &str) -> Result<Language, String> {
     SCENE_LANGUAGES
         .into_iter()
-        .find(|language| language.extension() == name)
+        .find(|language| language.extensions().contains(&name))
         .ok_or_else(|| {
             let names = SCENE_LANGUAGES.map(Language::extension).join(", ");
             format!("Studio writes scenes in {names}, not {name:?}")
@@ -1641,12 +1635,9 @@ impl SceneSet {
         let language = self.scenes[self.current].language();
         let taken_elsewhere = Language::ALL
             .into_iter()
-            .filter(|other| *other != language)
-            .any(|other| {
-                self.directory
-                    .join(format!("{name}.{}", other.extension()))
-                    .exists()
-            });
+            .flat_map(Language::extensions)
+            .filter(|ext| **ext != language.extension())
+            .any(|ext| self.directory.join(format!("{name}.{ext}")).exists());
         let scene = &mut self.scenes[self.current];
         if scene.name() == name {
             return Ok(());
@@ -2150,11 +2141,10 @@ impl SceneSet {
     /// Whether the folder holds a score file named `name`, in any language:
     /// a name is one score's, whatever it is written in.
     pub(crate) fn file_named(&self, name: &str) -> bool {
-        Language::ALL.into_iter().any(|language| {
-            self.directory
-                .join(format!("{name}.{}", language.extension()))
-                .exists()
-        })
+        Language::ALL
+            .into_iter()
+            .flat_map(Language::extensions)
+            .any(|ext| self.directory.join(format!("{name}.{ext}")).exists())
     }
 }
 

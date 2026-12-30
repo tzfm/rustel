@@ -128,7 +128,7 @@ impl Comments {
 
     fn of(language: Language) -> Self {
         let (lines, blocks): (&'static [&'static str], bool) = match language {
-            Language::Strudel => (&["//"], true),
+            Language::Strudel | Language::KabelSalat => (&["//"], true),
             Language::Mondo => (&["//"], false),
             Language::Tidal => (&["--"], false),
             Language::Mini => (&[], false),

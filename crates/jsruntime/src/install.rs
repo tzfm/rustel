@@ -281,7 +281,7 @@ impl JsRuntime {
         with_ctx(self, |ctx| -> Result<(), String> {
             let surface = foundation::install(self, ctx.clone())?;
             install_logger(self, &ctx, &surface.globals)?;
-            kabelsalat::install(&ctx).map_err(|error| error.to_string())?;
+            kabelsalat::install(self, &ctx).map_err(|error| error.to_string())?;
             generators::install(self, ctx.clone(), &surface)?;
             #[cfg(feature = "extensions")]
             extensions::install(self, &ctx, &surface.proto, &surface.globals)?;

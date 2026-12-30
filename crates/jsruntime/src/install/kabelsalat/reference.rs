@@ -487,15 +487,20 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         [],
         "effects",
         "Delay a signal by a time in seconds.",
-        "Uses a native per-voice delay buffer with interpolated reads. Feedback can be built with a callback edge. Persistent named delay buffers are unavailable.",
+        "Give the delay an ID to keep its history on live edits to a continuous graph. Delay lines in K() start empty on each note.",
         [
             param!("input", "Signal; default 0."),
             param!(
                 "time",
-                "Delay in seconds; default 0, bounded by native delay storage."
+                "Delay in seconds. Defaults to 0. The limit is 10 seconds."
+            ),
+            param!(
+                "id",
+                "string | number",
+                "Optional name or nonzero numeric ID."
             )
         ],
-        "const dry = sine(sFreq).mul(sGate.ad(.005, .08)); dry.add(dry.delay(.15).mul(.5)).mul(.2).out();"
+        "const dry = sine(sFreq).mul(sGate.ad(.005, .08)); dry.add(dry.delay(.15, 'echo').mul(.5)).mul(.2).out();"
     ),
     entry!(
         "seq",
@@ -993,7 +998,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
                 "One arithmetic expression compiled by the Rust engine."
             )
         ],
-        "sine(sFreq).raw('Math.atan(t * 3)').mul(.1).out();"
+        "sine(sFreq).raw('Math.atan($input * 3)').mul(.1).out();"
     ),
     entry!(
         "bytebeat",
@@ -1151,7 +1156,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         [],
         "graph",
         "Preserve a scope marker while passing audio through.",
-        "Retains scope metadata in the graph and returns the input signal. The native editor does not currently display an upstream KabelSalat oscilloscope for this marker.",
+        "Return the signal and keep its scope marker in the graph. Studio does not draw a waveform for this marker.",
         [
             param!("input", "Signal to mark."),
             param!("id", "string | number", "Optional marker identifier.")
@@ -1196,7 +1201,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         [],
         "graph",
         "Group graph roots in a container node.",
-        "Creates an exit node containing its inputs. This alone does not register output roots in K(); reachable audio still needs an out() call. Use it when inspecting or compiling a group of nodes.",
+        "Use this node to inspect or compile a group of signals. Call out() on a signal to hear it.",
         [param!("...inputs", "Nodes to group.")],
         "const roots = exit(sine(sFreq), sine(sFreq * 1.5)); compile(roots); sine(sFreq).mul(.15).out();"
     ),
@@ -1217,7 +1222,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         "register",
         [],
         "graph",
-        "Register an event-local graph builder as a node method.",
+        "Register a node method for this graph.",
         "Returns the supplied builder and installs its name and underscore bypass on Node.prototype for this graph only. In method form the receiver becomes the builder's first argument. With no builder, constructs the named native node type.",
         [
             param!("name", "string", "Method name."),
@@ -1235,7 +1240,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         [],
         "graph",
         "Register a graph builder with module boundary metadata.",
-        "Like register(), but converts arguments to nodes and annotates module inputs and output. Registration lasts for this K() graph only. The returned function can be called directly or through the installed node method.",
+        "Like register(), but converts arguments to nodes and annotates module inputs and output. Array arguments expand before the callback. Use the returned function or the installed node method inside this graph.",
         [
             param!("name", "string", "Module and method name."),
             param!("builder", "function", "Builder receiving node inputs."),
@@ -1271,14 +1276,14 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         ],
         "registerNode('sine', {ins:[{name:'freq'}]}); const inlet = getInletName('sine', 0); sine(sFreq).mul(.15).out();"
     ),
-    global_entry!(
+    entry!(
         "compile",
         [],
         "graph",
         "Serialize a graph into native KabelSalat IR.",
-        "Returns a JSON string describing the native graph. It does not emit or execute JavaScript DSP. Calling compile() does not replace the K() graph's out() roots.",
+        "Use compile(node) or node.compile() to inspect the native graph as JSON. Call out() to send the signal to the output.",
         [param!("input", "Graph root to serialize.")],
-        "const voice = sine(sFreq).mul(.15); const ir = compile(voice); voice.out();"
+        "const voice = sine(sFreq).mul(.15); const ir = voice.compile(); voice.out();"
     ),
     global_entry!(
         "S",
@@ -1317,7 +1322,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         "sFreq",
         "inputs",
         "The current event's frequency in Hz.",
-        "A number, not a Node. It follows the event's note or freq control and can participate in ordinary arithmetic. Pass it to a graph constructor, or wrap it with n(sFreq) before chaining graph methods.",
+        "In K() this number follows the event's note or freq control. In a continuous graph it is 440 Hz. Pass it to a graph constructor, or wrap it with n(sFreq) before chaining graph methods.",
         "sine(sFreq).mul(.15).out();"
     ),
     global_value!(
@@ -1358,8 +1363,8 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
     global_value!(
         "Node.prototype",
         "graph",
-        "The event-local prototype shared by graph nodes.",
-        "Assign methods here to extend graph-building notation for this K() evaluation. A regular function receives the graph node as this; arrow functions do not bind this. Changes are discarded after the graph is compiled.",
+        "The prototype shared by the nodes in this graph.",
+        "Assign methods here to extend this graph. A regular function receives the node as this. Arrow functions keep the outer value of this. The methods expire when the graph compiles.",
         "Node.prototype.quiet = function () { return this.mul(.1); }; sine(sFreq).quiet().out();"
     ),
     global_entry!(
@@ -1381,7 +1386,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
     global_value!(
         "nodeRegistry",
         "graph",
-        "Event-local node schemas with get() and set() accessors.",
+        "Node schemas for this graph with get() and set() accessors.",
         "Stores construction metadata used by getInletName() and registered graph modules. It is an accessor object, not a complete JavaScript Map, and adding a schema does not implement a native DSP operation.",
         "nodeRegistry.set('sine', {ins:[{name:'freq'}]}); sine(sFreq).mul(.15).out();"
     ),
@@ -1390,7 +1395,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         [],
         "graph",
         "Read a node schema by name.",
-        "Returns the schema registered in this K() evaluation, or undefined if none exists. Schema lookup runs only while building the graph.",
+        "Get the schema for this graph, or undefined if the graph has no matching schema.",
         [param!("name", "string", "Node or module name.")],
         "nodeRegistry.set('sine', {ins:[{name:'freq'}]}); const schema = nodeRegistry.get('sine'); sine(sFreq).mul(.15).out();"
     ),
@@ -1627,96 +1632,110 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         "Optional [name,id] tuple set by asModuleOutput(). It describes a module boundary, not an audio output channel.",
         "const voice = sine(sFreq).asModuleOutput('voice', 0); const port = voice.outputOf; voice.mul(.15).out();"
     ),
-    unavailable!(
+    entry!(
         "midifreq",
-        "Upstream MIDI frequency input is unavailable in native K().",
-        "The name is recognized for compatibility, but a graph using this node is rejected by the native compiler. Use the event's sFreq value to follow note or freq patterns.",
+        [],
+        "inputs",
+        "Read the MIDI note frequency in Hz.",
+        "The pitch stays at its last value after note-off. Fork the node to play up to 16 notes per selector. Give midigate and midivel the same number of voices.",
         [param!(
             "channel",
-            "MIDI channel selector; upstream default -1."
-        )]
+            "MIDI channel from 1 to 16. The default -1 accepts all channels."
+        )],
+        "midifreq().max(110).sine().mul(.15).out();"
     ),
-    unavailable!(
+    entry!(
         "midigate",
-        "Upstream MIDI gate input is unavailable in native K().",
-        "The name is recognized, but the native graph compiler rejects this input node. Use sGate to follow the current pattern event's gate.",
+        [],
+        "inputs",
+        "Read the MIDI gate.",
+        "The gate is 1 while you hold a key. Each press sends one zero sample to retrigger the envelope.",
         [param!(
             "channel",
-            "MIDI channel selector; upstream default -1."
-        )]
+            "MIDI channel from 1 to 16. The default -1 accepts all channels."
+        )],
+        "sine(220).mul(midigate().ar(.01, .2).mul(.1).add(.02)).out();"
     ),
-    unavailable!(
+    entry!(
         "midivel",
-        "Upstream MIDI velocity input is unavailable in native K().",
-        "The name is recognized, but the native graph compiler rejects this input node. Pass a numeric pattern through S() to control graph amplitude.",
+        [],
+        "inputs",
+        "Read MIDI velocity from 0 to 1.",
+        "The velocity stays at its last value during release. Use midigate to end the note.",
         [param!(
             "channel",
-            "MIDI channel selector; upstream default -1."
-        )]
+            "MIDI channel from 1 to 16. The default -1 accepts all channels."
+        )],
+        "sine(220).mul(midivel().mul(.1).add(.02)).out();"
     ),
-    unavailable!(
+    entry!(
         "midicc",
-        "Upstream MIDI controller input is unavailable in native K().",
-        "This builder is recognized for source compatibility but its node is rejected by the native DSP compiler. Patterned control values can enter the graph with S().",
+        [],
+        "inputs",
+        "Read a MIDI controller from -1 to 1.",
+        "Use range() to map the bipolar signal to a frequency or another parameter.",
         [
-            param!("ccnumber", "Controller number; upstream default -1."),
-            param!("channel", "MIDI channel; upstream default -1."),
+            param!("ccnumber", "Controller number from 0 to 127."),
+            param!(
+                "channel",
+                "MIDI channel from 1 to 16. The default -1 accepts all channels."
+            ),
             param!(
                 "initValue",
-                "Initial controller value; upstream default -1."
+                "Value before the first message. Defaults to -1."
             )
-        ]
+        ],
+        "midicc(74).range(110, 440).sine().mul(.12).out();"
     ),
-    unavailable!(
+    entry!(
         "cc",
-        "Upstream external control input is unavailable in native K().",
-        "The graph name exists, but no native control bus is attached to it and the DSP compiler rejects the node. Use S() for event values or a graph oscillator for modulation.",
+        [],
+        "inputs",
+        "Read a host control by name or number.",
+        "The graph uses the initial value until the host supplies a value. Use midicc for MIDI controllers.",
         [
             param!(
                 "id",
                 "string | number",
-                "Control identifier; upstream default 0."
+                "Control identifier. Defaults to 0."
             ),
-            param!("value", "Initial value; upstream default 0.")
-        ]
+            param!("value", "Initial value. Defaults to 0.")
+        ],
+        "cc('mouseX').range(110, 440).sine().mul(.12).out();"
     ),
-    ReferenceEntry {
-        tags: &["kabelsalat", "unsupported", "global", "value"],
-        ..unavailable!(
-            "mouseX",
-            "Upstream mouse X input is unavailable in native K().",
-            "This value is an upstream cc input node. Native K() graphs reject it because the editor does not attach a pointer control bus.",
-            []
-        )
-    },
-    ReferenceEntry {
-        tags: &["kabelsalat", "unsupported", "global", "value"],
-        ..unavailable!(
-            "mouseY",
-            "Upstream mouse Y input is unavailable in native K().",
-            "This value is an upstream cc input node. Native K() graphs reject it because the editor does not attach a pointer control bus.",
-            []
-        )
-    },
+    global_value!(
+        "mouseX",
+        "inputs",
+        "Read the pointer's horizontal position.",
+        "The left edge gives -1 and the right edge gives 1.",
+        "mouseX.range(110, 440).sine().mul(.12).out();"
+    ),
+    global_value!(
+        "mouseY",
+        "inputs",
+        "Read the pointer's vertical position.",
+        "The top edge gives -1 and the bottom edge gives 1.",
+        "mouseY.range(440, 110).sine().mul(.12).out();"
+    ),
     unavailable_global!(
         "evaluate",
-        "Dynamic upstream graph evaluation is unavailable.",
-        "K() builds and compiles its graph through the Rust engine. Calling the upstream evaluate API is rejected; connect graph output with out() instead.",
+        "Dynamic graph evaluation is unavailable.",
+        "Rustel compiles each graph when you run the score. Call out() to connect its output.",
         [param!("input", "Graph to evaluate.")]
     ),
     unavailable_global!(
         "exportModule",
-        "Upstream JavaScript module export is unavailable.",
-        "Native K() does not generate executable JavaScript modules. Use compile() to inspect native graph IR, and ordinary graph-building functions for reuse.",
+        "JavaScript module export is unavailable.",
+        "Use compile() to inspect the native graph. Use a function to build the same graph again.",
         [param!("input", "Graph to export.")]
     ),
     unavailable_global!(
         "registerUgen",
         "Custom JavaScript DSP unit registration is unavailable.",
-        "Native K() runs Rust DSP operations. Registering executable JavaScript DSP is rejected. register() and module() can compose supported native nodes into reusable graph builders.",
+        "Use register() or module() to combine native nodes into a reusable function. The audio thread runs Rust DSP only.",
         [
             param!("name", "string", "Requested unit name."),
-            param!("implementation", "any", "Upstream unit implementation.")
+            param!("implementation", "any", "JavaScript unit implementation.")
         ]
     ),
 ];
@@ -1985,7 +2004,12 @@ mod tests {
                 let runtime = JsRuntime::new().expect("runtime");
                 runtime.install_semantic_bindings().expect("bindings");
                 runtime
-                    .evaluate_score(source, &TranspileOptions::default())
+                    .evaluate_score_with_effects_cancellable(
+                        source,
+                        &TranspileOptions::default(),
+                        std::time::Duration::from_secs(5),
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
                     .unwrap_or_else(|error| panic!("{}: {source}: {error}", entry.name));
                 let haps = runtime
                     .query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)

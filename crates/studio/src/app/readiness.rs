@@ -195,7 +195,15 @@ impl App {
     }
 
     pub(super) fn drain_lint(&mut self) {
-        while let Some(result) = self.linter.try_recv() {
+        while let Some((language, result)) = self.linter.try_recv_with_language() {
+            // Changing a scene's language leaves its editor revision intact.
+            if self
+                .scenes
+                .get(result.scene)
+                .is_none_or(|scene| scene.language() != language)
+            {
+                continue;
+            }
             self.finish_error_jump(&result);
             // A check already under way when the mode left full still
             // answers; what it found is not wanted any more.
@@ -392,6 +400,9 @@ impl App {
         let Some(scene) = self.scenes.get(scene_id) else {
             return;
         };
+        if scene.language() == Language::KabelSalat {
+            return;
+        }
         let library = self.worker.library();
         for spec in rustel_runtime::sounds::samples_specs(&scene.editor.source())
             .into_iter()
@@ -1707,6 +1718,23 @@ mod tests {
             assert!(!app.lint.contains_key(&scene));
             assert!(app.lint_ranges(scene).is_empty());
             assert!(!matches!(app.go_state(), GoState::Problems { .. }));
+        }
+
+        #[test]
+        fn a_language_switch_retires_findings_even_without_an_edit() {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = app_with_library(directory.path());
+            app.scenes.current_mut().editor = Editor::new(BROKEN).unwrap();
+            let revision = app.editor().revision();
+            app.submit_lint();
+            let result = lint_answer(&app);
+            app.absorb_lint(result);
+            assert!(app.lint_message().is_some());
+
+            app.set_scene_language(Language::KabelSalat);
+            assert_eq!(app.editor().revision(), revision);
+            assert!(app.lint_message().is_none());
+            assert!(app.lint_pending);
         }
 
         #[test]

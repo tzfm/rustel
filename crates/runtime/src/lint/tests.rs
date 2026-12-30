@@ -2349,8 +2349,9 @@ fn whole_buffer_mini_mode_reports_at_the_offending_offset() {
 }
 
 #[test]
-fn a_mondo_or_tidal_score_is_checked_in_its_language() {
+fn a_score_is_checked_in_its_own_language() {
     for (language, clean, broken) in [
+        (Language::KabelSalat, "sine(110).out()", "sine(110).out("),
         (Language::Mondo, "s [bd sd]", "s [bd sd"),
         (Language::Tidal, "d1 $ s \"bd sd\"", "d1 $ s \"bd sd"),
     ] {
@@ -2359,6 +2360,20 @@ fn a_mondo_or_tidal_score_is_checked_in_its_language() {
         assert_eq!(diagnostics.len(), 1, "{language:?}");
         assert_eq!(diagnostics[0].level, Level::Syntax);
     }
+}
+
+#[test]
+fn graph_diagnostics_follow_the_literal_and_leave_substitutions_to_evaluation() {
+    for source in [
+        "kabelsalat`sine(1 + ).out()`",
+        "kabelsalat('sine(1 + ).out()')",
+    ] {
+        let diagnostics = check(source);
+        assert_eq!(diagnostics.len(), 1);
+        let d = &diagnostics[0];
+        assert_eq!(&source[d.from..d.to], ")");
+    }
+    assert!(check("const f = 110; kabelsalat`sine(${f}).out()`").is_empty());
 }
 
 #[test]

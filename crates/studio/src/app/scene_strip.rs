@@ -432,13 +432,47 @@ impl App {
         }
         self.scenes.set_language(id, language)?;
         if changes {
-            // The same text reads otherwise in another language.
+            self.clear_language_state(id);
             self.lint_pending = true;
             if self.audible_scene == Some(id) {
                 self.installed_revision = None;
             }
         }
         Ok(())
+    }
+
+    /// A different language can give the same text different diagnostics,
+    /// samples and controls without an edit.
+    pub(super) fn clear_language_state(&mut self, scene: SceneId) {
+        self.lint.remove(&scene);
+        self.readiness.remove(&scene);
+        self.knobs_parse = None;
+        if self
+            .reference_anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.scene == scene)
+        {
+            self.close_panel(PanelKind::Reference);
+        }
+        if self.error_jump.is_some_and(|(id, _)| id == scene) {
+            self.error_jump = None;
+        }
+        if self
+            .lint_status
+            .as_ref()
+            .is_some_and(|(id, ..)| *id == scene)
+        {
+            self.lint_status = None;
+        }
+        self.log.resolve_alert(&lint_alert(scene));
+        if let Some(entry) = self.scenes.get(scene) {
+            self.resolve_evaluation_alert(scene, entry.editor.revision());
+        }
+        self.disarm_slider_for_scene(scene);
+        if self.live_sliders.remove(&scene).is_some() {
+            self.sync_scene_pins(scene);
+            self.rebuild_slider_spans();
+        }
     }
 
     /// Write the current score in the language its `@lang` field names: its

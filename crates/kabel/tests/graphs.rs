@@ -1,4 +1,6 @@
-use rustel_kabel::{Graph, MAX_INPUTS, MAX_NODES, Program};
+use rustel_kabel::{
+    Graph, Inputs, MAX_GRAPH_NODES, MAX_INPUTS, MAX_NAME_BYTES, MAX_NODES, Note, Program,
+};
 use serde_json::{Value, json};
 
 fn program(nodes: Value) -> Program {
@@ -29,6 +31,7 @@ fn stereo_outputs_add_and_audio_input_uses_left_channel() {
         {"type":"n","value":0.25}, {"type":"output","inputs":[0]},
         {"type":"output","inputs":[2]}, {"type":"output","inputs":[2,1]}
     ]));
+    assert!(graph.program().uses_audio_input());
     assert_eq!(graph.process([0.5, -0.75], 1.0, 0.0), [0.75, 0.25]);
     assert_eq!(graph.process([-0.5, 0.75], 1.0, 0.0), [-0.25, 0.25]);
 }
@@ -57,39 +60,144 @@ fn scope_string_ids_are_metadata_and_cannot_be_used_as_signals() {
 }
 
 #[test]
-fn mouse_inputs_say_they_need_live_control() {
-    let refusal =
-        |nodes: Value| Program::from_json(&json!({ "nodes": nodes }).to_string()).unwrap_err();
-    for name in ["mouseX", "mouseY"] {
-        let error = refusal(json!([
-            {"type":"n","value":name}, {"type":"cc","inputs":[0]},
-            {"type":"output","inputs":[1]}
-        ]));
-        assert!(
-            error.contains(&format!("'{name}' requires live control input")),
-            "{error}"
+fn pointer_and_host_controls_replace_their_own_initial_values() {
+    struct Pointer;
+    impl Inputs for Pointer {
+        fn mouse(&self) -> (f64, f64) {
+            (-0.5, 0.75)
+        }
+        fn control(&self, id: f64) -> Option<f64> {
+            (id == 1.0).then_some(0.25)
+        }
+        fn named_control(&self, id: &str) -> Option<f64> {
+            (id == "1").then_some(-0.25)
+        }
+    }
+    let mut patch = graph(json!([
+        {"type":"n","value":"mouseX"}, {"type":"cc","inputs":[0]},
+        {"type":"cc","inputs":[3]}, {"type":"n","value":"mouseY"},
+        {"type":"n","value":1}, {"type":"n","value":"1"},
+        {"type":"cc","inputs":[4,4]}, {"type":"cc","inputs":[5]},
+        {"type":"output","inputs":[1]}, {"type":"output","inputs":[2,4]},
+        {"type":"output","inputs":[6]}, {"type":"output","inputs":[7,4]}
+    ]));
+    assert!(!patch.program().uses_midi());
+    assert!(!patch.program().uses_audio_input());
+    assert!(patch.program().uses_controls());
+    assert_eq!(patch.process([0.0; 2], 1.0, 0.0), [1.0, 0.0]);
+    assert_eq!(
+        patch.process_with_inputs([0.0; 2], 1.0, 0.0, &Pointer),
+        [-0.25, 0.5]
+    );
+}
+
+#[test]
+fn note_retrigger_resets_the_gate_for_one_sample_and_release_keeps_the_pitch() {
+    struct Keyboard(u64);
+    impl Inputs for Keyboard {
+        fn note(&self, channel: u8, voice: usize, voices: usize) -> Option<Note> {
+            assert_eq!((channel, voice, voices), (2, 0, 1));
+            Some(Note {
+                note: 69,
+                velocity: 127,
+                sequence: self.0,
+            })
+        }
+    }
+    let mut patch = graph(json!([
+        {"type":"n","value":2},{"type":"n","value":1},
+        {"type":"midifreq","inputs":[0]}, {"type":"midigate","inputs":[0]},
+        {"type":"output","inputs":[2]}, {"type":"output","inputs":[3,1]}
+    ]));
+    assert!(patch.program().uses_midi());
+    for seq in [0, 1] {
+        let keyboard = Keyboard(seq);
+        assert_eq!(
+            patch.process_with_inputs([0.0; 2], 1.0, 0.0, &keyboard),
+            [0.0, 0.0]
         );
-        // Listed the other way round, the graph reads the same.
-        let error = refusal(json!([
-            {"type":"cc","inputs":[1]}, {"type":"n","value":name},
-            {"type":"output","inputs":[0]}
-        ]));
-        assert!(
-            error.contains(&format!("'{name}' requires live control input")),
-            "{error}"
+        assert_eq!(
+            patch.process_with_inputs([0.0; 2], 1.0, 0.0, &keyboard),
+            [440.0, 1.0]
         );
     }
-    // Another name, or another live node, is named by its node.
-    for (kind, id) in [("cc", "mouse1"), ("midifreq", "mouseX"), ("cc", "1")] {
-        let error = refusal(json!([
-            {"type":"n","value":id}, {"type":kind,"inputs":[0]},
-            {"type":"output","inputs":[1]}
-        ]));
-        assert!(
-            error.contains(&format!("'{kind}' requires live control input")),
-            "{error}"
-        );
+    assert_eq!(patch.process([0.0; 2], 1.0, 0.0), [440.0, 0.0]);
+    patch.reset();
+    assert_eq!(patch.process([0.0; 2], 1.0, 0.0), [0.0, 0.0]);
+}
+
+#[test]
+fn polyphonic_midi_matches_gate_and_velocity_by_voice() {
+    struct Chord;
+    impl Inputs for Chord {
+        fn note(&self, channel: u8, voice: usize, voices: usize) -> Option<Note> {
+            assert_eq!((channel, voices), (0, 2));
+            Some(Note {
+                note: 60,
+                velocity: [127, 64][voice],
+                sequence: 1,
+            })
+        }
     }
+    let mut patch = graph(json!([
+        {"type":"n","value":1}, {"type":"n","value":-1},
+        {"type":"midivel"},{"type":"midigate","inputs":[1]},
+        {"type":"midivel","inputs":[1]},{"type":"midigate"},
+        {"type":"mul","inputs":[2,3]}, {"type":"mul","inputs":[4,5]},
+        {"type":"output","inputs":[6]}, {"type":"output","inputs":[7,0]},
+        {"type":"n","value":0}, {"type":"midivel","inputs":[10]}
+    ]));
+    let mut read = || patch.process_with_inputs([0.0; 2], 1.0, 0.0, &Chord);
+    assert_eq!(read(), [0.0; 2]);
+    assert_eq!(read(), [1.0, 64.0 / 127.0]);
+}
+
+#[test]
+fn midi_voice_limits_apply_to_each_node_kind_and_selector() {
+    let mut nodes = vec![json!({"type":"n","value":1})];
+    for kind in ["midifreq", "midigate", "midivel"] {
+        for _ in 0..16 {
+            nodes.push(json!({"type":kind}));
+            nodes.push(json!({"type":kind,"inputs":[0]}));
+        }
+    }
+    assert!(program(json!(nodes)).uses_midi());
+    nodes.push(json!({"type":"midigate"}));
+    let error = Program::from_json(&json!({"nodes":nodes}).to_string())
+        .expect_err("reject an inaudible seventeenth voice");
+    assert!(error.contains("midigate exceeds 16 MIDI voices"), "{error}");
+}
+
+#[test]
+fn midi_controllers_default_until_touched_and_then_use_bipolar_values() {
+    struct Knobs;
+    impl Inputs for Knobs {
+        fn cc(&self, channel: u8, controller: u8) -> Option<u8> {
+            assert_eq!(controller, 74);
+            Some(if channel == 0 { 127 } else { 0 })
+        }
+    }
+    let mut patch = graph(json!([
+        {"type":"n","value":74}, {"type":"n","value":1}, {"type":"n","value":0.25},
+        {"type":"midicc","inputs":[0]}, {"type":"midicc","inputs":[0,1,2]},
+        {"type":"output","inputs":[3]}, {"type":"output","inputs":[4,1]}
+    ]));
+    assert_eq!(patch.process([0.0; 2], 1.0, 0.0), [-1.0, 0.25]);
+    assert_eq!(
+        patch.process_with_inputs([0.0; 2], 1.0, 0.0, &Knobs),
+        [1.0, -1.0]
+    );
+}
+
+#[test]
+fn raw_nodes_read_their_own_inputs_and_the_same_elapsed_time() {
+    let mut patch = graph(json!([
+        {"type":"n","value":1}, {"type":"n","value":0.25},
+        {"type":"raw","value":"$input - time","inputs":[0]},
+        {"type":"raw","value":"time * $input","inputs":[1]},
+        {"type":"output","inputs":[2]}, {"type":"output","inputs":[3,0]}
+    ]));
+    assert_eq!(patch.process([0.0; 2], 1.0, 0.5), [0.5, 0.125]);
 }
 
 #[test]
@@ -181,6 +289,50 @@ fn nonfinite_intermediates_keep_javascript_semantics_but_output_is_finite() {
         ])),
         [1.0, 0.0]
     );
+}
+
+#[test]
+fn a_live_edit_moves_only_delays_with_matching_ids_in_channel_order() {
+    let patch = |id: Value, second: Value| {
+        let program = program(json!([
+            {"type":"audioin"}, {"type":"n","value":1}, {"type":"n","value":id},
+            {"type":"n","value":second}, {"type":"n","value":0.5},
+            {"type":"mul","inputs":[0,4]}, {"type":"delay","inputs":[0,1,2]},
+            {"type":"delay","inputs":[5,1,3]}, {"type":"output","inputs":[6]},
+            {"type":"output","inputs":[7,1]}
+        ]));
+        Graph::new(&program, 1.0).expect("named delay graph")
+    };
+    for ([left, right], [next_left, next_right], expected) in [
+        (
+            [json!("echo"), json!("echo")],
+            [json!("echo"), json!("echo")],
+            [1.0, 0.5],
+        ),
+        ([json!(1), json!("1")], [json!("1"), json!(1)], [0.5, 1.0]),
+        (
+            [json!(1), json!("echo")],
+            [json!(1), json!("new")],
+            [1.0, 0.0],
+        ),
+        ([json!(0), json!("")], [json!(0), json!("")], [0.0, 0.0]),
+    ] {
+        let mut previous = patch(left, right);
+        let mut edit = patch(next_left, next_right);
+        previous.process([1.0; 2], 1.0, 0.0);
+        edit.take_named_delays(&mut previous);
+        assert_eq!(edit.process([0.0; 2], 1.0, 0.0), expected);
+    }
+}
+
+#[test]
+fn long_graphs_share_repeated_numbers_without_reordering_signals() {
+    let mut nodes = vec![json!({"type":"n", "value":0.25}); 720];
+    nodes.push(json!({"type":"add","inputs":[0, 719, 1]}));
+    nodes.push(json!({"type":"output","inputs":[720]}));
+    assert_eq!(sample(json!(nodes)), [0.75, 0.0]);
+    let nodes = vec![json!({"type":"n","value":1}); MAX_GRAPH_NODES + 1];
+    assert!(Program::from_json(&json!({"nodes":nodes}).to_string()).is_err());
 }
 
 #[test]
@@ -293,12 +445,16 @@ fn malformed_graphs_fail_before_audio_processing() {
     ] {
         assert!(Program::from_json(source).is_err(), "accepted {source}");
     }
-    for kind in ["cc", "midicc", "midifreq", "midigate", "midivel"] {
-        let error = Program::from_json(&json!({"nodes":[{"type":kind}]}).to_string()).unwrap_err();
-        assert!(error.contains("live control input"));
-    }
     let nodes = vec![json!({"type":"time"}); MAX_NODES + 1];
     assert!(Program::from_json(&json!({"nodes":nodes}).to_string()).is_err());
+    let mut nodes = vec![json!({"type":"time"}); MAX_NODES - 1];
+    nodes.push(json!({"type":"raw","value":"1+2"}));
+    assert!(Program::from_json(&json!({"nodes":nodes}).to_string()).is_err());
+    let names = json!({"nodes":[
+        {"type":"n","value":"a".repeat(MAX_NAME_BYTES)}, {"type":"cc","inputs":[0]},
+        {"type":"n","value":"b"}, {"type":"cc","inputs":[2]}
+    ]});
+    assert!(Program::from_json(&names.to_string()).is_err());
     let edges = vec![0; MAX_INPUTS + 1];
     assert!(
         Program::from_json(&json!({"nodes":[{"type":"add","inputs":edges}]}).to_string()).is_err()

@@ -247,8 +247,7 @@ fn lint_with_scan(
         }
         return diagnostics;
     }
-    // A Mondo, Tidal, or SuperCollider score has none of the JavaScript forms
-    // the checks below read.
+    // Only Strudel needs the pattern checks below.
     #[cfg(feature = "supercollider")]
     if language == Language::SuperCollider {
         if context.web_strudel_compat {
@@ -277,6 +276,7 @@ fn lint_with_scan(
     }
     let parsed = match language {
         Language::Strudel | Language::Mini => None,
+        Language::KabelSalat => Some(graph_syntax(source)),
         Language::Mondo => Some(
             rustel_transpiler::parse_mondo(source, None, false)
                 .map(drop)
@@ -578,13 +578,14 @@ fn lint_with_scan(
             break;
         }
         let quote_pos = literal.content.start.saturating_sub(1);
-        if source.as_bytes().get(quote_pos) == Some(&b'`')
-            && let Some(tag) = template_tag_before(&code, quote_pos)
-            && rustel_transpiler::BUILTIN_LANGUAGES.contains(&tag)
+        if let Some(tag) = extract::inline_language(&code, quote_pos, source.as_bytes()[quote_pos])
         {
             if !literal.open {
                 let content = &source[literal.content.clone()];
                 let syntax = match tag {
+                    // A substitution or an escape changes the text the graph compiler sees.
+                    "kabelsalat" if content.contains("${") || content.contains('\\') => Ok(()),
+                    "kabelsalat" => graph_syntax(content),
                     "tidal" => rustel_transpiler::parse_tidal(content)
                         .map(drop)
                         .map_err(|error| (error.message, error.offset)),
@@ -1993,6 +1994,16 @@ fn extract_inline_synthdef_names(source: &str) -> Vec<String> {
     names
 }
 
+fn graph_syntax(source: &str) -> Result<(), (String, Option<usize>)> {
+    // Parse the written graph without evaluating it or rewriting its strings as mini.
+    rustel_transpiler::validate_es2022(source).map_err(|errors| {
+        errors.into_iter().next().map_or_else(
+            || ("invalid KabelSalat graph".into(), None),
+            |error| (error.message, error.offset),
+        )
+    })
+}
+
 mod catalog;
 mod extract;
 
@@ -2009,8 +2020,8 @@ mod tests;
 
 pub use extract::{
     Blanked, MiniWord, NamedPlugin, NamedSound, applied_bank, blanked_at, callee_before, code_only,
-    live_plugins, live_sound_names, mini_words_of, named_samples, rejection, rejection_of,
-    rejection_with, statement_around,
+    kabelsalat_body_at, live_plugins, live_sound_names, mini_words_of, named_samples, rejection,
+    rejection_of, rejection_with, statement_around,
 };
 pub(crate) use extract::{Literal, callee_after, string_literals};
 

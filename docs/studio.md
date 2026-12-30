@@ -10,7 +10,7 @@ rustel studio set/
 ```
 
 With no path, Studio opens the last set. On first use, it creates a set. A new
-path that ends in `.strudel`, `.mondo`, `.tidal` or `.scd` opens a starter
+path that ends in `.strudel`, `.mondo`, `.tidal`, `.kabel` or `.scd` opens a starter
 score in that language, as `--lang` would. Update writes the file and plays it. Any other new
 path, such as `rustel studio set1`, creates a set folder with a starter scene.
 File > Open set does the same with a path you type. The parent folder must
@@ -212,7 +212,8 @@ Shift+End.
 ## Scenes
 
 A scene is a score file: `.strudel` for Strudel, `.mondo` or `.tidal` for a
-score written in [Mondo or Tidal](compatibility.md), or `.scd` for SuperCollider. Studio does not open a
+score written in [Mondo or Tidal](compatibility.md), `.kabel` for a
+[KabelSalat graph](kabelsalat.md), or `.scd` for SuperCollider. Studio does not open a
 `.mini` file. Play one with `rustel play`, or write the pattern in Mondo as
 `s [bd sd]`. A set can have up to 16 open scenes.
 Selecting a scene changes the editor; it does not start playback. Update the
@@ -234,13 +235,14 @@ the tab and saves its edits. It does not delete the file. If Studio cannot save 
 the tab stays open. Closing a scene also forgets its pad assignment and rewind
 setting.
 
-The Language rows of the Scene menu, Strudel, Mondo, Tidal and SuperCollider,
-choose the language of the current scene, and the current one wears a tick.
-They rename its file to `.strudel`, `.mondo`, `.tidal` or `.scd` and keep the text. The
-header shows the language after the scene name, as `first · strudel`. The
+Choose the language of the current scene in the Scene menu. To select
+KabelSalat, press F1, s, k. With Vim list navigation, use Shift+K for the
+last key because k moves up. A tick marks the current language. A change
+renames the file and keeps its text. The header shows the language after
+the scene name, as `first · strudel`. The
 **default language** row in Settings > General > Editor picks the language of
 a new set's first scene, which starts with a starter score in that language; it
-starts at Strudel. `rustel studio --lang mondo` (or `strudel`, `tidal`, `scd`)
+starts at Strudel. `rustel studio --lang mondo` (or `strudel`, `tidal`, `kabel`, `scd`)
 uses that language for this run instead. A new scene, with Scene > New scene,
 is written in the language of the current one. A snippet from the reference
 is Strudel, so it plays alone and does not play under a score in another
@@ -381,7 +383,8 @@ in a prebake shares all its names with every score in the set.
 
 The script runs in the score sandbox, with the limits of a prebake. A helper
 that needs a browser page does not work. [KabelSalat graphs](kabelsalat.md)
-run through `K` or `worklet`; graph node names are local to the graph. Studio does not
+run in their own scenes or inside Strudel with `kabelsalat`, `K` or `worklet`.
+Graph node names are local to the graph. Studio does not
 check a score with an import, or a score in a set where another scene has
 one, for unknown function names: the script defines names Studio does not read
 before the script runs. See
@@ -550,7 +553,7 @@ trimmed. A name another score or file already holds is not taken. The ribbon
 says so, and the file keeps its name. A score with no @title is left
 alone.
 
-A @lang field of `strudel`, `mondo` or `tidal` names the score's language the
+A @lang field of `strudel`, `mondo`, `tidal`, `kabel` or `scd` names the score's language the
 same way. The update reads the text in that language, and once the text is
 clean in it the file takes its extension. Tidal writes its fields as `--`
 lines:
@@ -714,7 +717,7 @@ the suggestions:
 - **bind & join**: `bind`, `innerJoin`, `appLeft` and the rest of the family.
   You use them to write new pattern functions.
 - **pattern internals**: `withHap`, `splitQueries` and other hap plumbing.
-- **KabelSalat**: `K()`, `S()`, graph nodes and inputs such as `sFreq` and
+- **KabelSalat**: `kabelsalat`, `K()`, `S()`, graph nodes and inputs such as `sFreq` and
   `sGate`. This setting does not change score playback.
 - **Hydra**: the Hydra names, plus `initHydra()` and `clearHydra()`. This
   setting does not change the visuals.

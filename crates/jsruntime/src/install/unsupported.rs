@@ -56,10 +56,26 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "kabelsalat",
+        synonyms: &[],
+        summary: "play a continuous KabelSalat graph",
+        description: "Write graph code in a tagged template or pass a string. Send each audible branch to .out(). The graph keeps its phase and delays across cycles. Use K() for a new graph on each note.",
+        params: &[ReferenceParam {
+            name: "source",
+            r#type: "string",
+            description: "KabelSalat graph source",
+        }],
+        examples: &["kabelsalat`sine(220).mul(0.1).out()`"],
+        tags: &["rustel", "kabelsalat"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "K",
         synonyms: &[],
         summary: "build a KabelSalat audio graph",
-        description: "Runs a KabelSalat graph for each event. Pass a graph expression or a callback containing graph code. Use sFreq for the event frequency and sGate for its gate. End each output with .out(). Use audioin() to process the sound entering this stage. K serializes the graph code for worklet; worklet itself accepts source text, not a callback. The graph runs in the native audio engine. Mondo syntax and external MIDI or mouse graph controls are not supported.\n\nMethods installed through register() have an underscore bypass. For example, ._abs() passes the signal through unchanged instead of applying .abs(). The standalone _ helper is an alias for n, the constant node constructor.",
+        description: "Runs a KabelSalat graph for each event. Pass a graph expression or a callback containing graph code. Use sFreq for the event frequency and sGate for its gate. End each output with .out(). Use audioin() to process the sound entering this stage. K serializes the graph code for worklet; worklet itself accepts source text, not a callback. The graph runs in the native audio engine. Use a KabelSalat score or the kabelsalat tag for a graph that runs across cycles.\n\nMethods installed through register() have an underscore bypass. For example, ._abs() passes the signal through unchanged instead of applying .abs(). The standalone _ helper is an alias for n, the constant node constructor.",
         params: &[ReferenceParam {
             name: "graph",
             r#type: "expression | function",

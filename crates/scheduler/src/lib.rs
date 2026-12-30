@@ -2596,6 +2596,16 @@ impl Scheduler {
                 let hook_hap = schedule_hooks
                     .is_some()
                     .then(|| HookHap(std::sync::Arc::new(hap.clone())));
+                // Offsets identify a continuous graph only inside one text.
+                // Keep the part out of score callbacks and the displayed value.
+                let part = hap.score_part_context();
+                let mut value = hap.value;
+                if let Some(part) = part
+                    && let Value::Object(controls) = &mut value
+                    && controls.get("_kabelContinuous").is_some()
+                {
+                    controls.insert("_kabelPart".into(), Value::Str(part.to_string().into()));
+                }
                 self.queue.push(Event {
                     onset_id,
                     generation,
@@ -2605,7 +2615,7 @@ impl Scheduler {
                     target_time,
                     cps: self.tempo.pattern_cps_at(event_begin),
                     live_controls,
-                    value: hap.value,
+                    value,
                     value_show,
                     ui_visuals,
                     log_line,

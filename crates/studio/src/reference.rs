@@ -213,7 +213,10 @@ pub enum ReferenceScope {
     #[default]
     All,
     Pattern,
+    /// Graph code in `K(...)`, including lifted pattern inputs.
     Kabelsalat,
+    /// A standalone graph or a `kabelsalat` literal.
+    KabelsalatSource,
     KabelsalatMember,
     /// Hydra names that start a statement or an argument.
     Hydra,
@@ -230,8 +233,20 @@ pub enum ReferenceScope {
 }
 
 impl ReferenceScope {
+    /// The namespace after a dot. Pattern methods share their global names.
+    pub fn member(self) -> Self {
+        match self {
+            Self::Kabelsalat | Self::KabelsalatSource => Self::KabelsalatMember,
+            Self::Hydra => Self::HydraMember,
+            other => other,
+        }
+    }
+
     pub fn is_kabelsalat(self) -> bool {
-        matches!(self, Self::Kabelsalat | Self::KabelsalatMember)
+        matches!(
+            self,
+            Self::Kabelsalat | Self::KabelsalatSource | Self::KabelsalatMember
+        )
     }
 
     pub fn is_hydra(self) -> bool {
@@ -5051,6 +5066,7 @@ mod tests {
                 ReferenceScope::All,
                 ReferenceScope::Pattern,
                 ReferenceScope::Kabelsalat,
+                ReferenceScope::KabelsalatSource,
                 ReferenceScope::KabelsalatMember,
                 ReferenceScope::Hydra,
                 ReferenceScope::HydraMember,
@@ -6245,7 +6261,14 @@ mod kabelsalat_tests {
     fn graph_completion_distinguishes_globals_from_node_members() {
         let reference = Reference::load_all();
         let globals = reference.search_in("", false, ReferenceScope::Kabelsalat);
+        let standalone = reference.search_in("", false, ReferenceScope::KabelsalatSource);
         let members = reference.search_in("", false, ReferenceScope::KabelsalatMember);
+        for name in ["S", "m", "pat"] {
+            let input = reference
+                .lookup_in(name, ReferenceScope::Kabelsalat)
+                .unwrap();
+            assert!(!standalone.contains(&input), "{name} needs a pattern input");
+        }
         for name in ["sFreq", "sGate", "Node", "Node.parseInput", "S"] {
             let index = reference
                 .lookup_in(name, ReferenceScope::Kabelsalat)
@@ -6264,6 +6287,7 @@ mod kabelsalat_tests {
             .lookup_in("sine", ReferenceScope::Kabelsalat)
             .unwrap();
         assert!(globals.contains(&sine));
+        assert!(standalone.contains(&sine));
         assert!(members.contains(&sine));
     }
 
@@ -6302,7 +6326,7 @@ mod kabelsalat_tests {
         let midi = reference
             .lookup_in("midifreq", ReferenceScope::Kabelsalat)
             .unwrap();
-        assert!(reference.entry(midi).unwrap().no_autocomplete);
+        assert!(!reference.entry(midi).unwrap().no_autocomplete);
         assert!(tagged.contains(&midi));
     }
 }

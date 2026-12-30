@@ -33,6 +33,7 @@ fn fm_chain(stages: &[Option<(f32, f32)>]) -> rustel_audio::FmControls {
 fn controls(waveform: Waveform, pan: Option<f32>) -> OscillatorControls {
     OscillatorControls {
         kabel: None,
+        kabel_continuation: None,
         limit: None,
         live_controls: [0; 4],
         group: None,

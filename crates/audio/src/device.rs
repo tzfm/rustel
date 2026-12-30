@@ -237,6 +237,9 @@ enum RestartPhase {
     Returned,
 }
 
+/// Returns the current session's live graph inputs on the producer thread.
+pub type KabelInputProvider = dyn Fn() -> Arc<dyn rustel_kabel::Inputs> + Send + Sync;
+
 /// One continuously running output fed by the scheduler through a
 /// fixed-capacity SPSC ring. The query thread owns pushes and generation
 /// changes; the audio callback owns DSP and pops.
@@ -264,6 +267,7 @@ pub struct LiveScalarDevice {
     /// The rooms of the chains shipped to the callback, and their size.
     chain_room_cache: std::sync::Mutex<ChainRoomCache>,
     kabel_cache: std::sync::Mutex<Vec<KabelReservation>>,
+    kabel_inputs: std::sync::Mutex<Option<Arc<KabelInputProvider>>>,
     program_cache: std::sync::Mutex<Vec<KabelProgramReservation>>,
     /// Shipped logical slots and box addresses, one entry for each copy the
     /// callback did not return. Returned copies invalidate only their own

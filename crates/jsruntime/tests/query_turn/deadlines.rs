@@ -56,7 +56,6 @@ fn kabelsalat_query_refusals_leave_the_heap_ready_for_the_next_score() {
     let runtime = semantic_runtime("worklet('n(1).out()')");
     let cancelled = AtomicBool::new(false);
     for (source, message) in [
-        ("worklet('midifreq().out()')", Some("live control input")),
         (
             r#"worklet('n(1).raw("unknown(t)").out()')"#,
             Some("unknown"),

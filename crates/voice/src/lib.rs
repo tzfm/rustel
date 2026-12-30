@@ -3501,8 +3501,13 @@ fn resolve_voice_at(
                 if !(0.0..16.0).contains(&orbit) {
                     return Err(format!("orbit {orbit} is outside the orbits 0 to 15").into());
                 }
+                let kabel_continuation = effects::kabel_continuation(object);
                 let modulator_release = optional_f64(object.get("release"), "release")?
-                    .unwrap_or(0.01)
+                    .unwrap_or(if kabel_continuation.is_some() {
+                        0.0
+                    } else {
+                        0.01
+                    })
                     .max(optional_f64(object.get("FXrelease"), "FXrelease")?.unwrap_or(0.0));
                 let kabel_end = target_time + duration_secs + modulator_release;
                 let kabel =
@@ -3516,6 +3521,7 @@ fn resolve_voice_at(
                 }
                 let controls = rustel_audio::OscillatorControls {
                     kabel,
+                    kabel_continuation,
                     preview_epoch: 0,
                     choke_only: false,
                     piano: false,

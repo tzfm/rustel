@@ -73,7 +73,7 @@ pub use tidal::{
 };
 
 /// Built-in tagged-template notation languages handled natively by Rustel.
-pub const BUILTIN_LANGUAGES: &[&str] = &["tidal", "mondo", "mondolang", "mondi"];
+pub const BUILTIN_LANGUAGES: &[&str] = &["tidal", "mondo", "mondolang", "mondi", "kabelsalat"];
 
 /// Owned list of [`BUILTIN_LANGUAGES`] for [`TranspileOptions::registered_languages`].
 pub fn builtin_languages() -> Vec<String> {
@@ -453,7 +453,7 @@ impl OrdinaryStringLiteralRanges {
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 44] = [
+const PORT_NAMED_CALLS: [(&str, usize); 45] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
@@ -472,6 +472,7 @@ const PORT_NAMED_CALLS: [(&str, usize); 44] = [
     ("robot", 1),
     // Notation frontends parse their string arguments directly.
     ("tidal", 0),
+    ("kabelsalat", 0),
     ("mondo", 0),
     ("mondolang", 0),
     ("mondi", 0),
@@ -1866,6 +1867,15 @@ pub fn registration_hints(source: &str) -> RegistrationHints {
 /// labels, declarations and the safe `typeof missing` probe are not reads that
 /// require a global to exist.
 pub fn unresolved_reads(source: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    collect_reads(source, false)
+}
+
+/// Include static method calls when a graph operation also has a chained form.
+pub fn global_reads_and_method_calls(source: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    collect_reads(source, true)
+}
+
+fn collect_reads(source: &str, methods: bool) -> Vec<(String, std::ops::Range<usize>)> {
     if check_nesting(source).is_err() {
         return Vec::new();
     }
@@ -1881,6 +1891,16 @@ pub fn unresolved_reads(source: &str) -> Vec<(String, std::ops::Range<usize>)> {
         let semantic = built.semantic;
         let scoping = semantic.scoping();
         let mut reads = Vec::new();
+        if methods {
+            for node in semantic.nodes().iter() {
+                if let oxc_ast::AstKind::CallExpression(call) = node.kind()
+                    && let Some(member) = call.callee.as_member_expression()
+                    && let Some((span, name)) = member.static_property_info()
+                {
+                    reads.push((name.to_owned(), span.start as usize..span.end as usize));
+                }
+            }
+        }
         for (name, references) in scoping.root_unresolved_references() {
             for &id in references {
                 let reference = scoping.get_reference(id);
@@ -3598,10 +3618,8 @@ struct WholeScoreReader {
     /// The code before the quoted text, and after its offset argument.
     open: &'static str,
     close: &'static str,
-    /// Whether the call marks the score's leaves itself when it is given
-    /// the score's offset. A call that cannot is given `-1`, and its leaves
-    /// are listed from the text instead.
-    marks_leaves: bool,
+    /// The call uses the offset to mark leaves or identify a continuous graph.
+    takes_offset: bool,
     /// The leaves of a score's text, offset by `block_offset`.
     leaves: fn(&str, usize) -> Vec<(usize, usize)>,
 }
@@ -3615,7 +3633,7 @@ impl WholeScoreReader {
             Language::Mini => Some(Self {
                 open: "s(m(",
                 close: "))",
-                marks_leaves: false,
+                takes_offset: false,
                 leaves: |source, offset| {
                     rustel_mini::leaf_locations(source, offset).unwrap_or_default()
                 },
@@ -3623,14 +3641,20 @@ impl WholeScoreReader {
             Language::Mondo => Some(Self {
                 open: "mondo(",
                 close: ")",
-                marks_leaves: true,
+                takes_offset: true,
                 leaves: |source, offset| mondo::mondo_locations(source, offset, false),
             }),
             Language::Tidal => Some(Self {
                 open: "tidal(",
                 close: ")",
-                marks_leaves: true,
+                takes_offset: true,
                 leaves: tidal::tidal_mini_locations,
+            }),
+            Language::KabelSalat => Some(Self {
+                open: "kabelsalat(",
+                close: ")",
+                takes_offset: true,
+                leaves: |_, _| Vec::new(),
             }),
             // Native non-JS score languages bypass the JavaScript transpiler.
             #[allow(unreachable_patterns)]
@@ -3646,7 +3670,7 @@ fn transpile_whole_score(
     reader: &WholeScoreReader,
     options: &TranspileOptions,
 ) -> TranspileOutput {
-    let offset = if reader.marks_leaves && options.emit_mini_locations {
+    let offset = if reader.takes_offset && options.emit_mini_locations {
         options.block_offset.to_string()
     } else {
         "-1".to_owned()
@@ -3937,7 +3961,10 @@ fn rewrite_mini_literals(
                     .iter()
                     .any(|registered| registered == name)
             });
-            if language && !interpolated {
+            // Both static and interpolated graphs need their original
+            // position for live updates and diagnostics.
+            let graph = tag.as_deref() == Some("kabelsalat");
+            if language && (!interpolated || graph) {
                 let inner_offset = index + 1 + options.block_offset;
                 if options.emit_mini_locations && options.list_mini_leaves {
                     match tag.as_deref() {
@@ -3956,7 +3983,13 @@ fn rewrite_mini_literals(
                 // The tag and any whitespace before the template are
                 // already copied; the template becomes the argument list.
                 output.push('(');
-                output.push_str(&quote_single(raw));
+                // Let JavaScript handle graph escapes and substitutions.
+                // Tidal and Mondo need the raw text.
+                if graph {
+                    output.push_str(&source[index..end]);
+                } else {
+                    output.push_str(&quote_single(raw));
+                }
                 output.push_str(", ");
                 if options.emit_mini_locations {
                     output.push_str(&inner_offset.to_string());
@@ -3965,7 +3998,9 @@ fn rewrite_mini_literals(
                     // no-location contract with ordinary mini notation.
                     output.push_str("-1");
                 }
-                restore_line_breaks(&mut output, raw);
+                if !graph {
+                    restore_line_breaks(&mut output, raw);
+                }
                 output.push(')');
                 map.resume(end, output.len());
             } else if mini_enabled
@@ -4946,41 +4981,54 @@ fn identifier_char_before(source: &str, end: usize) -> Option<(usize, char)> {
     source[..end].char_indices().next_back()
 }
 
-/// Whether the template body `raw` opens a `${` substitution; a backslash
-/// escapes the byte after it, so `\${` opens none and `\\${` opens one.
 fn has_unescaped_template_interpolation(raw: &str) -> bool {
     let bytes = raw.as_bytes();
-    let mut index = 0;
+    bytes.get(template_marker(bytes, 0)) == Some(&b'$')
+}
+
+/// The next unescaped substitution or closing backtick.
+fn template_marker(bytes: &[u8], mut index: usize) -> usize {
     while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            index += 2;
-        } else if bytes[index..].starts_with(b"${") {
-            return true;
-        } else {
-            index += 1;
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'`' => return index,
+            b'$' if bytes.get(index + 1) == Some(&b'{') => return index,
+            _ => index += 1,
         }
     }
-    false
+    bytes.len()
+}
+
+/// Read a template starting after its opening backtick. Visit the byte
+/// ranges of its expressions without their `${...}` delimiters. Return
+/// the length of the body, up to the closing backtick or end of input.
+pub fn scan_template(bytes: &[u8], mut visit: impl FnMut(std::ops::Range<usize>)) -> usize {
+    let mut marker = template_marker(bytes, 0);
+    while bytes.get(marker) == Some(&b'$') {
+        let start = marker + 2;
+        let end = interpolation_end(bytes, start);
+        visit(start..end);
+        marker = template_marker(bytes, end + 1);
+    }
+    marker
 }
 
 /// Index just past the literal that `quote` opens at `start`, or `bytes.len()`
-/// when it never closes. A template's `${...}` substitutions are code, skipped
-/// by [`skip_interpolation`].
+/// when it never closes.
 fn scan_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
     scan_quoted_with_status(bytes, start, quote).0
 }
 
 fn scan_quoted_with_status(bytes: &[u8], start: usize, quote: u8) -> (usize, bool) {
     let mut index = start + 1;
+    if quote == b'`' {
+        index += scan_template(&bytes[index..], |_| {});
+    }
     while index < bytes.len() {
         if bytes[index] == b'\\' {
             index = (index + 2).min(bytes.len());
         } else if bytes[index] == quote {
             return (index + 1, true);
-        } else if quote == b'`' && bytes[index..].starts_with(b"${") {
-            // A substitution is code, and a backtick inside it opens a
-            // nested template rather than ending this one.
-            index = skip_interpolation(bytes, index + 2);
         } else {
             index += 1;
         }
@@ -4988,15 +5036,28 @@ fn scan_quoted_with_status(bytes: &[u8], start: usize, quote: u8) -> (usize, boo
     (bytes.len(), false)
 }
 
-/// Index just past the `}` closing the template substitution whose code starts
-/// at `start`, or `bytes.len()` when it never closes. Braces, strings,
-/// comments, regex literals and nested templates in the code are skipped
-/// whole.
-fn skip_interpolation(bytes: &[u8], start: usize) -> usize {
+/// Find the closing brace of a substitution, or the end of unfinished code.
+/// Editors read partial scores before the parser checks their nesting, so
+/// remember a nested template's brace depth without recursing.
+fn interpolation_end(bytes: &[u8], start: usize) -> usize {
     let mut depth = 1usize;
+    let mut nested = Vec::new();
     let mut index = start;
     while index < bytes.len() {
-        if matches!(bytes[index], b'\'' | b'"' | b'`') {
+        if bytes[index] == b'`' || (bytes[index] == b'}' && nested.last() == Some(&depth)) {
+            if bytes[index] == b'}' {
+                nested.pop();
+            }
+            index = template_marker(bytes, index + 1);
+            if bytes.get(index) == Some(&b'$') {
+                nested.push(depth);
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if matches!(bytes[index], b'\'' | b'"') {
             index = scan_quoted(bytes, index, bytes[index]);
             continue;
         }
@@ -5018,7 +5079,7 @@ fn skip_interpolation(bytes: &[u8], start: usize) -> usize {
         } else if bytes[index] == b'}' {
             depth -= 1;
             if depth == 0 {
-                return index + 1;
+                return index;
             }
         }
         index += 1;

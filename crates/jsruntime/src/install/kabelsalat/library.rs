@@ -1,6 +1,7 @@
 //! KabelSalat library graph builders, adapted from packages/lib/src/lib.js.
 
 use rquickjs::{Coerced, Ctx, Exception, FromJs, IntoJs, Result, Value, function::Args};
+use rustel_kabel::MAX_INPUTS;
 
 use super::graph;
 
@@ -126,10 +127,10 @@ fn default_argument<'js>(
 }
 
 fn array<'js>(ctx: &Ctx<'js>, values: Vec<Value<'js>>) -> Result<Value<'js>> {
-    if values.len() > super::MAX_INPUTS {
+    if values.len() > MAX_INPUTS {
         return Err(Exception::throw_range(
             ctx,
-            "KabelSalat inputs exceed 1024 values",
+            &format!("KabelSalat inputs exceed {MAX_INPUTS} values"),
         ));
     }
     Ok(crate::js_util::array(ctx, values)?.into_value())
@@ -170,10 +171,10 @@ pub(super) fn dispatch<'js>(
     name: &str,
     args: Vec<Value<'js>>,
 ) -> Result<Value<'js>> {
-    if args.len() > super::MAX_INPUTS {
+    if args.len() > MAX_INPUTS {
         return Err(Exception::throw_range(
             ctx,
-            "KabelSalat inputs exceed 1024 values",
+            &format!("KabelSalat inputs exceed {MAX_INPUTS} values"),
         ));
     }
     let module = matches!(
@@ -318,10 +319,10 @@ pub(super) fn dispatch<'js>(
         }
         "fork" => {
             let count = Coerced::<f64>::from_js(ctx, default_argument(ctx, &args, 1, 1.0))?.0;
-            if count > super::MAX_INPUTS as f64 {
+            if count > MAX_INPUTS as f64 {
                 return Err(Exception::throw_range(
                     ctx,
-                    "KabelSalat fork exceeds 1024 channels",
+                    &format!("KabelSalat fork exceeds {MAX_INPUTS} channels"),
                 ));
             }
             let count = if count.is_nan() || count <= 0.0 {
@@ -423,7 +424,7 @@ mod tests {
     fn compile(source: &str) -> String {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            super::super::install(&ctx).expect("bindings");
+            super::super::install(&runtime, &ctx).expect("bindings");
             super::super::compile_graph(&ctx, source, &[], 220.0)
                 .unwrap_or_else(|error| panic!("{source}: {error:?}; {:?}", ctx.catch()))
         })
@@ -529,6 +530,22 @@ mod tests {
     }
 
     #[test]
+    fn feedback_callbacks_can_keep_the_wet_signal_for_each_channel() {
+        assert_sample(
+            "const wet = []; n([1,2]).add(x => { const y = x.mul(.5); wet.push(y); return y }); poly(...wet).out([0,1])",
+            [0.5, 1.0],
+        );
+    }
+
+    #[test]
+    fn modules_expand_array_selectors_before_calling_the_builder() {
+        assert_sample(
+            "const ops = [x => x.add(1), x => x.mul(2)]; const choose = module('choose', (op,x) => ops[op.value](x)); choose([0,1], [3]).out([0,1])",
+            [4.0, 6.0],
+        );
+    }
+
+    #[test]
     fn macros_resolve_registered_node_methods() {
         assert_sample(
             "register('mul', input => input.add(5)); n(2).bipolar().out()",
@@ -556,7 +573,7 @@ mod tests {
     fn unbounded_forks_and_custom_processors_are_rejected() {
         let runtime = JsRuntime::new().expect("runtime");
         with_ctx(&runtime, |ctx| {
-            super::super::install(&ctx).expect("bindings");
+            super::super::install(&runtime, &ctx).expect("bindings");
             for source in [
                 "n(1).fork(Infinity).out()",
                 "n(1).fork(1025).out()",

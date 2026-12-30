@@ -90,7 +90,7 @@ const KEYWORDS: &[&str] = &[
 /// The per-cluster [`Lexer`] cannot see the end of a word, so it calls every
 /// letter `Text`. A drawing pass has the line in hand anyway, so words are
 /// resolved here: a run of word characters becomes a [`Token::Keyword`] when
-/// the language owns it, and a [`Token::Function`] when a `(` follows -
+/// the language owns it, and a [`Token::Function`] before a call or template -
 /// which is what `s(`, `.fast(` and `stack(` all are.
 pub fn classify<'a>(clusters: impl IntoIterator<Item = &'a str>) -> Vec<Token> {
     classify_from(Lexer::default(), clusters)
@@ -256,7 +256,7 @@ fn classify_from_slice(mut lexer: Lexer, clusters: &[&str]) -> Vec<Token> {
         let called = clusters[end..]
             .iter()
             .find(|cluster| !cluster.chars().all(char::is_whitespace))
-            .is_some_and(|cluster| cluster.starts_with('('));
+            .is_some_and(|cluster| cluster.starts_with(['(', '`']));
         let class = if KEYWORDS.contains(&word.as_str()) {
             Token::Keyword
         } else if called {
@@ -514,7 +514,7 @@ mod tests {
     /// language's own words are neither calls nor ordinary text.
     #[test]
     fn a_word_is_read_as_a_call_or_a_keyword() {
-        let line = "const x = stack(s(\"bd\").fast(2), osc2(), { filter1on: 1.5 })";
+        let line = "const x = stack(s(\"bd\").fast(2), kabelsalat`sine(220).out()`, osc2(), { filter1on: 1.5 })";
         let clusters: Vec<String> = line.chars().map(|c| c.to_string()).collect();
         let tokens = super::classify(clusters.iter().map(String::as_str));
         let at = |needle: &str| tokens[line.find(needle).expect("in the line")];
@@ -522,6 +522,7 @@ mod tests {
         assert_eq!(at("const"), Token::Keyword);
         assert_eq!(at("stack"), Token::Function);
         assert_eq!(at("fast"), Token::Function);
+        assert_eq!(at("kabelsalat"), Token::Function);
         // A name that is not called stays ordinary text.
         assert_eq!(at("x ="), Token::Text);
         // A digit in a name has the class of the name, and a number keeps

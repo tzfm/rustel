@@ -53,7 +53,9 @@ later version.
 
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+mod held;
 
 /// How many distinct inputs one score may name.
 ///
@@ -519,6 +521,7 @@ pub struct InputPort {
     /// The same, per wire channel: `chan[c - 1][n]` for channels 1..=16.
     chan: [[AtomicU8; 128]; 16],
     pub keys: KeyRing,
+    held: OnceLock<held::HeldNotes>,
     messages: AtomicU64,
     /// The notes bound to scene launch: one word per note, bit `c` set for
     /// channel `c` (0..=16) and bit [`TRANSPORT_PAD_ANY_CHANNEL`] for a
@@ -562,14 +565,20 @@ impl InputPort {
             any: std::array::from_fn(|_| AtomicU8::new(0)),
             chan: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU8::new(0))),
             keys: KeyRing::new(),
+            held: OnceLock::new(),
             messages: AtomicU64::new(0),
             transport_pads: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
 
-    /// DRIVER THREAD. Two stores, no allocation, no lock.
+    /// Driver thread. No allocation or lock.
     pub fn observe_control_change(&self, channel: u8, controller: u8, value: u8) {
         self.messages.fetch_add(1, Relaxed);
+        if matches!(controller, 120 | 123)
+            && let Some(held) = self.held.get()
+        {
+            held.release(channel, None);
+        }
         let slot = usize::from(controller & 0x7f);
         let raw = (value & 0x7f) + 1;
         self.any[slot].store(raw, Relaxed);
@@ -580,7 +589,7 @@ impl InputPort {
 
     /// DRIVER THREAD.
     pub fn observe_note_on(&self, now_nanos: u64, channel: u8, note: u8, velocity: u8) {
-        self.messages.fetch_add(1, Relaxed);
+        let sequence = self.messages.fetch_add(1, Relaxed);
         // A launch pad is a transport button, not a note: it must not
         // sound through the keys ring (see `transport_pads`), and its
         // press must not arm the at-once requery that would chop the
@@ -589,7 +598,27 @@ impl InputPort {
             self.keys.push_transport();
             return;
         }
+        if let Some(held) = self.held.get() {
+            held.press(channel, note, velocity, sequence);
+        }
         self.keys.push(now_nanos, note, velocity, channel);
+    }
+
+    /// Allocate a bounded table before a continuous instrument starts.
+    pub fn track_notes(&self) {
+        self.held.get_or_init(held::HeldNotes::default);
+    }
+
+    /// Driver thread. Releasing a key does not add a second onset.
+    pub fn observe_note_off(&self, channel: u8, note: u8) {
+        if let Some(held) = self.held.get() {
+            held.release(channel, Some(note));
+        }
+    }
+
+    /// Key, velocity and press number. Channel zero follows all channels.
+    pub fn held_note(&self, channel: u8, voice: usize, voices: usize) -> Option<(u8, u8, u64)> {
+        self.held.get()?.read(channel, voice, voices)
     }
 
     /// HOST SIDE. Replace the launch-pad set for this port. Idempotent;
@@ -624,38 +653,25 @@ impl InputPort {
     ///
     /// `chan == 0` means `cc(n)` - any channel.
     pub fn read_cc(&self, cc: i32, chan: i32) -> f64 {
-        let Ok(slot) = usize::try_from(cc) else {
-            return 0.0;
-        };
-        if slot > 127 {
-            return 0.0;
-        }
-        let raw = match chan {
-            0 => self.any[slot].load(Relaxed),
-            channel @ 1..=16 => self.chan[(channel - 1) as usize][slot].load(Relaxed),
-            _ => return 0.0,
-        };
-        if raw == 0 {
-            0.0
-        } else {
-            f64::from(raw - 1) / 127.0
-        }
+        self.raw_cc(cc, chan)
+            .map_or(0.0, |raw| f64::from(raw) / 127.0)
     }
 
-    /// Whether this control has ever been received, which a zero value cannot
-    /// tell you on its own.
+    /// Whether this control has ever been received, including a zero value.
     pub fn has_been_touched(&self, cc: i32, chan: i32) -> bool {
-        let Ok(slot) = usize::try_from(cc) else {
-            return false;
+        self.raw_cc(cc, chan).is_some()
+    }
+
+    /// One wire value, or None before the control first moves.
+    pub fn raw_cc(&self, cc: i32, chan: i32) -> Option<u8> {
+        let row = match chan {
+            0 => &self.any,
+            1..=16 => &self.chan[(chan - 1) as usize],
+            _ => return None,
         };
-        if slot > 127 {
-            return false;
-        }
-        match chan {
-            0 => self.any[slot].load(Relaxed) != 0,
-            channel @ 1..=16 => self.chan[(channel - 1) as usize][slot].load(Relaxed) != 0,
-            _ => false,
-        }
+        row.get(usize::try_from(cc).ok()?)?
+            .load(Relaxed)
+            .checked_sub(1)
     }
 
     pub fn messages(&self) -> u64 {
@@ -664,6 +680,9 @@ impl InputPort {
 
     pub fn clear_keys(&self) {
         self.keys.clear();
+        if let Some(held) = self.held.get() {
+            held.clear();
+        }
     }
 
     /// See [`KeyRing::retire_backlog`].

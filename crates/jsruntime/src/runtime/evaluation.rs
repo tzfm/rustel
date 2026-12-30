@@ -714,6 +714,7 @@ impl JsRuntime {
                 }
                 // Each score counts its `print()` calls from 1.
                 self.bridge().print_calls.set(0);
+                crate::install::kabelsalat::begin_score(&ctx);
                 gain_curve::begin_score(&ctx)
                     .map_err(|error| QueryError::Message(error.to_string()))?;
                 // setDefaultJoin is score-scoped: reset before user code.

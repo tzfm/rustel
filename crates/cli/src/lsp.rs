@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use rustel_runtime::RuntimeError;
 use rustel_runtime::lint::{self, Level, scan};
-use rustel_studio::reference::{Entry, Reference};
+use rustel_studio::reference::{Entry, Reference, ReferenceScope};
 use serde_json::{Value, json};
 
 /// Maximum number of open documents kept in memory at once.
@@ -282,8 +282,9 @@ impl LspServer {
             return empty_completion_list();
         };
         let offset = utf16_position_to_offset(doc, line, character);
-        let context = cursor_context(doc, offset);
-        let items = self.completion_items(doc, offset, context);
+        let (scope, body) = scope_at(language_of(uri), doc, offset);
+        let caret = offset - body.start;
+        let items = self.completion_items(&doc[body], caret, scope);
         json!({
             "isIncomplete": false,
             "items": items,
@@ -298,16 +299,27 @@ impl LspServer {
             return Value::Null;
         };
         let offset = utf16_position_to_offset(doc, line, character);
-        let Some((callee, active_param)) = enclosing_call_at(doc, offset) else {
+        let language = language_of(uri);
+        let (_, body) = scope_at(language, doc, offset);
+        let start = body.start;
+        let source = &doc[body];
+        let Some((callee, argument)) = enclosing_call_at(source, offset - start) else {
             return Value::Null;
         };
-        let Some(entry) = super::resolve_doc_entry(&self.reference, callee) else {
+        let (scope, _) = scope_at(language, doc, start + callee.start);
+        let callee = name_in(source, callee, scope);
+        let scope = if source[..callee.start].trim_end().ends_with('.') {
+            scope.member()
+        } else {
+            scope
+        };
+        let Some(entry) = self.entry_for(&source[callee], scope) else {
             return Value::Null;
         };
         if !entry.inserts_as_call() {
             return Value::Null;
         }
-        format_signature_help(entry, active_param)
+        format_signature_help(entry, entry.parameter_index(scope, argument))
     }
 
     fn format_options_for(params: &Value) -> rustel_runtime::FormatOptions {
@@ -432,8 +444,10 @@ impl LspServer {
         let Some(word_range) = word_range_at(doc, offset) else {
             return Value::Null;
         };
+        let (scope, _) = scope_at(language_of(uri), doc, word_range.start);
+        let word_range = name_in(doc, word_range, scope);
         let word = &doc[word_range.start..word_range.end];
-        let Some(entry) = super::resolve_doc_entry(&self.reference, word) else {
+        let Some(entry) = self.entry_for(word, scope) else {
             return Value::Null;
         };
         let (start_line, start_char) = offset_to_utf16_position(doc, word_range.start);
@@ -450,7 +464,24 @@ impl LspServer {
         })
     }
 
-    fn completion_items(&self, doc: &str, offset: usize, context: CursorContext<'_>) -> Vec<Value> {
+    fn entry_for(&self, word: &str, scope: ReferenceScope) -> Option<&Entry> {
+        if scope.is_kabelsalat() {
+            self.reference.entry(self.reference.lookup_in(word, scope)?)
+        } else {
+            super::resolve_doc_entry(&self.reference, word)
+        }
+    }
+
+    fn completion_items(&self, doc: &str, offset: usize, scope: ReferenceScope) -> Vec<Value> {
+        let context = cursor_context(doc, offset);
+        if scope.is_kabelsalat()
+            && matches!(
+                context,
+                CursorContext::StringArg { .. } | CursorContext::OtherString { .. }
+            )
+        {
+            return Vec::new();
+        }
         if let CursorContext::OtherString { prefix } = context {
             return self.parameter_choice_items(doc, offset, prefix);
         }
@@ -472,7 +503,15 @@ impl LspServer {
         let prefix_lower = prefix.to_ascii_lowercase();
         let wants_underscore = prefix.starts_with('_');
         let include_hydra = doc.contains("initHydra");
-        let include_kabel = doc_uses_kabel(doc);
+        // A static helper is a global. Only its last word is inserted after the dot.
+        let start = offset - prefix.len();
+        let name = name_in(doc, start..offset, scope);
+        let qualifier = &doc[name.start..start];
+        let scope = if member_only && qualifier.is_empty() {
+            scope.member()
+        } else {
+            scope
+        };
         let insert_call_snippet = self.snippet_support && !has_following_paren(doc, offset);
         let chord_root = if string_tag == Some("chord") {
             split_chord_root(prefix)
@@ -522,13 +561,14 @@ impl LspServer {
             if entry.is_hydra() && !include_hydra {
                 continue;
             }
-            if self.reference.is_kabel_entry(index) && !include_kabel {
+            if !self.reference.admits(index, scope) {
                 continue;
             }
             if entry.is_string_word() {
                 continue;
             }
             if member_only
+                && !scope.is_kabelsalat()
                 && (entry.snippet.is_some() || entry.tags.iter().any(|tag| tag == "value"))
             {
                 continue;
@@ -547,6 +587,9 @@ impl LspServer {
             for label in std::iter::once(entry.name.as_str())
                 .chain(entry.synonyms.iter().map(String::as_str))
             {
+                let Some(label) = label.strip_prefix(qualifier) else {
+                    continue;
+                };
                 if label.is_empty() || (label.starts_with('_') && !wants_underscore) {
                     continue;
                 }
@@ -570,7 +613,7 @@ impl LspServer {
         let Some((callee, active_param)) = enclosing_call_at(doc, offset) else {
             return Vec::new();
         };
-        let Some(entry) = super::resolve_doc_entry(&self.reference, callee) else {
+        let Some(entry) = super::resolve_doc_entry(&self.reference, &doc[callee]) else {
             return Vec::new();
         };
         let Some(param) = entry.params.get(active_param) else {
@@ -625,23 +668,22 @@ fn split_chord_root(prefix: &str) -> Option<(&str, &str)> {
     Some(prefix.split_at(root_len))
 }
 
-/// Whether `doc` contains a KabelSalat graph (`K(...)` or `worklet(...)`).
-fn doc_uses_kabel(doc: &str) -> bool {
-    fn has_call(doc: &str, name: &str) -> bool {
-        let bytes = doc.as_bytes();
-        let is_ident = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$');
-        for (at, _) in doc.match_indices(name) {
-            if at > 0 && is_ident(bytes[at - 1]) {
-                continue;
-            }
-            let after = doc[at + name.len()..].trim_start();
-            if after.starts_with('(') {
-                return true;
-            }
-        }
-        false
+/// A graph literal has its own syntax. Keep its byte range so the editor
+/// still gets document positions for hover and signature help.
+fn scope_at(language: Language, doc: &str, offset: usize) -> (ReferenceScope, Range<usize>) {
+    match language {
+        Language::KabelSalat => (ReferenceScope::KabelsalatSource, 0..doc.len()),
+        Language::Strudel => rustel_studio::app::strudel_scope_at(doc, offset),
+        _ => (ReferenceScope::Pattern, 0..doc.len()),
     }
-    has_call(doc, "K") || has_call(doc, "worklet") || doc.contains("kabel")
+}
+
+fn name_in(source: &str, name: Range<usize>, scope: ReferenceScope) -> Range<usize> {
+    if scope.is_kabelsalat() {
+        rustel_studio::app::reference_name_range(source, name)
+    } else {
+        name
+    }
 }
 
 fn push_completion_item(
@@ -738,7 +780,7 @@ fn client_supports_snippets(params: Option<&Value>) -> bool {
 fn has_following_paren(source: &str, offset: usize) -> bool {
     let offset = clamp_char_boundary(source, offset);
     let end = scan::name_starting_at(source, offset).end;
-    source[end..].trim_start().starts_with('(')
+    source[end..].trim_start().starts_with(['(', '`'])
 }
 
 fn format_signature_help(entry: &Entry, active_param: usize) -> Value {
@@ -923,7 +965,7 @@ fn format_entry_markdown(entry: &Entry) -> String {
             out.push('\n');
         }
     }
-    for example in entry.examples.iter().take(3) {
+    for example in entry.code_examples().take(3) {
         out.push_str("\n```js\n");
         out.push_str(example);
         out.push_str("\n```\n");
@@ -1084,15 +1126,14 @@ fn tail_token(
     &source[start..offset]
 }
 
-fn enclosing_call_at(source: &str, offset: usize) -> Option<(&str, usize)> {
+fn enclosing_call_at(source: &str, offset: usize) -> Option<(Range<usize>, usize)> {
     let offset = clamp_char_boundary(source, offset);
     let bytes = source.as_bytes();
-    let mut stack: Vec<(Option<&str>, usize, usize)> = Vec::new();
+    let mut stack: Vec<(Range<usize>, usize, usize)> = Vec::new();
     let state = scan_strudel_prefix(bytes, offset, |index, byte| match byte {
         b'(' => {
             let before = scan::space_before(source, index);
-            let range = scan::name_ending_at(source, before);
-            let callee = (range.start < range.end).then_some(&source[range]);
+            let callee = scan::name_ending_at(source, before);
             if stack.len() < MAX_CALL_STACK_DEPTH {
                 stack.push((callee, 0, 0));
             }
@@ -1126,7 +1167,7 @@ fn enclosing_call_at(source: &str, offset: usize) -> Option<(&str, usize)> {
     stack
         .into_iter()
         .rev()
-        .find_map(|(callee, commas, _)| callee.map(|name| (name, commas)))
+        .find_map(|(callee, commas, _)| (!callee.is_empty()).then_some((callee, commas)))
 }
 
 fn word_range_at(source: &str, offset: usize) -> Option<Range<usize>> {
@@ -1702,6 +1743,94 @@ mod tests {
             assert_eq!(sig["signatures"][0]["label"], "euclid(pulses, steps)");
             assert_eq!(sig["activeParameter"], 1);
             assert_eq!(sig["signatures"][0]["parameters"][1]["label"], "steps");
+        }
+    }
+
+    #[test]
+    fn lsp_graphs_share_completion_hover_and_parameter_help() {
+        let mut server = LspServer::new();
+        let position = |uri: &str, offset: usize| {
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 0, "character": offset }
+            })
+        };
+        let signature = "sine(freq, sync, phase)";
+        for (uri, text) in [
+            ("file:///tone.kabel", "sine(220).lpf(0.4).ins"),
+            ("file:///tone.strudel", "kabelsalat`sine(220).lpf(0.4).ins`"),
+            (
+                "file:///tone.strudel",
+                "kabelsalat('sine(220).lpf(0.4).ins')",
+            ),
+            ("file:///tone.strudel", "K(() => sine(220).lpf(0.4).ins)"),
+        ] {
+            server.documents.insert(uri.into(), text.into());
+            let at = |offset| position(uri, offset);
+            let start = text.find("sine").expect("sine call");
+            let params = at(start + 2);
+            let completions = server.handle_completion(&params);
+            let items = completions["items"].as_array().expect("completions");
+            assert!(
+                items.iter().any(|item| item["detail"] == signature),
+                "{text}"
+            );
+            assert!(
+                !items.iter().any(|item| item["label"] == "silence"),
+                "{text}"
+            );
+            let hover = server.handle_hover(&params);
+            let docs = hover["contents"]["value"].as_str().expect("hover text");
+            assert!(docs.contains(signature));
+            assert!(docs.contains("sine(sFreq)") && !docs.contains(".K("));
+            assert_eq!(hover["range"]["start"]["character"], start);
+            let help = server.handle_signature_help(&at(start + 5));
+            assert_eq!(help["signatures"][0]["label"], signature, "{text}");
+            let filter = server.handle_signature_help(&at(text.find("0.4").expect("cutoff")));
+            assert_eq!(filter["activeParameter"], 1, "{text}");
+            assert_eq!(filter["signatures"][0]["parameters"][1]["label"], "cutoff");
+            let properties = server.handle_completion(&at(text.find("ins").expect("ins") + 2));
+            let items = properties["items"].as_array().expect("properties");
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item["label"] == "ins" && item["kind"] == 10),
+                "{text}"
+            );
+        }
+
+        server.snippet_support = true;
+        let uri = "file:///tone.strudel";
+        let text = "kabelsalat`sine(${sine ? 220 : 110}).out()`";
+        server.documents.insert(uri.into(), text.into());
+        let inside = position(uri, text.find("sine ?").expect("substitution") + 4);
+        let completion = server.handle_completion(&inside);
+        let signal = completion["items"]
+            .as_array()
+            .expect("completion items")
+            .iter()
+            .find(|item| item["label"] == "sine")
+            .expect("Strudel signal");
+        assert_eq!(signal["kind"], 6);
+        assert_eq!(server.handle_signature_help(&inside), Value::Null);
+
+        let uri = "file:///tone.kabel";
+        for (name, member) in [
+            ("Node.parseInput", "parseInput"),
+            ("nodeRegistry.set", "set"),
+        ] {
+            server.documents.insert(uri.into(), name.into());
+            let at = position(uri, name.len());
+            let completion = server.handle_completion(&at);
+            assert_eq!(
+                completion["items"][0]["insertText"],
+                format!("{member}($0)")
+            );
+            let hover = server.handle_hover(&at);
+            assert_eq!(hover["range"]["start"]["character"], 0);
+            server.documents.insert(uri.into(), format!("{name}("));
+            let help = server.handle_signature_help(&position(uri, name.len() + 1));
+            assert_eq!(help["activeParameter"], 0);
         }
     }
 

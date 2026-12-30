@@ -298,6 +298,7 @@ impl App {
             keybinds: &self.keybinds,
             can_undo: editor.can_undo(),
             can_redo: editor.can_redo(),
+            can_format: self.holds_strudel(),
             has_selection: self
                 .focused_file_picker()
                 .map(|picker| picker.typing && picker.selection().is_some())

@@ -35,6 +35,8 @@ const RUSTEL_ONLY_HOST_NAMES: &[&str] = &[
     "scd",
     "loadSuperCollider",
     "scsynth",
+    // Continuous KabelSalat graphs
+    "kabelsalat",
     // Native broker and controller I/O. The Strudel web page that shared
     // sessions use loads `@strudel/serial`, so `serial` is not on this list.
     "mqtt",

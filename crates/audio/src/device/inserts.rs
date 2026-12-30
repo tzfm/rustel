@@ -839,6 +839,12 @@ impl LiveScalarDevice {
         }
     }
 
+    /// Connects graphs prepared from now on to the session's live inputs.
+    /// The audio thread reads the inputs without taking the producer lock.
+    pub fn set_kabel_inputs(&self, provider: Arc<KabelInputProvider>) {
+        *locked(&self.kabel_inputs) = Some(provider);
+    }
+
     /// Prepare independent native graph state for this event on the producer.
     /// Cache entries reserve processors through their whole sounding interval.
     /// Pitch changes reuse storage while overlapping voices remain independent.
@@ -864,6 +870,17 @@ impl LiveScalarDevice {
             return Ok(crate::KabelPublication::default());
         }
         let publication = crate::KabelPublication::new(self.shared.samples.clone());
+        // All voices in this window read one live input port. Resolve the
+        // host callback before taking either cache lock.
+        let provider = locked(&self.kabel_inputs).clone();
+        let inputs = provider
+            .filter(|_| {
+                events
+                    .iter()
+                    .flat_map(|event| crate::scalar::kabel_controls(&event.controls))
+                    .any(|controls| controls.program.uses_controls())
+            })
+            .map(|provide| provide());
         self.reclaim_assets();
         let mut cache = self.kabel_cache.lock().expect("producer KabelSalat cache");
         let mut program_cache = self
@@ -918,6 +935,10 @@ impl LiveScalarDevice {
                     } else {
                         let prepared = Box::new(crate::assets::PreparedKabelProgram {
                             program: *controls.program,
+                            inputs: inputs
+                                .as_ref()
+                                .filter(|_| controls.program.uses_controls())
+                                .cloned(),
                             until_frame,
                         });
                         let pointer =

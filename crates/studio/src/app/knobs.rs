@@ -101,14 +101,10 @@ impl CallParse {
             .and_then(|index| reference.entry(index))
     }
 
-    /// The documented parameter that the call's argument at `at` fills. A
-    /// function of a graph documents the node a method is called on as its
-    /// first parameter: the `0.5` of `saw(sFreq).lpf(0.5)` is the cutoff.
+    /// The documented parameter that the call's argument at `at` fills.
     fn parameter<'a>(&self, reference: &'a Reference, at: usize) -> Option<&'a Param> {
         let entry = self.entry(reference)?;
-        let on_a_node = self.scope == ReferenceScope::KabelsalatMember
-            && !entry.tags.iter().any(|tag| tag == "method");
-        entry.parameter_at(at + usize::from(on_a_node))
+        entry.parameter_at(entry.parameter_index(self.scope, at))
     }
 }
 
@@ -339,7 +335,7 @@ pub(super) fn parse_call(
     caret: usize,
     scope_at: impl FnOnce(usize) -> ReferenceScope,
 ) -> Option<CallParse> {
-    let code = code_only(source);
+    let code = super::completion::code_at(source, caret);
     let (name_range, open) = call_at(&code, caret)?;
     let scope = scope_at(name_range.start);
     let name = code[name_range].to_owned();
@@ -2449,7 +2445,7 @@ impl App {
         };
         let open = call.open;
         let source = self.editor().source();
-        let code = code_only(&source);
+        let code = super::completion::code_at(&source, open);
         let Some(cuts) = entry_cuts(&source, &code, &call.entries, at) else {
             return;
         };
@@ -3231,7 +3227,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let mut app = app_over(directory.path());
         let score = "$: note(\"c3\").K(saw(sFreq).lpf(0.66).mul(S(sine.fast(1.5)))\n\
-                     .mul(adsr(sGate, 0.01, 0.16, 0.58, 0.2)).out())\n";
+                     .mul(adsr(sGate, 0.01, 0.16, 0.58, 0.2)).out())\n\
+                     $: kabelsalat`saw(110).lpf(0.4).out()`\n";
         app.scenes.current_mut().editor = Editor::new(score).expect("score");
         app.open_knobs_panel(true);
         let mut rails = |number: &str| {
@@ -3250,6 +3247,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(rails("0.66"), [("cutoff".to_owned(), 1.0, false)]);
+        assert_eq!(rails("0.4"), [("cutoff".to_owned(), 1.0, false)]);
         let envelope = rails("0.16");
         let names: Vec<&str> = envelope.iter().map(|(name, ..)| name.as_str()).collect();
         assert_eq!(names, ["att", "dec", "sus", "rel"]);

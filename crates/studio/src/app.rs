@@ -238,6 +238,7 @@ mod vst;
 
 use bank_context::bank_machines_ranked;
 use completion::{Landing, LinkPlace, ReferenceAnchor};
+pub use completion::{reference_name_range, strudel_scope_at};
 use controllers::StickRun;
 use device_picker::{ACTIVITY_LIGHT_MILLIS, INPUT_LIGHT_PEAK};
 use editing::edits_document;
@@ -293,6 +294,9 @@ s [bd <hh oh>]*2 # bank tr909 # dec .4
 const DEFAULT_TIDAL_SCORE: &str = r#"-- Type normally. Use the Play menu to update or stop.
 d1 $ s "[bd <hh oh>]*2" # bank "tr909" # dec 0.4
 "#;
+const DEFAULT_KABELSALAT_SCORE: &str = "// Use the Transport menu to update or stop.
+sine(220).mul(sine(2).range(0, 0.1)).out()
+";
 
 #[cfg(feature = "supercollider")]
 const DEFAULT_SUPERCOLLIDER_SCORE: &str = r#"// Type normally. Use the Play menu to update or stop.
@@ -550,6 +554,7 @@ fn new_set_starter(language: Language) -> crate::scenes::Starter<'static> {
         Language::Strudel | Language::Mini => DEFAULT_STRUDEL_SCORE,
         Language::Mondo => DEFAULT_MONDO_SCORE,
         Language::Tidal => DEFAULT_TIDAL_SCORE,
+        Language::KabelSalat => DEFAULT_KABELSALAT_SCORE,
         #[cfg(feature = "supercollider")]
         Language::SuperCollider => DEFAULT_SUPERCOLLIDER_SCORE,
     };

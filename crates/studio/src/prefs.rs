@@ -245,8 +245,7 @@ pub struct StudioPrefs {
     /// `on-update` or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub syntax_check_mode: Option<String>,
-    /// The language of a new scene, by its file extension: `strudel`,
-    /// `mini`, `mondo` or `tidal`.
+    /// The language of a new scene, by its file extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_language: Option<String>,
     /// Score formatting rules editable in `studio.json` (and basic behavior

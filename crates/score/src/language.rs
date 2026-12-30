@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// The language of a score's text. The host knows it from the score's file
 /// extension: `.strudel` is Strudel, `.mini` is mini-notation, `.mondo` is
-/// Mondo and `.tidal` is Tidal.
+/// Mondo, `.tidal` is Tidal and `.kabel` is KabelSalat.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum Language {
     #[default]
@@ -18,6 +18,8 @@ pub enum Language {
     /// The whole text is one Tidal program, as if it were the body of
     /// ``tidal`...` ``.
     Tidal,
+    /// A continuous KabelSalat graph with its own clock and outputs.
+    KabelSalat,
     /// The whole text is one SuperCollider (`sclang`) program, as if it were
     /// the body of ``sc`...` ``.
     #[cfg(feature = "supercollider")]
@@ -26,16 +28,13 @@ pub enum Language {
 
 impl Language {
     /// Every language, in the order a host offers them.
-    #[cfg(not(feature = "supercollider"))]
-    pub const ALL: [Self; 4] = [Self::Strudel, Self::Mondo, Self::Tidal, Self::Mini];
-
-    /// Every language, in the order a host offers them.
-    #[cfg(feature = "supercollider")]
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5 + cfg!(feature = "supercollider") as usize] = [
         Self::Strudel,
         Self::Mondo,
         Self::Tidal,
         Self::Mini,
+        Self::KabelSalat,
+        #[cfg(feature = "supercollider")]
         Self::SuperCollider,
     ];
 
@@ -43,21 +42,29 @@ impl Language {
     /// or `None` for a file with another extension.
     pub fn of_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?;
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|language| extension.eq_ignore_ascii_case(language.extension()))
+        Self::ALL.iter().copied().find(|language| {
+            language
+                .extensions()
+                .iter()
+                .any(|ext| extension.eq_ignore_ascii_case(ext))
+        })
     }
 
     /// The file extension of a score in this language, without the dot.
     pub fn extension(self) -> &'static str {
+        self.extensions()[0]
+    }
+
+    /// File names accepted on input, with the extension for new scores first.
+    pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Strudel => "strudel",
-            Self::Mini => "mini",
-            Self::Mondo => "mondo",
-            Self::Tidal => "tidal",
+            Self::Strudel => &["strudel"],
+            Self::Mini => &["mini"],
+            Self::Mondo => &["mondo"],
+            Self::Tidal => &["tidal"],
+            Self::KabelSalat => &["kabel", "kabelsalat"],
             #[cfg(feature = "supercollider")]
-            Self::SuperCollider => "scd",
+            Self::SuperCollider => &["scd"],
         }
     }
 
@@ -68,6 +75,7 @@ impl Language {
             Self::Mini => "Mini",
             Self::Mondo => "Mondo",
             Self::Tidal => "Tidal",
+            Self::KabelSalat => "KabelSalat",
             #[cfg(feature = "supercollider")]
             Self::SuperCollider => "SuperCollider",
         }
@@ -81,6 +89,7 @@ impl Language {
             Self::Mini => format!("s(`\n{}\n`)", template_body(source)),
             Self::Mondo => tagged_or_call("mondo", source),
             Self::Tidal => tagged_or_call("tidal", source),
+            Self::KabelSalat => tagged_or_call("kabelsalat", source),
             #[cfg(feature = "supercollider")]
             Self::SuperCollider => tagged_or_call("supercollider", source),
         }
@@ -88,7 +97,7 @@ impl Language {
 }
 
 /// A language by the name of its extension: `strudel`, `mini`, `mondo`,
-/// `tidal`, or (with the `supercollider` feature) `scd`.
+/// `tidal`, `kabel` (also `kabelsalat`), or (with the `supercollider` feature) `scd`.
 impl std::str::FromStr for Language {
     type Err = String;
 
@@ -96,7 +105,7 @@ impl std::str::FromStr for Language {
         Self::ALL
             .iter()
             .copied()
-            .find(|language| language.extension() == name)
+            .find(|language| language.extensions().contains(&name))
             .ok_or_else(|| {
                 let names: Vec<_> = Self::ALL
                     .iter()
@@ -162,6 +171,8 @@ mod tests {
     #[test]
     fn a_language_parses_from_its_extension() {
         assert_eq!("mini".parse(), Ok(Language::Mini));
+        assert_eq!("kabel".parse(), Ok(Language::KabelSalat));
+        assert_eq!("kabelsalat".parse(), Ok(Language::KabelSalat));
         assert!("js".parse::<Language>().is_err());
     }
 
@@ -187,6 +198,12 @@ mod tests {
             Language::of_path(Path::new("Beat.STRUDEL")),
             Some(Language::Strudel)
         );
+        for path in ["voice.KABEL", "voice.kabelsalat"] {
+            assert_eq!(
+                Language::of_path(Path::new(path)),
+                Some(Language::KabelSalat)
+            );
+        }
         assert_eq!(Language::of_path(Path::new("beat.js")), None);
     }
 

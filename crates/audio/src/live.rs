@@ -2794,6 +2794,7 @@ mod kabel_program_lifetime_tests {
     fn publish(channel: &SampleChannel, code: Program, until_frame: u64) {
         let pointer = Box::into_raw(Box::new(PreparedKabelProgram {
             program: code,
+            inputs: None,
             until_frame,
         }));
         assert!(
@@ -2944,6 +2945,7 @@ mod kabel_program_lifetime_tests {
         for _ in 0..channel.program_returns.capacity() {
             let entry = Box::new(PreparedKabelProgram {
                 program: code,
+                inputs: None,
                 until_frame: 0,
             });
             assert!(

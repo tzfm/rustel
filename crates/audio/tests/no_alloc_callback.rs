@@ -1416,6 +1416,7 @@ fn live_ring_preserves_the_complete_oscillator_control_bundle() {
     let ring = Ring::new(2);
     let controls = OscillatorControls {
         kabel: None,
+        kabel_continuation: None,
         limit: None,
         live_controls: [0; 4],
         group: None,
@@ -2223,18 +2224,25 @@ fn kabel_delivery_render_and_delay_reset_have_no_callback_allocation() {
     ));
     let mut backend = ScalarBackend::prepared(48_000, 2).unwrap();
     let controls = OscillatorControls {
+        kabel_continuation: std::num::NonZeroU64::new(1),
         kabel: Some(rustel_audio::KabelControls {
             program: std::sync::Arc::new(program),
             start_secs: 0.0,
-            gate_end_secs: 0.001,
-            end_secs: 0.01,
+            gate_end_secs: 128.0 / 48_000.0,
+            end_secs: 128.0 / 48_000.0,
         }),
         ..OscillatorControls::default()
     };
     backend.prepare_kabel(&controls).unwrap();
-    let event = OnsetEvent::new(0, 440.0, 0.5, 0.001)
+    let event = OnsetEvent::new(0, 440.0, 0.5, 128.0 / 48_000.0)
         .with_controls(controls)
         .into_prepared();
+    let mut next = event;
+    next.onset_frame = 128;
+    let graph = next.controls.kabel.as_mut().expect("graph onset");
+    graph.start_secs = graph.end_secs;
+    graph.gate_end_secs *= 2.0;
+    graph.end_secs *= 2.0;
     let mut output = [0.0f32; 256];
     let mut heard = false;
     let before = Violations::capture();
@@ -2243,6 +2251,8 @@ fn kabel_delivery_render_and_delay_reset_have_no_callback_allocation() {
         assert!(backend.try_note_prepared(event));
         backend.process_block(&mut output, 128);
         heard |= output.iter().any(|sample| sample.abs() > 1e-6);
+        assert!(backend.try_note_prepared(next));
+        backend.process_block(&mut output, 128);
         backend.reset_at(0);
         assert!(backend.try_note_prepared(event));
         for _ in 0..8 {
