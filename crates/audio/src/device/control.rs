@@ -1273,7 +1273,9 @@ impl LiveScalarDevice {
 
     /// False is back-pressure: the producer must retain and retry this event.
     pub fn push(&self, event: impl Into<crate::QueuedAudioEvent>) -> bool {
-        self.shared.ring.push_queued(event.into())
+        let event = event.into();
+        let identity = self.ir_identity(&event);
+        self.shared.ring.push_with_ir(event, identity)
     }
 
     /// Producer endpoint for finite prefill-window host-copy confirmations.

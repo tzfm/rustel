@@ -943,7 +943,10 @@ impl InstrumentOutputs {
             // from note to note, so the part the room holds takes them, also the
             // ramp of a note with no send.
             let input = [entering(*left * level), entering(*right * level)];
-            match room.as_deref_mut().filter(|room| room.reverb.is_some()) {
+            match room
+                .as_deref_mut()
+                .filter(|room| room.reverb.is_some() || room.custom.active())
+            {
                 Some(room) => {
                     room.reverb_send[0][i] += input[0] * reverb_wet;
                     room.reverb_send[1][i] += input[1] * reverb_wet;
@@ -1043,6 +1046,7 @@ impl ChainRoom {
             chain,
             serial,
             returned: ChainRoomReturn::Merged,
+            custom: Default::default(),
             reverb,
             reverb_send: [[0.0; crate::reverb::REVERB_BLOCK]; 2],
             delay: delay.map(OrbitDelay::line),
@@ -1101,7 +1105,8 @@ impl ChainRoom {
     /// Whether the room can still give a sample other than zero with no
     /// more sends: its reverb rings, or its delay line holds energy.
     pub(super) fn rings(&self) -> bool {
-        self.reverb.as_ref().is_some_and(|reverb| reverb.rings())
+        self.custom.rings()
+            || self.reverb.as_ref().is_some_and(|reverb| reverb.rings())
             || self.delay.as_ref().is_some_and(OrbitDelay::rings)
     }
 
@@ -1127,6 +1132,7 @@ impl ChainRoom {
         block: &mut [[f32; crate::reverb::REVERB_BLOCK]; 2],
         frames: usize,
         sample_rate: u32,
+        pool: &mut crate::live_ir::IrPool,
     ) {
         let [left, right] = block;
         let (left, right) = (&mut left[..frames], &mut right[..frames]);
@@ -1154,10 +1160,13 @@ impl ChainRoom {
                 }
             }
         }
-        if let Some(reverb) = self.reverb.as_deref_mut() {
-            let [send_left, send_right] = &self.reverb_send;
-            reverb.process_block(&send_left[..frames], &send_right[..frames], left, right);
-        }
+        self.custom.process(
+            pool,
+            self.reverb.as_deref_mut(),
+            &self.reverb_send,
+            left,
+            right,
+        );
     }
 
     /// Drops the tails of the room, as a reset of the clock drops those of
@@ -1598,6 +1607,7 @@ impl ScalarBackend {
                 continue;
             }
             if let Some(mut room) = self.chain_rooms[bus].take() {
+                room.custom.reset(&mut self.ir_pool);
                 room.returned = ChainRoomReturn::Released;
                 self.retired_chain_rooms.push(room);
             }

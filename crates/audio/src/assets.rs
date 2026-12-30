@@ -43,9 +43,9 @@ unsafe impl Send for ReturnedSample {}
 #[cfg(any(feature = "device-audio", test))]
 const ASSET_RING_CAPACITY: usize = 64;
 
-/// Minimal SPSC ring of `Copy` payloads. Same discipline as the event ring:
-/// the producer owns `tail`, the consumer owns `head`, slots are plain data.
-pub(crate) struct AssetRing<T: Copy> {
+/// The producer owns `tail`, the consumer owns `head`. A pop takes the
+/// whole value, leaving an empty slot for the producer to reuse.
+pub(crate) struct AssetRing<T> {
     slots: Vec<std::cell::UnsafeCell<Option<T>>>,
     head: AtomicUsize,
     tail: AtomicUsize,
@@ -54,10 +54,9 @@ pub(crate) struct AssetRing<T: Copy> {
 // SAFETY: single-producer/single-consumer by construction (the device holds
 // the producer side, the callback the consumer side); each slot is touched
 // by exactly one side at a time via the head/tail handshake.
-unsafe impl<T: Copy + Send> Send for AssetRing<T> {}
-unsafe impl<T: Copy + Send> Sync for AssetRing<T> {}
+unsafe impl<T: Send> Sync for AssetRing<T> {}
 
-impl<T: Copy> AssetRing<T> {
+impl<T> AssetRing<T> {
     #[cfg(any(feature = "device-audio", test))]
     pub fn new() -> Self {
         Self::with_capacity(ASSET_RING_CAPACITY)
@@ -342,6 +341,10 @@ impl Drop for KabelRetirement<'_> {
 pub(crate) struct SampleChannel {
     pub installs: AssetRing<SampleInstall>,
     pub returns: AssetRing<ReturnedSample>,
+    pub ir_installs: AssetRing<crate::live_ir::PreparedIr>,
+    pub ir_returns: AssetRing<crate::live_ir::PreparedIr>,
+    pub ir_pressure: std::sync::atomic::AtomicBool,
+    pub ir_selections: AssetRing<crate::LiveIrSelection>,
     pub reverb_installs: AssetRing<ReverbInstall>,
     pub reverb_returns: AssetRing<ReturnedReverb>,
     pub fx_reverb_installs: AssetRing<FxReverbInstall>,
@@ -395,6 +398,10 @@ impl SampleChannel {
         Self {
             installs: AssetRing::new(),
             returns: AssetRing::new(),
+            ir_installs: AssetRing::with_capacity(crate::live_ir::ROOM_LIMIT),
+            ir_returns: AssetRing::with_capacity(crate::live_ir::ROOM_LIMIT),
+            ir_pressure: std::sync::atomic::AtomicBool::new(false),
+            ir_selections: AssetRing::new(),
             reverb_installs: AssetRing::new(),
             reverb_returns: AssetRing::new(),
             fx_reverb_installs: AssetRing::new(),
@@ -582,6 +589,19 @@ mod tests {
         }
         assert_eq!(ring.pop(), None);
         assert_eq!(ring.len(), 0);
+    }
+
+    #[test]
+    fn an_owned_asset_returns_once_or_stays_for_shutdown() {
+        let ring = AssetRing::with_capacity(1);
+        let body = std::sync::Arc::new(1);
+        ring.push(body.clone()).unwrap();
+        let refused = ring.push(body.clone()).unwrap_err();
+        assert_eq!(std::sync::Arc::strong_count(&body), 3);
+        drop(ring.pop().unwrap());
+        ring.push(refused).unwrap();
+        drop(ring);
+        assert_eq!(std::sync::Arc::strong_count(&body), 1);
     }
 
     #[test]

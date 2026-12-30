@@ -2,7 +2,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::{AudioBackend, DspDispatch, OnsetEvent, QueuedAudioEvent, Ring, ScalarBackend};
+use crate::ring::RingEvent;
+use crate::{AudioBackend, DspDispatch, OnsetEvent, Ring, ScalarBackend};
 
 /// What a published cutover asked the consumer to do to what is sounding
 /// under it - the newest generation's silence contract.
@@ -135,7 +136,7 @@ enum StopRamp {
 /// object reaches a real-time thread.
 pub struct LiveScalarBackend {
     scalar: ScalarBackend,
-    held: Option<QueuedAudioEvent<crate::CompactKabelControls>>,
+    held: Option<RingEvent>,
     generation: u64,
     sample_rate: u32,
     /// The phase of a stop, or `Running` while there is none.
@@ -192,7 +193,7 @@ impl LiveScalarBackend {
         );
         for offset in 0..admitted {
             let Some(event) = ring.pop() else { break };
-            if self.scalar.try_note_prepared_with_confirmation(
+            if self.scalar.try_note_prepared(
                 OnsetEvent::new(
                     start_frame.saturating_add(offset as u64),
                     event.freq_hz,
@@ -205,8 +206,6 @@ impl LiveScalarBackend {
                 .with_optional_wavetable(event.wavetable)
                 .with_optional_synth(event.synth)
                 .with_cut(event.cut),
-                None,
-                None,
             ) {
                 report.accepted += 1;
             } else {
@@ -553,8 +552,8 @@ impl LiveScalarBackend {
             return;
         };
         self.scalar.begin_kabel_program_retirement();
-        if let Some(event) = &self.held {
-            for controls in crate::scalar::kabel_controls(&event.controls) {
+        if let Some(queued) = &self.held {
+            for controls in crate::scalar::kabel_controls(&queued.event.controls) {
                 self.scalar.protect_kabel_program(controls.program);
             }
         }
@@ -787,6 +786,7 @@ impl LiveScalarBackend {
         // IR synthesis must never run inside the audio callback; the device
         // producer generates and ships through the reverb install ring.
         scalar.forbid_inline_reverb();
+        scalar.ir_pool.prepare();
         Ok(Self {
             scalar,
             held: None,
@@ -924,7 +924,7 @@ impl LiveScalarBackend {
         output: &mut [f32],
         frames: usize,
         start_frame: u64,
-        events: impl Iterator<Item = QueuedAudioEvent<crate::CompactKabelControls>>,
+        events: impl Iterator<Item = RingEvent>,
         flip: LiveFlipAtomics<'_>,
         is_stopped: bool,
         assets: Option<&crate::assets::SampleChannel>,
@@ -1099,7 +1099,8 @@ impl LiveScalarBackend {
 
         let end_frame = start_frame.saturating_add(frames as u64);
         let mut report = LiveBlockReport::default();
-        for mut event in self.held.take().into_iter().chain(events) {
+        for mut queued in self.held.take().into_iter().chain(events) {
+            let event = &mut queued.event;
             // Reload can occur while this block is being assembled. Consult
             // the atomic for every event, so old events queued ahead of a new
             // generation cannot block or enter the new backend.
@@ -1146,7 +1147,7 @@ impl LiveScalarBackend {
                 report.stale += 1;
                 #[cfg(feature = "device-audio")]
                 if let (Some(consumer), Some(tag)) =
-                    (&mut self.scalar.confirmations, event.confirmation)
+                    (&mut self.scalar.confirmations, queued.confirmation)
                 {
                     consumer.superseded(tag);
                 }
@@ -1166,7 +1167,7 @@ impl LiveScalarBackend {
                 report.stale += 1;
                 #[cfg(feature = "device-audio")]
                 if let (Some(consumer), Some(tag)) =
-                    (&mut self.scalar.confirmations, event.confirmation)
+                    (&mut self.scalar.confirmations, queued.confirmation)
                 {
                     consumer.superseded(tag);
                 }
@@ -1179,7 +1180,7 @@ impl LiveScalarBackend {
                 report.stale += 1;
                 #[cfg(feature = "device-audio")]
                 if let (Some(consumer), Some(tag)) =
-                    (&mut self.scalar.confirmations, event.confirmation)
+                    (&mut self.scalar.confirmations, queued.confirmation)
                 {
                     consumer.superseded(tag);
                 }
@@ -1194,7 +1195,7 @@ impl LiveScalarBackend {
             // older graph has started within one frame of it.
             let early_graph = matches!(event.synth, Some(crate::backend::SynthSource::Sbd { .. }));
             if !event.controls.piano
-                && (self.scalar.kept_onset_stands_for(&event)
+                && (self.scalar.kept_onset_stands_for(event)
                     || (early_graph
                         && event.generation != self.generation
                         && self.scalar.started_graph_plays(musical, event.generation)))
@@ -1202,7 +1203,7 @@ impl LiveScalarBackend {
                 report.stale += 1;
                 #[cfg(feature = "device-audio")]
                 if let (Some(consumer), Some(tag)) =
-                    (&mut self.scalar.confirmations, event.confirmation)
+                    (&mut self.scalar.confirmations, queued.confirmation)
                 {
                     consumer.superseded(tag);
                 }
@@ -1220,7 +1221,7 @@ impl LiveScalarBackend {
                 let landing = floor.saturating_add(u64::from(restart_lead));
                 if musical < landing {
                     let lead = u64::from(event.controls.lead);
-                    event.event.target_frame = landing.saturating_sub(lead).max(floor);
+                    event.target_frame = landing.saturating_sub(lead).max(floor);
                 }
             }
             // Arm the sidechain at FIRST SIGHT of the event, at schedule
@@ -1245,7 +1246,7 @@ impl LiveScalarBackend {
             // 2 s covers every device's lead plus the producer horizon.
             let admit_horizon = end_frame.saturating_add(u64::from(self.sample_rate) * 2);
             if event.target_frame >= admit_horizon {
-                self.held = Some(event);
+                self.held = Some(queued);
                 break;
             }
             if event.target_frame < start_frame {
@@ -1267,8 +1268,8 @@ impl LiveScalarBackend {
             .with_cut(event.cut);
             if self.scalar.try_note_prepared_with_confirmation(
                 onset,
-                event.confirmation,
-                event.expected_sample_identity,
+                queued.confirmation,
+                queued.identities,
             ) {
                 // An insert that renders ahead of the callback has the
                 // frame of this onset ready before the callback asks for
@@ -1312,8 +1313,12 @@ impl LiveScalarBackend {
         // inserts after the event ring, so each onset finds its insert.
         if let Some(assets) = assets {
             self.drain_insert_installs(assets);
+            self.scalar.ir_pool.receive(assets);
         }
         self.scalar.process_block(output, frames);
+        if let Some(assets) = assets {
+            self.scalar.ir_pool.finish(assets);
+        }
         report
     }
 
@@ -2244,6 +2249,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn held_body_identities_survive_ring_slot_reuse() {
+        let ring = Ring::new(1);
+        let words = Words::new();
+        let mut live = LiveScalarBackend::new(48_000, 8).unwrap();
+        let mut output = [0.0; BLOCK * 2];
+        let target = 2 * 48_000 + BLOCK as u64;
+        let mut queued = crate::QueuedAudioEvent::from(note(1, 1, target));
+        queued.expected_sample_identity = Some(u64::MAX);
+        assert!(ring.push_with_ir(queued, u64::MAX - 1));
+
+        let mut render = |live: &mut LiveScalarBackend, start| {
+            live.process_block_with(
+                &mut output,
+                BLOCK,
+                start,
+                &ring,
+                words.flip(),
+                &words.stopped,
+            )
+        };
+        assert_eq!(render(&mut live, 0).accepted, 0);
+        assert!(ring.push(note(2, 1, target)));
+        let held = live
+            .held
+            .as_ref()
+            .expect("first note beyond the admission horizon");
+        assert_eq!(held.event.onset_id, 1);
+        assert_eq!(held.identities.source.unwrap().get(), u64::MAX);
+        assert_eq!(held.identities.ir, u64::MAX - 1);
+        assert_eq!(render(&mut live, BLOCK as u64).accepted, 2);
+        assert!(ring.is_empty());
+    }
+
     fn sbd(onset_id: u64, generation: u64, target_frame: u64) -> crate::AudioEvent {
         crate::AudioEvent {
             freq_hz: 55.0,
@@ -2755,7 +2794,7 @@ mod kabel_program_lifetime_tests {
         KabelInstall, KabelPublication, PreparedKabelProgram, ProgramInstall, ReturnedProgram,
         SampleChannel,
     };
-    use crate::{AudioEvent, CompactKabelControls, KabelControls, OscillatorControls};
+    use crate::{AudioEvent, KabelControls, OscillatorControls};
     use rustel_kabel::{Graph, Program, ProgramId};
     use std::sync::Arc;
 
@@ -2855,7 +2894,7 @@ mod kabel_program_lifetime_tests {
         live.drain_reverb_installs(&channel);
         assert!(score.push(event(codes[0])));
         assert!(immediate.push(event(codes[1])));
-        live.held = Some(event(codes[2]).map_kabel(CompactKabelControls::from).into());
+        live.held = Some(RingEvent::new(event(codes[2]).into(), 0));
         assert!(
             live.scalar.try_note_prepared(
                 OnsetEvent::new(100, 220.0, 0.5, 1.0)
@@ -2893,7 +2932,7 @@ mod kabel_program_lifetime_tests {
                 0 => assert!(score.push(event(code))),
                 1 => assert!(immediate.push(event(code))),
                 2 => {
-                    live.held = Some(event(code).map_kabel(CompactKabelControls::from).into());
+                    live.held = Some(RingEvent::new(event(code).into(), 0));
                 }
                 _ => assert!(
                     live.scalar.try_note_prepared(

@@ -16,6 +16,7 @@ use crate::backend::{
     PhaserControls, PitchEnvControls, ShapeControls, TremoloControls, VibratoControls,
     VowelControls, Waveform,
 };
+use crate::ring::BodyIdentities;
 use crate::sample::{
     DecodedSample, SampleBank, SampleId, SampleResamplingMode, bundled_sample, stop_secs_for,
 };
@@ -151,6 +152,7 @@ pub(crate) struct ChainRoom {
     /// The number the producer gave the box: see [`Self::serial`].
     serial: u64,
     returned: ChainRoomReturn,
+    custom: crate::live_ir::LiveRoom,
     reverb: Option<Box<crate::reverb::OrbitReverb>>,
     /// The reverb sends of the notes, for the sub-block in hand.
     reverb_send: [[f32; crate::reverb::REVERB_BLOCK]; 2],
@@ -1357,7 +1359,7 @@ struct PendingEvents {
 struct PendingEventSlot {
     event: Option<OnsetEvent<CompactKabelControls>>,
     confirmation: Option<crate::confirmation::ConfirmationOnset>,
-    expected_sample_identity: Option<u64>,
+    identities: BodyIdentities,
     next_free: Option<usize>,
 }
 
@@ -1917,6 +1919,8 @@ pub struct ScalarBackend {
     /// hold point it contains, so order and timing match the live path.
     pending_ducks: Vec<PendingDuck>,
     orbit_reverbs: Vec<Option<Box<crate::reverb::OrbitReverb>>>,
+    pub(crate) ir_pool: crate::live_ir::IrPool,
+    custom_rooms: [crate::live_ir::LiveRoom; MAX_ORBITS],
     /// The responses an offline render made for its orbit reverbs.
     inline_responses: InlineResponses,
     /// The room of the chain of each bus: see [`ChainRoom`].
@@ -2441,7 +2445,10 @@ impl ScalarBackend {
             active_orbit_reverbs: u64::try_from(
                 self.orbit_reverbs
                     .iter()
-                    .filter(|reverb| reverb.is_some())
+                    .enumerate()
+                    .filter(|(orbit, reverb)| {
+                        reverb.is_some() || self.custom_rooms[*orbit].active()
+                    })
                     .count(),
             )
             .unwrap_or(u64::MAX),
@@ -2549,6 +2556,7 @@ impl ScalarBackend {
         self.pending_ducks.clear();
         let live = self.mode == RenderMode::Live;
         for (orbit, slot) in self.orbit_reverbs.iter_mut().enumerate() {
+            self.custom_rooms[orbit].reset(&mut self.ir_pool);
             if let Some(reverb) = slot {
                 reverb.reset();
                 if live {
@@ -2625,6 +2633,7 @@ impl ScalarBackend {
         }
         // The rooms of the chains drop their tails as the orbits do.
         for room in self.chain_rooms.iter_mut().flatten() {
+            room.custom.reset(&mut self.ir_pool);
             room.reset();
         }
         self.frame = frame;

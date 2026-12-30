@@ -927,14 +927,14 @@ impl PendingEvents {
     }
 
     pub(super) fn push(&mut self, event: OnsetEvent<CompactKabelControls>) {
-        self.push_with_confirmation(event, None, None);
+        self.push_with_confirmation(event, None, BodyIdentities::default());
     }
 
     fn push_with_confirmation(
         &mut self,
         event: OnsetEvent<CompactKabelControls>,
         confirmation: Option<crate::confirmation::ConfirmationOnset>,
-        expected_sample_identity: Option<u64>,
+        identities: BodyIdentities,
     ) {
         let onset = event.onset_frame;
         self.min_onset = Some(self.min_onset.map_or(onset, |min| min.min(onset)));
@@ -946,7 +946,7 @@ impl PendingEvents {
                 self.slots[index] = PendingEventSlot {
                     event: Some(event),
                     confirmation,
-                    expected_sample_identity,
+                    identities,
                     next_free: None,
                 };
                 index
@@ -956,7 +956,7 @@ impl PendingEvents {
                 self.slots.push(PendingEventSlot {
                     event: Some(event),
                     confirmation,
-                    expected_sample_identity,
+                    identities,
                     next_free: None,
                 });
                 index
@@ -970,7 +970,7 @@ impl PendingEvents {
     /// simultaneous onsets retain trigger order even after many removals.
     #[cfg(test)]
     fn retain(&mut self, mut keep: impl FnMut(&OnsetEvent<CompactKabelControls>) -> bool) {
-        self.retain_with_confirmation(|event, _, _| keep(event));
+        self.retain_with_confirmation(|event, _, _, _| keep(event));
     }
 
     pub(super) fn retain_with_confirmation(
@@ -979,6 +979,7 @@ impl PendingEvents {
             &OnsetEvent<CompactKabelControls>,
             Option<crate::confirmation::ConfirmationOnset>,
             Option<u64>,
+            u64,
         ) -> bool,
     ) {
         let mut write = 0;
@@ -991,10 +992,12 @@ impl PendingEvents {
                 .event
                 .as_ref()
                 .expect("pending order may only contain occupied slots");
+            let identities = self.slots[index].identities;
             let keep_event = keep(
                 event,
                 self.slots[index].confirmation,
-                self.slots[index].expected_sample_identity,
+                identities.source.map(std::num::NonZeroU64::get),
+                identities.ir,
             );
             if keep_event {
                 let onset = event.onset_frame;
@@ -1006,7 +1009,7 @@ impl PendingEvents {
             } else {
                 self.slots[index].event = None;
                 self.slots[index].confirmation = None;
-                self.slots[index].expected_sample_identity = None;
+                self.slots[index].identities = BodyIdentities::default();
                 self.slots[index].next_free = self.free;
                 self.free = Some(index);
             }
@@ -1342,7 +1345,7 @@ impl ScalarBackend {
     /// Submit only if the preallocated real-time capacity is sufficient.
     /// Returns false rather than allocating inside the callback.
     pub fn try_note_prepared(&mut self, event: OnsetEvent<CompactKabelControls>) -> bool {
-        self.try_note_prepared_with_confirmation(event, None, None)
+        self.try_note_prepared_with_confirmation(event, None, BodyIdentities::default())
     }
 
     pub(super) fn queue_choke<K>(&mut self, event: OnsetEvent<K>) -> bool {
@@ -1371,7 +1374,7 @@ impl ScalarBackend {
         &mut self,
         event: OnsetEvent<CompactKabelControls>,
         confirmation: Option<crate::confirmation::ConfirmationOnset>,
-        expected_sample_identity: Option<u64>,
+        identities: BodyIdentities,
     ) -> bool {
         if event.controls.choke_only {
             return self.queue_choke(event);
@@ -1421,7 +1424,7 @@ impl ScalarBackend {
             consumer.admission(tag, musical, event.generation, true);
         }
         self.pending
-            .push_with_confirmation(event, confirmation, expected_sample_identity);
+            .push_with_confirmation(event, confirmation, identities);
         true
     }
 
@@ -1726,7 +1729,7 @@ impl ScalarBackend {
         #[cfg(feature = "device-audio")]
         let confirmations = &mut self.confirmations;
         self.pending
-            .retain_with_confirmation(|event, confirmation, _| {
+            .retain_with_confirmation(|event, confirmation, _, _| {
                 let keep = !retires(event);
                 #[cfg(feature = "device-audio")]
                 if !keep && let (Some(consumer), Some(tag)) = (&mut *confirmations, confirmation) {
@@ -2676,11 +2679,29 @@ mod tests {
     }
 
     mod pending_event_tests {
-        use super::PendingEvents;
+        use super::{BodyIdentities, PendingEvents};
         use crate::backend::OnsetEvent;
 
         fn event(onset_frame: u64) -> OnsetEvent<crate::CompactKabelControls> {
             OnsetEvent::new(onset_frame, onset_frame as f32, 1.0, 0.1)
+        }
+
+        #[test]
+        fn recycled_pending_slots_replace_both_body_identities() {
+            let mut pending = PendingEvents::with_capacity(1);
+            for (source, ir) in [(1, u64::MAX), (u64::MAX, 0), (0, 1), (0, 0)] {
+                let identities = BodyIdentities {
+                    source: std::num::NonZeroU64::new(source),
+                    ir,
+                };
+                pending.push_with_confirmation(event(0), None, identities);
+                let mut seen = None;
+                pending.retain_with_confirmation(|_, _, sample, room| {
+                    seen = Some((sample, room));
+                    false
+                });
+                assert_eq!(seen, Some(((source != 0).then_some(source), ir)));
+            }
         }
 
         #[test]

@@ -252,6 +252,37 @@ pub struct DecodedSample {
     pcm: Arc<[f32]>,
 }
 
+/// A producer can borrow installed PCM for an IR job without retaining a
+/// second owner of each sound after the callback gives the bank back.
+#[cfg(feature = "device-audio")]
+pub(crate) struct SampleRef {
+    identity: u64,
+    sample_rate: u32,
+    channels: u16,
+    pcm: std::sync::Weak<[f32]>,
+}
+
+#[cfg(feature = "device-audio")]
+impl SampleRef {
+    pub fn new(sample: &DecodedSample) -> Self {
+        Self {
+            identity: sample.identity,
+            sample_rate: sample.sample_rate,
+            channels: sample.channels,
+            pcm: Arc::downgrade(&sample.pcm),
+        }
+    }
+
+    pub fn get(&self) -> Option<DecodedSample> {
+        Some(DecodedSample {
+            identity: self.identity,
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            pcm: self.pcm.upgrade()?,
+        })
+    }
+}
+
 // The identity is ephemeral ownership evidence, not musical content, a
 // diagnostic identifier, or part of any existing content comparison.
 impl PartialEq for DecodedSample {

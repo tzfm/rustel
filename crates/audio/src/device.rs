@@ -10,6 +10,7 @@
 mod callback;
 mod control;
 mod inserts;
+mod ir;
 mod stream;
 
 use callback::flag_stream_failure;
@@ -124,8 +125,8 @@ pub const SILENT_OUTPUT_NAME: &str = "silent";
 const INPUT_RETRY_BASE: Duration = Duration::from_millis(500);
 const INPUT_RETRY_MAX_SHIFT: u64 = 5;
 
-/// Coalesces one producer turn's shared-orbit reverb requests. The final
-/// scheduled parameters for each orbit are prepared once per turn.
+/// Coalesces generated rooms per turn. Each distinct custom response is
+/// staged independently for selection at its onset.
 pub struct LiveReverbBatch {
     publication: Option<crate::KabelPublication>,
     requested: [Option<crate::reverb::ReverbParams>; crate::scalar::MAX_ORBITS],
@@ -255,6 +256,7 @@ pub struct LiveScalarDevice {
     /// A mutex only because the producer closures hold `&self`; the audio
     /// thread never touches it.
     reverb_cache: std::sync::Mutex<Vec<Option<(crate::reverb::ReverbParams, usize)>>>,
+    ir: std::sync::Mutex<ir::IrProducer>,
     /// The impulse responses of the orbit reverbs, oldest use first. An
     /// orbit that changes its room back, or takes the room of another orbit,
     /// shares the response instead of making it again: that takes tens of
