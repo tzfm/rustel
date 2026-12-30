@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Drag tabs and pane titles to place scores. Press Ctrl+F10 to arrange panes or use View > Resize pane.
+- Host, join or leave a shared session from File > Collab. These commands moved from Scene.
 
 ## v0.1.14
 

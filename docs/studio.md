@@ -1463,12 +1463,12 @@ together, each on their own computer. Shared sessions run on
 Studio joins a session as one more person, so nobody needs the Flok page
 open, and anyone can still join from it.
 
-To start a session of your own, pick Scene ▸ Collab ▸ Host…. Studio makes a
+To start a session of your own, pick File ▸ Collab ▸ Host…. Studio makes a
 new session, asks for your name and joins it. Send the others its link, such
 as `https://flok.cc/s/rustel-3f9a1c2b`. Studio copies the link once the
 session is up.
 
-To join someone's session, pick Scene ▸ Collab ▸ Join… and type the
+To join someone's session, pick File ▸ Collab ▸ Join… and type the
 session's name or paste its link, or start Studio with it:
 
 ```sh
@@ -1576,7 +1576,7 @@ pane each one is in, and a live scrolling activity feed of joins, leaves,
 and evaluations. Toggle it from View ▸ Collab panel, click `×`, or press
 Esc while it is focused.
 
-To leave a session, pick Leave session in the Collab panel or Scene ▸ Collab
+To leave a session, pick Leave session in the Collab panel or File ▸ Collab
 ▸ Leave. Both ask first. Leaving stops the sound, cancels any pending play
 requests for the session, and keeps the set open as a set of your own: its
 scores now play with your own permissions, so read them before you play them.
