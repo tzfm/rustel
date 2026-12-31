@@ -927,7 +927,13 @@ impl LiveFileProducer {
             // converts ready. An uncached file arrives later: the producer
             // never waits on a network.
             if let Some(source) = self.score_watch.take_changed_source() {
-                session.warm_sounds_in_source(&self.score_watch.language().as_strudel(&source));
+                let text = self.score_watch.language().as_strudel(&source);
+                session.warm_sounds_in_source(&text);
+                if let Some(library) = session.sample_library() {
+                    for impulse in crate::lint::NamedSound::live_impulses(&text) {
+                        library.readiness_at(&impulse.name, impulse.n, 36.0);
+                    }
+                }
                 // A save back to the delivered text reaches no door of the
                 // session. The edit that waits for its plugin copies does not
                 // go in play, so its wait and its plan end here.
@@ -2902,15 +2908,23 @@ impl LiveFileProducer {
 
     /// Decoded samples still needed by events waiting for ring space.
     pub fn pending_sample_ids(&self) -> impl Iterator<Item = SampleId> + '_ {
-        self.pending.iter().filter_map(|queued| {
+        self.pending.iter().flat_map(|queued| {
             let event = &queued.event;
-            if event.synth.is_some() {
-                return None;
-            }
-            event
-                .wavetable
-                .map(|table| table.table)
-                .or_else(|| event.sample.map(|sample| sample.sample))
+            let source = if event.synth.is_some() {
+                None
+            } else {
+                event
+                    .wavetable
+                    .map(|table| table.table)
+                    .or_else(|| event.sample.map(|sample| sample.sample))
+            };
+            let impulse = event
+                .controls
+                .reverb
+                .filter(|room| room.wet > 0.0)
+                .and_then(|room| room.ir)
+                .map(|ir| ir.sample);
+            source.into_iter().chain(impulse)
         })
     }
 }
@@ -4309,14 +4323,31 @@ mod tests {
             producer.pending.push_back(queued);
         }
 
+        let mut synth = queued_at(48_000);
+        synth.event.generation = session.generation();
+        synth.event.synth = Some(rustel_audio::SynthSource::Bus { bus: 1 });
+        let impulse = SampleId(7);
+        synth.event.controls.reverb = Some(rustel_audio::ReverbControls {
+            wet: 1.0,
+            size_secs: 1.0,
+            fade_secs: 0.1,
+            lp_start_hz: 15_000.0,
+            lp_end_hz: 1_000.0,
+            ir: Some(rustel_audio::reverb::IrParams {
+                sample: impulse,
+                speed: 1.0,
+                begin: 0.0,
+            }),
+        });
+        producer.pending.push_back(synth);
         let first = producer
             .step_unwatched_with_clock(&mut session, || 0.0, 48_000, |_| false)
             .expect("backpressured batch");
         assert!(first.backpressured, "{first:?}");
-        assert_eq!(first.pending, samples.len());
+        assert_eq!(first.pending, samples.len() + 1);
         assert_eq!(first.pushed, 0);
         let pending = producer.pending_sample_ids().collect::<Vec<_>>();
-        assert_eq!(pending, samples);
+        assert_eq!(pending, [samples[0], samples[1], impulse]);
 
         let second = producer
             .step_unwatched_with_clock(&mut session, || 0.0, 48_000, |_| false)
@@ -4429,7 +4460,7 @@ mod tests {
         std::fs::write(&path, "~").expect("write baseline");
         let mut producer = LiveFileProducer::new(
             &path,
-            Language::Mini,
+            Language::Strudel,
             Duration::from_millis(100),
             Duration::from_millis(2),
         )
@@ -4437,7 +4468,11 @@ mod tests {
         // Whatever start-up asked for is not what this test is measuring.
         let _ = session.wait_for_sample_loads(Duration::ZERO);
 
-        std::fs::write(&path, r#"s("heldsample*4")"#).expect("save");
+        let library = std::sync::Arc::new(
+            crate::samples::SampleLibrary::with_unasked_banks_for_test(&["heldsample", "plate"]),
+        );
+        session.set_sample_library_for_test(std::sync::Arc::clone(&library));
+        std::fs::write(&path, r#"s("heldsample*4").room(1).ir("plate")"#).expect("save");
         let step = producer
             .step_with_clock(
                 &mut session,
@@ -4458,6 +4493,7 @@ mod tests {
             requested > 0,
             "the save's sounds were asked for while it debounced"
         );
+        assert_eq!(library.queued_loads_for_test(), (0, 2));
     }
 
     /// Install `s("heldsample*4")` natively over the running transport.

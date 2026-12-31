@@ -17,6 +17,7 @@
 
 use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Mutex, PoisonError};
 
@@ -50,6 +51,35 @@ impl<K> std::ops::Deref for QueuedAudioEvent<K> {
 
     fn deref(&self) -> &Self::Target {
         &self.event
+    }
+}
+
+/// Decoded bodies never have ID zero, so the source and room together
+/// fit in the space of the public event's optional source ID.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BodyIdentities {
+    pub(crate) source: Option<NonZeroU64>,
+    /// Bound at publication. Zero means no room body was available.
+    pub(crate) ir: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RingEvent {
+    pub(crate) event: AudioEvent<CompactKabelControls>,
+    pub(crate) confirmation: Option<crate::confirmation::ConfirmationOnset>,
+    pub(crate) identities: BodyIdentities,
+}
+
+impl RingEvent {
+    pub(crate) fn new(queued: QueuedAudioEvent, ir: u64) -> Self {
+        Self {
+            event: queued.event.map_kabel(CompactKabelControls::from),
+            confirmation: queued.confirmation,
+            identities: BodyIdentities {
+                source: queued.expected_sample_identity.and_then(NonZeroU64::new),
+                ir,
+            },
+        }
     }
 }
 
@@ -161,7 +191,7 @@ pub struct Ring {
     /// the push that published it. Leaving the buffer uninitialised faults in
     /// pages lazily as the producer reaches them instead of touching tens of
     /// megabytes on device open.
-    buf: UnsafeCell<Box<[MaybeUninit<QueuedAudioEvent<CompactKabelControls>>]>>,
+    buf: UnsafeCell<Box<[MaybeUninit<RingEvent>]>>,
     mask: usize,
     head: AtomicUsize,
     tail: AtomicUsize,
@@ -324,17 +354,12 @@ impl Ring {
         std::iter::from_fn(|| self.pop()).take(self.len())
     }
 
-    pub(crate) fn drain_queued_available(
-        &self,
-    ) -> impl Iterator<Item = QueuedAudioEvent<CompactKabelControls>> + '_ {
+    pub(crate) fn drain_queued_available(&self) -> impl Iterator<Item = RingEvent> + '_ {
         std::iter::from_fn(|| self.pop_queued()).take(self.len())
     }
 
     #[cfg(any(test, feature = "device-audio"))]
-    pub(crate) fn drain_queued_before(
-        &self,
-        end: usize,
-    ) -> impl Iterator<Item = QueuedAudioEvent<CompactKabelControls>> + '_ {
+    pub(crate) fn drain_queued_before(&self, end: usize) -> impl Iterator<Item = RingEvent> + '_ {
         std::iter::from_fn(|| self.pop_queued()).take(self.len_before(end))
     }
 
@@ -343,6 +368,10 @@ impl Ring {
     }
 
     pub(crate) fn push_queued(&self, e: QueuedAudioEvent) -> bool {
+        self.push_with_ir(e, 0)
+    }
+
+    pub(crate) fn push_with_ir(&self, e: QueuedAudioEvent, ir_identity: u64) -> bool {
         if !claim(&self.producer, "producer") {
             // Another thread owns the producer role. Writing anyway is the
             // data race this guard exists for, so refuse and count it. The
@@ -362,7 +391,7 @@ impl Ring {
             self.refused.fetch_add(1, Ordering::Relaxed);
             return false;
         }
-        let mut e = e.map_kabel(CompactKabelControls::from);
+        let mut e = RingEvent::new(e, ir_identity);
         let leased = e
             .event
             .controls
@@ -453,8 +482,8 @@ impl Ring {
             // SAFETY: the sole consumer retains the head throughout this visit.
             // Acquire observes initialized slots up to tail. The producer cannot
             // overwrite any of those slots until the consumer releases the head.
-            let event = unsafe { (*self.buf.get())[index & self.mask].assume_init_ref() };
-            for controls in crate::scalar::kabel_controls(&event.controls) {
+            let queued = unsafe { (*self.buf.get())[index & self.mask].assume_init_ref() };
+            for controls in crate::scalar::kabel_controls(&queued.event.controls) {
                 scalar.protect_kabel_program(controls.program);
             }
         }
@@ -464,7 +493,7 @@ impl Ring {
         self.pop_queued().map(|queued| queued.event)
     }
 
-    fn pop_queued(&self) -> Option<QueuedAudioEvent<CompactKabelControls>> {
+    fn pop_queued(&self) -> Option<RingEvent> {
         if !claim(&self.consumer, "consumer") {
             self.role_conflicts.fetch_add(1, Ordering::Relaxed);
             debug_assert!(
@@ -731,16 +760,6 @@ mod ownership_tests {
         assert_eq!(got, None, "a second consumer must not be served an event");
         // and the real consumer still gets it
         assert_eq!(ring.pop().map(|e| e.onset_id), Some(2));
-    }
-}
-
-impl<K> QueuedAudioEvent<K> {
-    pub(crate) fn map_kabel<L>(self, mut map: impl FnMut(K) -> L) -> QueuedAudioEvent<L> {
-        QueuedAudioEvent {
-            event: self.event.map_kabel(&mut map),
-            confirmation: self.confirmation,
-            expected_sample_identity: self.expected_sample_identity,
-        }
     }
 }
 

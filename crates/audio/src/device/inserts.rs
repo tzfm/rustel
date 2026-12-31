@@ -3,7 +3,7 @@ use super::*;
 /// Takes a lock of the producer state. The insert provider is host code and
 /// runs with the insert locks. A panic in that code does not end the output:
 /// the next turn reads the value as the panic left it.
-fn locked<T>(lock: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn locked<T>(lock: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     lock.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -23,8 +23,8 @@ impl Default for LiveReverbBatch {
 }
 
 impl LiveReverbBatch {
-    pub(super) fn request_orbit(&mut self, orbit: usize, params: crate::reverb::ReverbParams) {
-        self.requested[orbit.min(crate::scalar::MAX_ORBITS - 1)] = Some(params);
+    fn request_orbit(&mut self, orbit: u8, params: crate::reverb::ReverbParams) {
+        self.requested[usize::from(orbit)] = Some(params);
     }
 
     /// Asks for the room of `chain`: the last reverb a note of the turn
@@ -66,34 +66,30 @@ impl LiveReverbBatch {
     /// Observe an event whose worklet resources were prepared with its complete
     /// scheduling window before generation publication.
     pub fn observe_prepared(&mut self, device: &LiveScalarDevice, event: &crate::AudioEvent) {
-        self.observe_inserts(event);
-        let reverb = event
+        let orbit = event
             .controls
-            .reverb
-            .map(|reverb| crate::reverb::ReverbParams {
-                ir: None,
-                size_secs: reverb.size_secs,
-                fade_secs: reverb.fade_secs,
-                lp_start_hz: reverb.lp_start_hz,
-                lp_end_hz: reverb.lp_end_hz,
-            });
-        // The orbit keeps its reverb for a note through effects too: the
-        // note sends to its orbit while its chain has no room.
-        if let Some(params) = reverb {
-            self.request_orbit(usize::from(event.controls.orbit), params);
-        }
-        // A note through effects sends to the room of its chain, in front of
-        // the effects: see `ChainRoom`. A send of 0 asks for no room: the
-        // callback sends nothing for it.
-        let sent_reverb = event
-            .controls
-            .reverb
-            .filter(|reverb| reverb.wet > 0.0)
-            .and(reverb);
+            .orbit
+            .min(crate::scalar::MAX_ORBITS as u8 - 1);
+        let chain = self.observe_inserts(event);
+        let send = event.controls.reverb.filter(|room| room.wet > 0.0);
         let delay = event.controls.delay.is_some_and(|delay| delay.wet != 0.0);
-        let effects = event.controls.effects.iter().any(Option::is_some);
-        if effects && !event.controls.piano && (sent_reverb.is_some() || delay) {
-            self.request_room(event.controls.insert_chain(), sent_reverb, delay);
+        if let Some(room) = send.filter(|room| room.ir.is_some()) {
+            device.observe_ir(orbit, chain, room);
+            if let Some(chain) = chain {
+                // Publish the destination before the note. A custom room
+                // brings its own reverb when the note activates.
+                device.ship_chain_room(chain, None, delay, true);
+            }
+        } else {
+            let reverb = send.map(crate::ReverbControls::response_params);
+            if let Some(params) = reverb {
+                self.request_orbit(orbit, params);
+            }
+            if let Some(chain) = chain
+                && (reverb.is_some() || delay)
+            {
+                self.request_room(chain, reverb, delay);
+            }
         }
         for stage in event.controls.fx_stages.iter().flatten() {
             let Some(room) = stage.room else { continue };
@@ -117,11 +113,15 @@ impl LiveReverbBatch {
         }
     }
 
-    fn observe_inserts(&mut self, event: &crate::AudioEvent) {
+    /// Return the chain eligible for room sends. The callback checks which
+    /// effects are actually available when the note starts.
+    fn observe_inserts(&mut self, event: &crate::AudioEvent) -> Option<u64> {
         self.latency = self.latency.max(event.controls.effect_latency());
         let chain = event.controls.insert_chain();
+        let mut has_effects = false;
         for (place, effect) in event.controls.effects.iter().enumerate() {
             if let Some(effect) = effect {
+                has_effects = true;
                 let slot = crate::insert::effect_slot(chain, effect.stage(place));
                 self.request_insert(slot, effect.key);
             }
@@ -129,6 +129,7 @@ impl LiveReverbBatch {
         if let Some(instrument) = event.controls.instrument {
             self.request_insert(crate::insert::instrument_slot(chain), instrument.key);
         }
+        (has_effects && !event.controls.piano).then_some(chain)
     }
 
     /// Install an accepted batch's inserts before publishing its events.
@@ -156,6 +157,7 @@ impl LiveReverbBatch {
     }
 
     pub(super) fn flush_inserts(&mut self, device: &LiveScalarDevice) {
+        device.collect_ir();
         // A turn with no request also frees the copies the callback gave back.
         device.reclaim_assets();
         // The callback knows a chain before the first insert of the chain.
@@ -390,6 +392,7 @@ impl LiveScalarDevice {
         sample: crate::sample::DecodedSample,
     ) -> Result<(), crate::sample::DecodedSample> {
         self.reclaim_assets();
+        let body = crate::sample::SampleRef::new(&sample);
         let sample = std::ptr::NonNull::from(Box::leak(Box::new(sample)));
         match self
             .shared
@@ -397,7 +400,10 @@ impl LiveScalarDevice {
             .installs
             .push(crate::assets::SampleInstall::Install { id, sample })
         {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                locked(&self.ir).remember(id, Some(body));
+                Ok(())
+            }
             Err(_) => {
                 // SAFETY: never left this thread; unique owner.
                 Err(*unsafe { Box::from_raw(sample.as_ptr()) })
@@ -413,11 +419,16 @@ impl LiveScalarDevice {
             return true;
         }
         self.reclaim_assets();
-        self.shared
+        let cleared = self
+            .shared
             .samples
             .installs
             .push(crate::assets::SampleInstall::Clear { id })
-            .is_ok()
+            .is_ok();
+        if cleared {
+            locked(&self.ir).remember(id, None);
+        }
+        cleared
     }
 
     /// Free any samples the callback displaced. Call only from the single
@@ -510,6 +521,16 @@ impl LiveScalarDevice {
         reverb: Option<crate::reverb::ReverbParams>,
         delay: bool,
     ) {
+        self.ship_chain_room(chain, reverb, delay, false);
+    }
+
+    fn ship_chain_room(
+        &self,
+        chain: u64,
+        reverb: Option<crate::reverb::ReverbParams>,
+        delay: bool,
+        custom: bool,
+    ) {
         self.reclaim_assets();
         let mut cache = locked(&self.chain_room_cache);
         let Some(at) = cache.entry(chain) else {
@@ -519,11 +540,12 @@ impl LiveScalarDevice {
         if entry.waits(Instant::now()) {
             return;
         }
+        let shell = custom && !entry.is_out();
         let new_reverb =
             reverb.filter(|wanted| entry.reverb().is_none_or(|(held, _)| held != *wanted));
         let new_delay = delay && !entry.has_line();
         let installs = &self.shared.samples.chain_room_installs;
-        if (new_reverb.is_none() && !new_delay) || installs.len() == installs.capacity() {
+        if (!shell && new_reverb.is_none() && !new_delay) || installs.len() == installs.capacity() {
             return;
         }
         // A new reverb takes the place of the reverb of the room, which goes
@@ -566,7 +588,7 @@ impl LiveScalarDevice {
         let new_delay = made
             .as_ref()
             .map_or(beside, |(_, bytes, _)| with_line(*bytes));
-        if made.is_none() && !new_delay {
+        if !shell && made.is_none() && !new_delay {
             return;
         }
         // The serial only grows, so a box that comes back frees no part of
@@ -1311,6 +1333,7 @@ impl LiveScalarDevice {
             .expect("producer reverb cache")
             .fill(None);
         locked(&self.reverb_responses).clear();
+        self.clear_ir();
         self.fx_reverb_cache
             .lock()
             .expect("producer fx reverb cache")

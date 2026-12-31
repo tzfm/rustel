@@ -101,6 +101,7 @@ impl LiveScalarDevice {
         let mut device = Self {
             output: None,
             input: None,
+            ir: Default::default(),
             reverb_cache: std::sync::Mutex::new(vec![None; crate::scalar::MAX_ORBITS]),
             reverb_responses: std::sync::Mutex::new(Vec::new()),
             fx_reverb_cache: std::sync::Mutex::new(Vec::with_capacity(8)),
@@ -965,6 +966,7 @@ impl LiveScalarDevice {
             }
         }
         self.reclaim_assets();
+        self.remember_ir_samples(samples);
         self.prepare_output(opened, samples)
     }
 

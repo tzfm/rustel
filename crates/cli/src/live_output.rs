@@ -49,6 +49,12 @@ impl LiveOutput {
         self.protocol || self.json || self.verbosity >= Self::JSON_VERBOSITY
     }
 
+    /// Direct session logging bypasses the quiet check in `event`.
+    #[cfg(feature = "device-audio")]
+    pub(crate) fn direct_logging(self) -> bool {
+        self.protocol || (self.structured() && !quiet_asked())
+    }
+
     #[cfg(feature = "device-audio")]
     pub(crate) fn enabled(self, detail: LiveDetail) -> bool {
         self.structured() || self.verbosity >= detail as u8
@@ -137,6 +143,14 @@ pub(crate) fn human_live_event(event: &serde_json::Value, verbosity: u8) -> Opti
         };
     }
 
+    if let Some(room) = event.get("room") {
+        let message = string(room, "message")?;
+        return Some(if string(room, "response") == Some("custom") {
+            message.to_owned()
+        } else {
+            format!("warning: {message}")
+        });
+    }
     if let Some(error) = event.get("live_error") {
         let message = string(error, "message").unwrap_or("live playback failed");
         // A `.log()` line is score output, one line per note that sounds.
@@ -181,6 +195,7 @@ pub(crate) fn human_live_event(event: &serde_json::Value, verbosity: u8) -> Opti
                     | "serial-trouble"
                     | "live-recovered"
                     | "audition"
+                    | rustel_runtime::IR_FALLBACK_DIAGNOSTIC
                     | rustel_runtime::PLUGIN_DIAGNOSTIC
                     | rustel_runtime::SAMPLE_HIDDEN_DIAGNOSTIC
             )

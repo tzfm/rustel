@@ -195,6 +195,7 @@ impl ManualLiveOutput {
             backend: None,
         };
         let device = LiveScalarDevice::start_prepared(shared, options, prepared)?;
+        device.remember_ir_samples(samples);
         Ok(Self {
             device,
             backend,
@@ -315,10 +316,8 @@ impl LiveScalarDevice {
     /// state, which it cannot see. A handful of loads and two short locks.
     pub fn memory(&self) -> LiveDeviceMemory {
         use std::mem::{size_of, size_of_val};
-        let ring = |ring: &Ring| {
-            ring.pushed().min(ring.capacity())
-                * size_of::<crate::QueuedAudioEvent<crate::CompactKabelControls>>()
-        };
+        let ring =
+            |ring: &Ring| ring.pushed().min(ring.capacity()) * size_of::<crate::ring::RingEvent>();
         let orbit_reverbs: usize = self
             .reverb_cache
             .lock()
@@ -371,7 +370,7 @@ impl LiveScalarDevice {
             event_rings: ring(&self.shared.ring) + ring(&self.shared.immediate),
             input: self.shared.input.touched_bytes(),
             record: self.shared.record.touched_bytes(),
-            reverbs: orbit_reverbs + stage_reverbs + chain_rooms,
+            reverbs: orbit_reverbs + stage_reverbs + chain_rooms + self.ir_bytes(),
             send_lines: self.send_lines_bytes.load(Ordering::Relaxed),
             backend: self.backend_bytes
                 + self

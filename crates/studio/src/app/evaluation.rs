@@ -1523,7 +1523,11 @@ impl App {
                     // the log keeps the line and the status line stays on
                     // the music. The header's loading line said the rest.
                     (StudioDiagnosticLevel::Warning, _)
-                        if diagnostic.kind == rustel_runtime::SAMPLE_LOADING_DIAGNOSTIC =>
+                        if matches!(
+                            diagnostic.kind.as_str(),
+                            rustel_runtime::SAMPLE_LOADING_DIAGNOSTIC
+                                | rustel_runtime::IR_FALLBACK_DIAGNOSTIC
+                        ) =>
                     {
                         self.log.push_with(
                             LogLevel::Warn,

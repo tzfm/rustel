@@ -302,7 +302,7 @@ fn chain_reverb_of<'a>(
 ) -> Option<&'a mut [[f32; crate::reverb::REVERB_BLOCK]; 2]> {
     let bus = v.route.room_reverb_bus()?;
     let room = rooms.get_mut(bus)?.as_deref_mut()?;
-    room.reverb.is_some().then_some(&mut room.reverb_send)
+    (room.reverb.is_some() || room.custom.active()).then_some(&mut room.reverb_send)
 }
 
 /// Arm every pending duck whose 10 ms hold point `arm_through` reaches, in
@@ -374,6 +374,8 @@ fn run_orbit_delay_reverb(
     sends: &[[[f32; crate::reverb::REVERB_BLOCK]; 2]],
     orbit_delays: &mut [OrbitDelay],
     reverbs: &mut [Option<Box<crate::reverb::OrbitReverb>>],
+    custom_rooms: &mut [crate::live_ir::LiveRoom],
+    pool: &mut crate::live_ir::IrPool,
     active_delay_mask: u16,
     active_reverb_mask: u16,
     sub_len: usize,
@@ -398,16 +400,14 @@ fn run_orbit_delay_reverb(
     while rmask != 0 {
         let orbit = rmask.trailing_zeros() as usize;
         rmask &= rmask - 1;
-        if let Some(reverb) = &mut reverbs[orbit] {
-            let (send, block) = (&sends[orbit], &mut blocks[orbit]);
-            let (left, right) = block.split_at_mut(1);
-            reverb.process_block(
-                &send[0][..sub_len],
-                &send[1][..sub_len],
-                &mut left[0][..sub_len],
-                &mut right[0][..sub_len],
-            );
-        }
+        let (left, right) = blocks[orbit].split_at_mut(1);
+        custom_rooms[orbit].process(
+            pool,
+            reverbs[orbit].as_deref_mut(),
+            &sends[orbit],
+            &mut left[0][..sub_len],
+            &mut right[0][..sub_len],
+        );
     }
 }
 
@@ -722,7 +722,9 @@ fn route_voice_frame(
 /// when the chain has an output, and adds the room to `block`, the input of
 /// its effects: see [`ChainRoom::run`]. `run` marks each chain whose room
 /// ran in the sub-block.
+#[allow(clippy::too_many_arguments)]
 fn run_chain_room(
+    pool: &mut crate::live_ir::IrPool,
     rooms: &mut [Option<Box<ChainRoom>>],
     bus: usize,
     effect_buses: u64,
@@ -737,7 +739,7 @@ fn run_chain_room(
     }
     *run |= bit;
     if let Some(room) = rooms.get_mut(bus).and_then(Option::as_deref_mut) {
-        room.run(block, frames, sample_rate);
+        room.run(block, frames, sample_rate, pool);
     }
 }
 
@@ -3301,8 +3303,37 @@ impl ScalarBackend {
         let ducks = &mut self.orbit_ducks;
         let pending_ducks = &mut self.pending_ducks;
         let reverbs = &mut self.orbit_reverbs;
+        let custom_rooms = &mut self.custom_rooms;
+        let pool = &mut self.ir_pool;
         let inline_responses = &mut self.inline_responses;
         let chain_rooms = &mut self.chain_rooms;
+        pool.begin_segment(start, end, |pool, pending| {
+            // A cut can withdraw a note until it reaches its send. After
+            // that the instrument or send line owns the queued audio.
+            if pending.source_frame >= start {
+                let voice = self.voices.iter().find(|v| v.id == pending.owner)?;
+                if voice
+                    .end
+                    .cut_from()
+                    .is_some_and(|at| at < pending.source_frame)
+                    || voice
+                        .end
+                        .cull_from()
+                        .is_some_and(|at| at < pending.source_frame)
+                {
+                    return None;
+                }
+            }
+            let slot = pending.slot();
+            let room = match pending.chain {
+                Some(id) => chain_rooms[slot]
+                    .as_deref_mut()
+                    .filter(|room| room.chain == id)
+                    .map(|room| &mut room.custom),
+                None => Some(&mut custom_rooms[slot]),
+            }?;
+            pending.resume(pool, room)
+        });
         let chain_room_budget = self.chain_room_budget.0;
         let chain_room_fallbacks = &mut self.chain_room_fallbacks;
         let insert_chains = &mut self.insert_chains;
@@ -3373,7 +3404,7 @@ impl ScalarBackend {
         #[cfg(feature = "device-audio")]
         let confirmations = &mut self.confirmations;
         if pending_due {
-            self.pending.retain_with_confirmation(|e, confirmation, expected_sample_identity| {
+            self.pending.retain_with_confirmation(|e, confirmation, expected_sample_identity, ir_identity| {
             #[cfg(not(feature = "device-audio"))]
             let _ = (confirmation, expected_sample_identity);
             #[cfg(feature = "device-audio")]
@@ -4057,55 +4088,6 @@ impl ScalarBackend {
                     dispatch,
                     budget: chain_room_budget,
                 });
-                let mut room_missed = false;
-                let (reverb_wet, chain_reverb) = match e.controls.reverb {
-                    Some(reverb) if reverb.wet > 0.0 => {
-                        let orbit = (e.controls.orbit as usize).min(MAX_ORBITS - 1);
-                        // A custom IR whose sample is not decoded yet
-                        // falls back to the generated IR for THIS trigger
-                        // (never-die: no awaiting a fetch mid-render). The
-                        // LIVE path's producer installs generated-IR reverbs
-                        // only, so live strips the ir instead of playing dry.
-                        let ir = if allow_inline_reverb {
-                            reverb.ir.filter(|ir| bank.get(ir.sample).is_some())
-                        } else {
-                            None
-                        };
-                        let wanted = crate::reverb::ReverbParams {
-                            size_secs: reverb.size_secs,
-                            fade_secs: reverb.fade_secs,
-                            lp_start_hz: reverb.lp_start_hz,
-                            lp_end_hz: reverb.lp_end_hz,
-                            ir,
-                        };
-                        if room_bus.is_some_and(|bus| chain_room_takes_reverb(chain_rooms, bus, chain, wanted, inline_room.as_ref())) {
-                            (reverb.wet, true)
-                        } else {
-                            room_missed |= room_bus.is_some();
-                            let installed = reverbs.get(orbit).and_then(|slot| slot.as_ref());
-                            let wet = if installed.is_some_and(|existing| {
-                                !allow_inline_reverb || existing.params() == wanted
-                            }) {
-                                reverb.wet
-                            } else if allow_inline_reverb {
-                                // Offline: synthesise at activation, on the
-                                // producer side of the pipeline.
-                                reverbs[orbit] = Some(Box::new(inline_responses.reverb(sample_rate, wanted, bank, dispatch)));
-                                reverb.wet
-                            } else {
-                                // Live and not installed yet: this onset plays
-                                // dry; the producer's install lands for later
-                                // triggers. Never fatal.
-                                *missing_reverb_events += 1;
-                                pressure.orbit_reverb_misses =
-                                    pressure.orbit_reverb_misses.saturating_add(1);
-                                0.0
-                            };
-                            (wet, false)
-                        }
-                    }
-                    _ => (0.0, false),
-                };
                 // The stages that serve the note, in signal order.
                 let instrument_stage = instrument.as_ref().map(|wanted| (crate::insert::instrument_slot(chain), wanted));
                 let stages = || instrument_stage.into_iter().chain(effects.into_iter().flatten());
@@ -4116,6 +4098,14 @@ impl ScalarBackend {
                 // The frame the source starts on, after the stages that do
                 // not serve the note.
                 let start_frame = e.onset_frame.saturating_add(u64::from(delay));
+                // The latency of the effects that serve the note. Its sends
+                // wait that long in the send lines, as its sound waits in the
+                // effects: see `SendLines`.
+                let send_lead = effects
+                    .iter()
+                    .flatten()
+                    .map(|(_, wanted)| wanted.latency())
+                    .fold(0, u32::saturating_add);
                 // A compressor runs the silence before the note from the
                 // first frame of the file.
                 let compressor_start = start_frame.saturating_sub(preroll);
@@ -4138,14 +4128,75 @@ impl ScalarBackend {
                     }
                     _ => (false, false),
                 };
-                // The latency of the effects that serve the note. Its sends
-                // wait that long in the send lines, as its sound waits in the
-                // effects: see `SendLines`.
-                let send_lead = effects
-                    .iter()
-                    .flatten()
-                    .map(|(_, wanted)| wanted.latency())
-                    .fold(0, u32::saturating_add);
+                // SBD builds its graph before the note. A served instrument
+                // accepts the note at its input and owns its delayed output,
+                // even when the engine voice ends before that output arrives.
+                let source_frame = if instrument.is_some() {
+                    e.onset_frame.max(start).saturating_add(u64::from(delay))
+                } else {
+                    start_frame.max(start)
+                };
+                let instrument_output_frame = source_frame.saturating_add(u64::from(instrument.map_or(0, |stage| stage.latency())));
+                let muted = e.sample.is_some_and(|sample| sample.muted);
+                let mut room_missed = false;
+                let (reverb_wet, chain_reverb) = match e.controls.reverb {
+                    Some(reverb) if reverb.wet > 0.0 => {
+                        let orbit = (e.controls.orbit as usize).min(MAX_ORBITS - 1);
+                        if !allow_inline_reverb {
+                            let mut send = crate::live_ir::RoomSend {
+                                controls: reverb,
+                                generation: e.generation,
+                                orbit: orbit as u8,
+                                expected: ir_identity,
+                                identity: reverb.ir.and_then(|ir| bank.get(ir.sample)).map(crate::DecodedSample::identity),
+                                rate: sample_rate,
+                                frame: instrument_output_frame,
+                                owner: self.next_voice_id + 1,
+                                source_frame,
+                            };
+                            if muted || left_out {
+                                (0.0, false)
+                            } else if room_bus.is_some_and(|bus| chain_rooms[bus].as_deref_mut().is_some_and(|room| {
+                                room.custom.activate(pool, send, Some(chain), room.reverb.is_some(), bus)
+                            })) {
+                                (reverb.wet, true)
+                            } else {
+                                room_missed |= room_bus.is_some();
+                                // Only the orbit send waits in the effect delay lines.
+                                if self.send_lines.as_ref().is_some_and(|lines| send_lead <= lines.reach()) {
+                                    send.frame = send.frame.saturating_add(u64::from(send_lead));
+                                }
+                                let wet = if custom_rooms[orbit].activate(pool, send, None, reverbs[orbit].is_some(), orbit) {
+                                    reverb.wet
+                                } else {
+                                    *missing_reverb_events += 1;
+                                    pressure.orbit_reverb_misses = pressure.orbit_reverb_misses.saturating_add(1);
+                                    0.0
+                                };
+                                (wet, false)
+                            }
+                        } else {
+                            let ir = reverb.ir.filter(|ir| bank.get(ir.sample).is_some());
+                            let wanted = crate::reverb::ReverbParams {
+                                size_secs: reverb.size_secs,
+                                fade_secs: reverb.fade_secs,
+                                lp_start_hz: reverb.lp_start_hz,
+                                lp_end_hz: reverb.lp_end_hz,
+                                ir,
+                            };
+                            if room_bus.is_some_and(|bus| chain_room_takes_reverb(chain_rooms, bus, chain, wanted, inline_room.as_ref())) {
+                                (reverb.wet, true)
+                            } else {
+                                room_missed |= room_bus.is_some();
+                                if reverbs[orbit].as_ref().is_none_or(|room| room.params() != wanted) {
+                                    reverbs[orbit] = Some(Box::new(inline_responses.reverb(sample_rate, wanted, bank, dispatch)));
+                                }
+                                (reverb.wet, false)
+                            }
+                        }
+                    }
+                    _ => (0.0, false),
+                };
                 // Each stage gets the values of the note when the input of
                 // the note reaches it: the instrument at the start delay,
                 // and each effect after the latency of each stage before it.
@@ -4182,7 +4233,6 @@ impl ScalarBackend {
                 if through_insert && let Some(bus) = insert_bus {
                     insert_outputs[bus] = usize::from(e.controls.orbit).min(MAX_ORBITS - 1);
                 }
-                let muted = e.sample.is_some_and(|sample| sample.muted);
                 let (delay_wet, orbit, chain_delay) = match e.controls.delay {
                     Some(delay) => {
                         let orbit = (e.controls.orbit as usize).min(MAX_ORBITS - 1);
@@ -4266,11 +4316,7 @@ impl ScalarBackend {
                     // from the start of the segment for a note that came late,
                     // as its values do. Its level changes at the output of
                     // that frame.
-                    let frame = e
-                        .onset_frame
-                        .max(start)
-                        .saturating_add(u64::from(delay))
-                        .saturating_add(u64::from(wanted.latency()));
+                    let frame = instrument_output_frame;
                     if offline || instrument_outputs.changes.len() < instrument_outputs.changes.capacity()
                     {
                         let index = instrument_outputs.changes.partition_point(|change| {
@@ -5132,7 +5178,7 @@ impl ScalarBackend {
                 }
             }
             for (orbit, slot) in reverbs.iter().enumerate() {
-                if slot.is_some() {
+                if slot.is_some() || custom_rooms[orbit].active() || custom_rooms[orbit].rings() {
                     let bit = 1u16 << orbit;
                     active_blocks |= bit;
                     active_sends |= bit;
@@ -5156,6 +5202,7 @@ impl ScalarBackend {
             let mut sub_start = 0usize;
             while sub_start < frames {
                 let sub_len = (frames - sub_start).min(crate::reverb::REVERB_BLOCK);
+                pool.frame = start + sub_start as u64;
                 clear_orbit_slices(blocks, sends, active_blocks, active_sends, sub_len);
                 let mut dmask = active_delay_mask;
                 while dmask != 0 {
@@ -5202,6 +5249,8 @@ impl ScalarBackend {
                     sends,
                     orbit_delays,
                     reverbs,
+                    custom_rooms,
+                    pool,
                     active_delay_mask,
                     active_reverb_mask,
                     sub_len,
@@ -5243,6 +5292,7 @@ impl ScalarBackend {
             let mut sub_start = 0usize;
             while sub_start < frames {
                 let sub_len = (frames - sub_start).min(crate::reverb::REVERB_BLOCK);
+                pool.frame = start + sub_start as u64;
                 // The keyboard shares the output and master processing, but is
                 // not a score orbit. Score faders, ducking, DJF and routing must
                 // neither silence it nor redirect it to another output pair.
@@ -7366,6 +7416,7 @@ impl ScalarBackend {
                     if !(waits && effect_order[bus][0] != crate::insert::NO_STAGE) {
                         let block = &mut insert_blocks[bus];
                         run_chain_room(
+                            pool,
                             chain_rooms,
                             bus,
                             effect_buses,
@@ -7480,6 +7531,7 @@ impl ScalarBackend {
                         if through_effect {
                             let block = &mut insert_blocks[bus];
                             run_chain_room(
+                                pool,
                                 chain_rooms,
                                 bus,
                                 effect_buses,
@@ -7564,6 +7616,8 @@ impl ScalarBackend {
                     sends,
                     orbit_delays,
                     reverbs,
+                    custom_rooms,
+                    pool,
                     u16::MAX,
                     u16::MAX,
                     sub_len,
@@ -7621,6 +7675,7 @@ impl ScalarBackend {
                     buses &= buses - 1;
                     let block = &mut insert_blocks[bus];
                     run_chain_room(
+                        pool,
                         chain_rooms,
                         bus,
                         effect_buses,

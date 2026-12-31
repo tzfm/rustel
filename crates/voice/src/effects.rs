@@ -58,10 +58,55 @@ pub(super) fn delay_controls(
     }))
 }
 
+/// The custom response a score requests before its sample has loaded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImpulseRequest {
+    pub orbit: u8,
+    pub size_secs: f32,
+    pub speed: f32,
+    pub begin: f32,
+}
+
+impl ImpulseRequest {
+    /// Validate the same controls as a scheduled send without looking up
+    /// a sample or reporting a fallback during discovery.
+    pub fn from_controls(object: &serde_json::Map<String, serde_json::Value>) -> Option<Self> {
+        let (_, speed, begin) = impulse_read(object).ok()?;
+        let wet = object.get("room").and_then(numeric)?;
+        let send = room_send(object, wet, None).ok()?;
+        if send.wet <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            orbit: orbit_number(object).ok()?,
+            size_secs: send.size_secs,
+            speed,
+            begin: rustel_audio::reverb::IrParams::clamp_begin(begin),
+        })
+    }
+}
+
+fn impulse_read(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(f64, f32, f32), String> {
+    let index = optional_f64(object.get("i"), "i")?.unwrap_or(1.0);
+    // Read before the lookup, so a wrong value is the same error
+    // while the sound still loads.
+    let speed = checked_f32(
+        optional_f64(object.get("irspeed"), "irspeed")?.unwrap_or(1.0),
+        "irspeed",
+    )?;
+    let begin = checked_f32(
+        optional_f64(object.get("irbegin"), "irbegin")?.unwrap_or(0.0),
+        "irbegin",
+    )?;
+    Ok((index, speed, begin))
+}
+
 /// Reverb controls: `room` enables the effect; roomsize, roomfade, roomlp and
 /// roomdim default to 2, 0.1, 15000 and 1000. `ir` selects a sample-backed
 /// impulse response, with optional `irspeed` and `irbegin` controls.
-pub(super) fn reverb_controls(
+pub fn reverb_controls(
     object: &serde_json::Map<String, serde_json::Value>,
     samples: &dyn SampleLookup,
 ) -> Result<Option<rustel_audio::ReverbControls>, String> {
@@ -77,17 +122,7 @@ pub(super) fn reverb_controls(
     let ir = match object.get("ir").and_then(serde_json::Value::as_str) {
         None => None,
         Some(name) => {
-            let index = optional_f64(object.get("i"), "i")?.unwrap_or(1.0);
-            // Read before the lookup, so a wrong value is the same error
-            // while the sound still loads.
-            let speed = checked_f32(
-                optional_f64(object.get("irspeed"), "irspeed")?.unwrap_or(1.0),
-                "irspeed",
-            )?;
-            let begin = checked_f32(
-                optional_f64(object.get("irbegin"), "irbegin")?.unwrap_or(0.0),
-                "irbegin",
-            )?;
+            let (index, speed, begin) = impulse_read(object)?;
             match samples.resolve(name, index, 36.0) {
                 SampleResolution::Found { id, .. } => Some(rustel_audio::reverb::IrParams {
                     sample: id,
@@ -101,7 +136,7 @@ pub(super) fn reverb_controls(
                         SampleResolution::Unknown => ("unknown", "is not a known sound"),
                         SampleResolution::Found { .. } => unreachable!(),
                     };
-                    report_notice(
+                    report_repeated_notice(
                         format!("impulse response '{name}' {reason}; the generated reverb plays"),
                         serde_json::json!({ "ir_fallback": { "name": name, "state": state } }),
                     );
@@ -110,6 +145,14 @@ pub(super) fn reverb_controls(
             }
         }
     };
+    room_send(object, room, ir).map(Some)
+}
+
+fn room_send(
+    object: &serde_json::Map<String, serde_json::Value>,
+    room: f64,
+    ir: Option<rustel_audio::reverb::IrParams>,
+) -> Result<rustel_audio::ReverbControls, String> {
     let size = optional_f64(object.get("roomsize"), "roomsize")?.unwrap_or(2.0);
     if !(0.0..=f64::from(rustel_audio::reverb::MAX_REVERB_SECONDS)).contains(&size) {
         return Err(format!(
@@ -117,7 +160,7 @@ pub(super) fn reverb_controls(
             rustel_audio::reverb::MAX_REVERB_SECONDS
         ));
     }
-    Ok(Some(rustel_audio::ReverbControls {
+    Ok(rustel_audio::ReverbControls {
         ir,
         wet: send_level(room, "room")?,
         size_secs: checked_f32(size, "roomsize")?,
@@ -133,7 +176,7 @@ pub(super) fn reverb_controls(
             optional_f64(object.get("roomdim"), "roomdim")?.unwrap_or(1_000.0),
             "roomdim",
         )?,
-    }))
+    })
 }
 
 pub(super) fn duck_controls(

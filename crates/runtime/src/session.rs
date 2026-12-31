@@ -288,6 +288,8 @@ pub const SAMPLE_LOADING_DIAGNOSTIC: &str = "sample-loading";
 /// substituted and the rest still plays. The message is one sentence for
 /// people; direct logging prints the notice's JSON record instead.
 pub const VOICE_NOTICE_DIAGNOSTIC: &str = "voice-notice";
+/// The requested room impulse could not be resolved for live playback.
+pub const IR_FALLBACK_DIAGNOSTIC: &str = "ir-fallback";
 /// The kind of a plugin line: a note plays with no plugin or with one value
 /// less, or the plugin thread has a problem. The set plays on. A text goes
 /// out one time for each evaluation.
@@ -1269,6 +1271,10 @@ pub struct Session {
     /// Full-screen owners drain this instead of allowing writes behind their
     /// alternate screen. It is bounded independently of score complexity.
     pending_diagnostics: VecDeque<SessionDiagnostic>,
+    #[cfg(feature = "device-audio")]
+    live_impulses: VecDeque<diagnostics::LiveImpulse>,
+    #[cfg(feature = "device-audio")]
+    opening_rooms: assets::OpeningRooms,
     /// Queued `.onTriggerTime()` callbacks waiting for playback to reach their
     /// `target_time` on the host/producer thread. Bounded to prevent unbounded
     /// memory growth when a dense score runs faster than callbacks drain.
@@ -1528,6 +1534,10 @@ impl Session {
             import_errors: std::collections::BTreeMap::new(),
             direct_diagnostic_logging: rustel_voice::default_direct_diagnostic_logging(),
             pending_diagnostics: VecDeque::new(),
+            #[cfg(feature = "device-audio")]
+            live_impulses: VecDeque::new(),
+            #[cfg(feature = "device-audio")]
+            opening_rooms: assets::OpeningRooms::default(),
             pending_trigger_hooks: VecDeque::new(),
             core_settings_owned: false,
             core_settings_initialized: false,

@@ -2730,6 +2730,70 @@ fn musician_prebake_failures_are_structured_and_no_file_is_auto_discovered() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+#[cfg(feature = "device-audio")]
+#[test]
+fn live_play_reports_the_selected_room_once_for_repeated_hits() {
+    let directory = tempfile::tempdir().expect("sample folder");
+    let bank = directory.path().join("testplate");
+    std::fs::create_dir(&bank).expect("bank");
+    std::fs::write(bank.join("plate.wav"), minimal_pcm16_wav_bytes()).expect("plate");
+    let score = directory.path().join("room.strudel");
+    std::fs::write(
+        &score,
+        r#"samples("local:")
+s("sine*16").room(.5).ir("testplate:0")"#,
+    )
+    .expect("score");
+    let out = run(&[
+        "play",
+        score.to_str().expect("score path"),
+        "--allow-local-samples",
+        directory.path().to_str().expect("sample path"),
+        "--output",
+        "silent",
+        "--no-save-session",
+        "--duration",
+        "0.75",
+        "-v",
+    ]);
+    let lines = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{lines}");
+    assert_eq!(
+        lines.matches("impulse response 'testplate:0'").count(),
+        1,
+        "{lines}"
+    );
+    assert_eq!(lines.matches("'testplate:0' active").count(), 1, "{lines}");
+}
+
+#[cfg(feature = "device-audio")]
+#[test]
+fn a_missing_live_room_warns_once_unless_quiet() {
+    let directory = tempfile::tempdir().expect("score folder");
+    let score = directory.path().join("room.strudel");
+    std::fs::write(&score, r#"s("sine*16").room(1).ir("missingplate:0")"#).expect("score");
+    for (flags, expected) in [
+        (&[][..], 1),
+        (&["--json"][..], 1),
+        (&["--json", "--quiet"][..], 0),
+    ] {
+        let mut args = vec![
+            "play",
+            score.to_str().expect("score path"),
+            "--output",
+            "silent",
+            "--no-save-session",
+            "--duration",
+            "0.75",
+        ];
+        args.extend_from_slice(flags);
+        let out = run(&args);
+        let lines = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{lines}");
+        assert_eq!(lines.matches("missingplate").count(), expected, "{lines}");
+    }
+}
+
 /// Each log call prints, also when its line is the same as the one before.
 #[cfg(feature = "device-audio")]
 #[test]
