@@ -975,7 +975,7 @@ pub struct StudioView<'a> {
     /// The visuals docks that are open, and which of them has the keyboard.
     pub viz: [Option<VizView<'a>>; super::viz_panel::DOCKS],
     pub viz_focus: usize,
-    /// Active SuperCollider Post Window state when editing a `.scd` scene.
+    /// The Post Window follows the playing score, or the focused scene when stopped.
     pub sc_post: Option<super::viz_panel::SuperColliderPost<'a>>,
     /// The mixer's picture, assembled when a dock's widget or the mixer
     /// panel shows it.

@@ -14,7 +14,7 @@ use super::super::theme::{Theme, wash};
 use super::super::view::wrap_cells;
 use super::super::visuals::VisualState;
 
-/// Active SuperCollider Post Window state passed when the current scene is `.scd`.
+/// SuperCollider Post Window output for the Events widget.
 #[derive(Clone, Copy, Debug)]
 pub struct SuperColliderPost<'a> {
     pub lines: &'a VecDeque<String>,

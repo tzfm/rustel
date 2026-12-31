@@ -1499,13 +1499,22 @@ impl App {
             }),
             viz_focus: self.viz_focus,
             #[cfg(feature = "supercollider")]
-            sc_post: (self.scenes.current().language() == rustel_runtime::Language::SuperCollider)
-                .then_some(crate::viz_panel::SuperColliderPost {
-                    lines: &self.sc_post_log,
-                    presets: &self.sc_post_presets,
-                    playing: inputs.playing_scene.is_some(),
-                    evaluate_hint: "",
-                }),
+            sc_post: {
+                let playing = inputs.playing_scene.is_some();
+                let language = if playing {
+                    self.installed_language
+                } else {
+                    self.scenes.current().language()
+                };
+                (language == Language::SuperCollider).then_some(
+                    crate::viz_panel::SuperColliderPost {
+                        lines: &self.sc_post_log,
+                        presets: &self.sc_post_presets,
+                        playing,
+                        evaluate_hint: "",
+                    },
+                )
+            },
             #[cfg(not(feature = "supercollider"))]
             sc_post: None,
             mixer: self.mixer_facts(),

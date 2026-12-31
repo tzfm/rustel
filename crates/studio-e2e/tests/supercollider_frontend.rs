@@ -12,6 +12,7 @@ use rustel_studio_e2e::hermetic;
 #[test]
 fn studio_plays_scd_scene_and_updates_post_window() {
     let mut studio = hermetic();
+    studio.chord("ctrl+e");
     let body = r#"
 SynthDef(\bell, { |freq = 440, amp = 0.25, gate = 1|
     var env = EnvGen.kr(Env.perc(0.005, 0.25), gate, doneAction: 2);
@@ -62,6 +63,24 @@ Pbind(\instrument, \bell, \degree, Pseq([0, 2, 4, 7], inf), \dur, 0.25).play;
         "refused scd edit reports error while playback continues",
         |s| s.studio.is_playing() && s.studio.status().contains("refused"),
     );
+
+    // Show Events in Visuals 1, then focus the original Strudel pane.
+    studio.chord("f1");
+    studio.type_text("vu");
+    for _ in 0..3 {
+        studio.chord("up");
+    }
+    studio.chord("esc");
+    assert!(studio.screen().contains("hello post"));
+    studio.chord("f10");
+    assert_eq!(studio.current_scene_index(), 0);
+    assert!(studio.screen().contains("hello post"));
+
+    studio.chord("f8");
+    studio.pump_until(Duration::from_secs(4), "playback stops", |s| {
+        !s.is_playing()
+    });
+    assert!(!studio.screen().contains("hello post"));
 }
 
 #[test]

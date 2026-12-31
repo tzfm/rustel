@@ -66,7 +66,7 @@ pub struct VizDockView<'a> {
     pub focused: bool,
     /// What the mixer widget draws, when a dock has one.
     pub mixer: Option<&'a super::MixerFacts>,
-    /// Active SuperCollider Post Window state when editing a `.scd` scene.
+    /// The Post Window shown in place of the event list.
     pub sc_post: Option<SuperColliderPost<'a>>,
     /// The clips playing in detached video windows: a video widget folds
     /// to a note while its clip plays elsewhere.
