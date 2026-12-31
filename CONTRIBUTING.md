@@ -12,6 +12,11 @@ boundaries, tests, documentation, and attribution.
 
 ## Pull request descriptions
 
+All contributors, including maintainers, must use the
+[pull request template](.github/pull_request_template.md). Read this guide
+and the linked guides that apply to your changes. Check the box to confirm
+that your pull request follows them.
+
 Keep pull request descriptions short, well-formatted, and easy to scan. Give
 them air: short sentences or a few light bullets with blank lines between
 ideas. Avoid long-form walls of text that overwhelm readers and make them skip
@@ -21,6 +26,12 @@ Write only what changed and why, in language anyone following Rustel can read,
 not only deep technical reviewers. Leave out routine filler like "Changelog:
 yes" or "ran fmt / clippy / tests". A brief before-and-after number is helpful
 for performance work.
+
+A short demo video is optional, but we strongly recommend attaching one to
+the pull request description. Show the feature in use. For a bug fix, show
+the problem first, then repeat the same steps with the fix. Include sound
+when it helps. Use short on-screen labels to explain what is happening and
+what to watch or listen for.
 
 When a PR fixes a bug or follows up on a report that meaningfully helped the
 change, credit the reporter with a `Co-authored-by:` line in the PR description

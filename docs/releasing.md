@@ -68,10 +68,13 @@ The first command prints the release text.
 
 ## 5. Open the pull request
 
+Fill out a copy of the [pull request template](../.github/pull_request_template.md)
+and save it as `target/release-pr.md`.
+
 ```sh
 git log --format=fuller -1
 git push -u origin fix/prepare-v0.1.7
-gh pr create --title "Prepare the v0.1.7 release" --body "Version 0.1.7 and its release notes."
+gh pr create --title "Prepare the v0.1.7 release" --body-file target/release-pr.md
 ```
 
 The name and the e-mail address in the first output become public. `main`
