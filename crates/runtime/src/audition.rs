@@ -180,11 +180,18 @@ pub fn prepare_audition(
     cps: f64,
 ) -> Result<AuditionOutcome, RuntimeError> {
     let (name, index) = parse_sound_spec(&request.sound, request.variant);
+    let sample_overrides_preset = rustel_voice::is_fallback_synth(name) && library.knows(name);
     let build_value = |note: Option<f32>| {
         let mut map = serde_json::Map::new();
         map.insert("s".into(), serde_json::Value::from(name));
         map.insert("n".into(), serde_json::Value::from(index));
         if let Some(note) = note {
+            let midi = f64::from(note);
+            let note = if sample_overrides_preset {
+                midi
+            } else {
+                rustel_voice::note_from_midi(name, midi)
+            };
             map.insert("note".into(), serde_json::Value::from(note));
         }
         if request.duration_secs.is_some() {
@@ -645,10 +652,28 @@ mod tests {
     }
 
     #[test]
+    fn an_audition_keeps_midi_pitch_on_relative_and_absolute_synths() {
+        let library = SampleLibrary::empty();
+        let retained = HashMap::new();
+        for sound in ["superpiano", "supermandolin", "sine"] {
+            let mut request = AuditionRequest::sound(sound);
+            request.notes.push(69.0);
+            let AuditionOutcome::Ready(prepared) =
+                prepare_audition(&request, &library, &retained, 48_000, 0.0, 1, 0.5)
+                    .expect("preview")
+            else {
+                panic!("{sound} must play immediately");
+            };
+            assert_eq!(prepared.events[0].freq_hz, 440.0, "{sound}");
+        }
+    }
+
+    #[test]
     fn audition_transitions_from_loading_to_ready_and_respects_duration_clip() {
-        let library = SampleLibrary::with_loading_sample_for_test("kick");
+        let library = SampleLibrary::with_loading_sample_for_test("superpiano");
         let mut retained = HashMap::new();
-        let mut request = AuditionRequest::sound("kick");
+        let mut request = AuditionRequest::sound("superpiano");
+        request.notes.push(36.0);
         request.duration_secs = Some(0.5);
         request.gain = 0.8;
 
@@ -673,6 +698,7 @@ mod tests {
         assert_eq!(event.generation, 7);
         assert_eq!(event.onset_id, u64::MAX);
         assert_eq!(event.cut, Some(audition_cut_group(0)));
+        assert_eq!(event.sample.as_ref().unwrap().playback_rate, 1.0);
         assert_eq!(
             event.sample.as_ref().map(|sample| sample.hold),
             Some(rustel_audio::SampleHold::Hap),

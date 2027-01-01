@@ -22,6 +22,12 @@ const WITH_VALUE_PARAMS: &[ReferenceParam] = &[ReferenceParam {
     description: "function to apply to the value",
 }];
 
+const SEQUENCE_PARTS: &[ReferenceParam] = &[ReferenceParam {
+    name: "parts",
+    r#type: "...any",
+    description: "arrays of a start cycle, a stop cycle and a pattern",
+}];
+
 pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "add",
@@ -2401,15 +2407,23 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "seqP",
+        synonyms: &[],
+        summary: "Plays each section once between its start and stop cycles.",
+        description: "Sections can overlap. Each pattern begins at cycle zero in its starting cycle. Use `seqPLoop` to repeat the arrangement.",
+        params: SEQUENCE_PARTS,
+        examples: &["seqP([0, 2, s(\"bd\")], [1, 3, s(\"hh*4\")])"],
+        tags: &["combiners"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "seqPLoop",
         synonyms: &[],
         summary: "Similarly to `arrange`, allows you to arrange multiple patterns together over multiple cycles.",
         description: "Similarly to `arrange`, allows you to arrange multiple patterns together over multiple cycles.\nUnlike `arrange`, you specify a start and stop time for each pattern rather than duration, which\nmeans that patterns can overlap.",
-        params: &[ReferenceParam {
-            name: "parts",
-            r#type: "...any",
-            description: "arrays of a start cycle, a stop cycle and a pattern",
-        }],
+        params: SEQUENCE_PARTS,
         examples: &["seqPLoop(\n[0, 2, \"bd(3,8)\"],\n[1, 3, \"cp(3,8)\"]\n).sound()"],
         tags: &["combiners"],
         no_autocomplete: false,

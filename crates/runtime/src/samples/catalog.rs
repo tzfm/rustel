@@ -1892,7 +1892,7 @@ impl SampleLibrary {
             // one: `gm_clarinet` starts at midi 48.
             SampleResolution::Failed if self.note_range(name, n).is_some() => SoundReadiness::Ready,
             SampleResolution::Failed => SoundReadiness::Failed,
-            // `one` or `blue` with no sample of the name plays its synth.
+            // With no sample of that name, the synth plays.
             SampleResolution::Unknown if rustel_voice::is_native_synth_sound(name) => {
                 SoundReadiness::Ready
             }
@@ -1997,7 +1997,7 @@ impl SampleLibrary {
             Named::Font(_) => Ok(None),
         }) else {
             // The voice makes a synth's sound by itself, so no bank on its
-            // way gives it a picture. `one` and `blue` may still get a bank
+            // way gives it a picture. A shared name may still get a bank
             // while a manifest loads.
             let settled = self.shared.manifest_pending.load(Ordering::Acquire) == 0;
             return (rustel_voice::is_synth_only_sound(bank)

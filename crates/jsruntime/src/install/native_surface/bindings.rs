@@ -328,9 +328,13 @@ pub(super) fn install<'js>(
     globals
         .set("morph", morph)
         .map_err(|error| error.to_string())?;
-    globals
-        .set("seqPLoop", Function::new(ctx.clone(), seq_p_loop))
-        .map_err(|error| error.to_string())?;
+    for name in ["seqP", "seqPLoop"] {
+        let sequence = Function::new(ctx.clone(), move |ctx, args| seq_p(ctx, args, name))
+            .map_err(|error| error.to_string())?;
+        globals
+            .set(name, sequence)
+            .map_err(|error| error.to_string())?;
+    }
     let draw_line = Function::new(ctx.clone(), draw_line).map_err(|error| error.to_string())?;
     set_function_length(&draw_line, 1)?;
     globals

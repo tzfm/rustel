@@ -15,6 +15,7 @@ later version.
 use std::sync::Arc;
 
 use rquickjs::function::{Args, Rest, This};
+use rustel_mini::tidal::{CHORDS, Words};
 use rustel_transpiler::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
 
 use crate::surface::{BuiltinGlobal, prove_builtin_global};
@@ -25,6 +26,9 @@ use super::notation::{
     holds_controls, is_controls, joins_patterns, new_scope, reading,
 };
 use super::*;
+
+mod scales;
+mod selection;
 
 const MAX_TIDAL_EVAL_DEPTH: usize = 128;
 const MAX_TIDAL_RANGE_ITEMS: usize = 1024;
@@ -587,6 +591,21 @@ fn eval_op<'js>(
     right: rquickjs::Value<'js>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     match sym {
+        "overlay" | "append" | "fastappend" => {
+            let join: Function = ctx
+                .globals()
+                .get(rustel_transpiler::tidal_library_name(sym))?;
+            return join.call((left, right));
+        }
+        "mtrigger" | "mt" => {
+            let period = constant(left)?
+                .as_number()
+                .filter(|n| *n > 0.0 && n.fract() == 0.0)
+                .ok_or_else(|| {
+                    throw_type_error(ctx, "tidal: mtrigger needs a positive cycle count")
+                })?;
+            return trigger(ctx, Some(period), right);
+        }
         "$" => return eval_app(ctx, left, right),
         "&" => return eval_app(ctx, right, left),
         "." => {
@@ -804,11 +823,62 @@ fn refuse_value_on_controls<'js>(
     ))
 }
 
+/// Shift local cycle zero to the evaluation time or its next grid boundary.
+fn trigger<'js>(
+    ctx: &Ctx<'js>,
+    period: Option<f64>,
+    pattern: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let time: Function = ctx.globals().get("getTime")?;
+    let now: f64 = time.call(())?;
+    let start = period.map_or(now, |grid| (now / grid).ceil() * grid);
+    if start == 0.0 {
+        return Ok(pattern);
+    }
+    eval_op(
+        ctx,
+        "~>",
+        rquickjs::Value::new_float(ctx.clone(), start),
+        pattern,
+    )
+}
+
 fn eval_tidal_builtin<'js>(
     ctx: &Ctx<'js>,
     name: &str,
 ) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
     match name {
+        "scale" => return scales::scale(ctx).map(Some),
+        "fit" | "stitch" | "sew" | "randslice" => return selection::selection(ctx, name).map(Some),
+        "once" => {
+            let f = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'js>, pattern: rquickjs::Value<'js>| {
+                    let section = rquickjs::Array::new(ctx.clone())?;
+                    section.set(0, 0)?;
+                    section.set(1, 1)?;
+                    section.set(2, pattern)?;
+                    let sequence: Function = ctx.globals().get("seqP")?;
+                    let pattern = trigger(&ctx, None, sequence.call((section,))?)?;
+                    // An anonymous lane lets several one-shots play alongside d1.
+                    let lane = rquickjs::String::from_str(ctx.clone(), "$")?;
+                    call_method(&ctx, "p", pattern, vec![lane.into_value()])
+                },
+            )?;
+            return Ok(Some(f.into_value()));
+        }
+        "arpeggiate" | "arpg" => {
+            let arp: Function = ctx.globals().get("arp")?;
+            return arp.call(("up",)).map(Some);
+        }
+        "trigger" | "qtrigger" | "qt" => {
+            let period = (name != "trigger").then_some(1.0);
+            let f = Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>, pattern: rquickjs::Value<'js>| trigger(&ctx, period, pattern),
+            )?;
+            return Ok(Some(f.into_value()));
+        }
         "True" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), true))),
         "False" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), false))),
         "not" => {
@@ -854,9 +924,9 @@ fn eval_tidal_builtin<'js>(
             )?;
             return Ok(Some(f.into_value()));
         }
-        "fmap" => {
+        "fmap" | "overlay" | "append" | "fastappend" | "mtrigger" | "mt" => {
             let map = TidalOpFn {
-                op: "<$>".to_owned(),
+                op: if name == "fmap" { "<$>" } else { name }.to_owned(),
                 left: None,
                 right: None,
             };
@@ -935,14 +1005,7 @@ fn eval_tidal_builtin<'js>(
     Ok(None)
 }
 
-fn eval_get<'js>(
-    ctx: &Ctx<'js>,
-    name: &str,
-    env: &rquickjs::Object<'js>,
-) -> rquickjs::Result<rquickjs::Value<'js>> {
-    if env.contains_key(name)? {
-        return env.get(name);
-    }
+fn eval_get<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<rquickjs::Value<'js>> {
     if let Some(&lane) = LANE_NAMES.iter().find(|&&lane| lane == name) {
         let name = Arc::from(lane);
         return Ok(rquickjs::Class::instance(ctx.clone(), TidalLane { name })?.into_value());
@@ -1037,6 +1100,40 @@ fn eval_range<'js>(
     Ok(out.into_value())
 }
 
+/// Keep a bound literal until the call determines its type. Compiling a
+/// Euclidean rhythm as sounds would discard the false steps needed by sew.
+#[rquickjs::class]
+#[derive(Trace, JsLifetime)]
+struct BoundMini {
+    #[qjs(skip_trace)]
+    source: String,
+    #[qjs(skip_trace)]
+    offset: Option<usize>,
+}
+
+fn read_binding<'js>(
+    ctx: &Ctx<'js>,
+    value: rquickjs::Value<'js>,
+    words: Words,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if let Ok(literal) = rquickjs::Class::<BoundMini>::from_value(&value) {
+        let literal = literal.borrow();
+        return mini_at(ctx, words, &literal.source, literal.offset);
+    }
+    if words != Words::General
+        && let Some((pattern, sidecar)) = unwrap_pattern(&value)
+    {
+        let typed = pattern.fmap(move |v| {
+            // The source pattern keeps its values for other uses of the binding.
+            v.as_str()
+                .and_then(|s| words.number(s))
+                .map_or_else(|| v.clone(), Value::F64)
+        });
+        return Ok(derive_wrapper(ctx.clone(), typed, &[sidecar])?.into_value());
+    }
+    Ok(value)
+}
+
 fn make_binding_value<'js>(
     ctx: &Ctx<'js>,
     params: &[String],
@@ -1046,6 +1143,14 @@ fn make_binding_value<'js>(
     depth: usize,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if params.is_empty() {
+        if let TidalExpr::MiniString { value, byte_start } = body {
+            let literal = BoundMini {
+                // The scope can outlive the parsed score in a closure.
+                source: value.clone(),
+                offset: base_offset.and_then(|base| base.checked_add(*byte_start)),
+            };
+            return Ok(rquickjs::Class::instance(ctx.clone(), literal)?.into_value());
+        }
         eval_expr(ctx, body, env, base_offset, depth)
     } else {
         Ok(rquickjs::Class::instance(
@@ -1069,6 +1174,18 @@ fn eval_expr<'js>(
     base_offset: Option<usize>,
     depth: usize,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
+    eval_with_words(ctx, expr, env, base_offset, depth, Words::General)
+}
+
+/// Read pitches and flags before arithmetic and time transforms run.
+fn eval_with_words<'js>(
+    ctx: &Ctx<'js>,
+    expr: &TidalExpr,
+    env: &rquickjs::Object<'js>,
+    base_offset: Option<usize>,
+    depth: usize,
+    words: Words,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
     if depth >= MAX_TIDAL_EVAL_DEPTH {
         return Err(rquickjs::Exception::throw_range(
             ctx,
@@ -1082,27 +1199,31 @@ fn eval_expr<'js>(
             let value = eval_expr(ctx, inner, env, base_offset, next)?;
             eval_neg(ctx, value)
         }
-        TidalExpr::MiniString { value, byte_start } => {
-            let m: Function = ctx.globals().get("m")?;
-            let offset = match base_offset {
-                Some(base) => base.saturating_add(*byte_start) as i64,
-                None => -1,
-            };
-            m.call((value.as_str(), offset))
+        TidalExpr::MiniString { value, byte_start } => mini_at(
+            ctx,
+            words,
+            value,
+            base_offset.and_then(|base| base.checked_add(*byte_start)),
+        ),
+        TidalExpr::Var(name) => {
+            if env.contains_key(name.as_str())? {
+                read_binding(ctx, env.get(name.as_str())?, words)
+            } else {
+                eval_get(ctx, name)
+            }
         }
-        TidalExpr::Var(name) => eval_get(ctx, name, env),
         TidalExpr::Apply(..) => {
             if let Some(call) = plugin_call(expr, env)? {
                 return eval_plugin(ctx, call, expr, env, base_offset, next, None);
             }
-            eval_call(ctx, expr, env, base_offset, next)
+            eval_call(ctx, expr, env, base_offset, next, words)
         }
         // A plugin takes its words in one call, without the pattern.
         TidalExpr::Infix { op, left, .. } if op == "$" && plugin_call(left, env)?.is_none() => {
-            eval_call(ctx, expr, env, base_offset, next)
+            eval_call(ctx, expr, env, base_offset, next, words)
         }
         TidalExpr::Infix { op, left, right } => {
-            let l = eval_expr(ctx, left, env, base_offset, next)?;
+            let l = eval_with_words(ctx, left, env, base_offset, next, words)?;
             // `# vst "comp"` adds the effect to the chain of the pattern, as
             // `.vst("comp")` does, where a union would replace the chain.
             let (core, align) = split_bars(op);
@@ -1120,7 +1241,7 @@ fn eval_expr<'js>(
                 };
                 return eval_plugin(ctx, call, right, env, base_offset, next, Some(&onto));
             }
-            let r = eval_right(ctx, op, right, env, base_offset, next)?;
+            let r = eval_right(ctx, op, right, env, base_offset, next, words)?;
             eval_op(ctx, op, l, r)
         }
         TidalExpr::OpFn(op) => Ok(rquickjs::Class::instance(
@@ -1165,7 +1286,7 @@ fn eval_expr<'js>(
                 };
                 return Ok(rquickjs::Class::instance(ctx.clone(), lambda)?.into_value());
             }
-            let r = eval_right(ctx, op, right, env, base_offset, next)?;
+            let r = eval_right(ctx, op, right, env, base_offset, next, words)?;
             Ok(rquickjs::Class::instance(
                 ctx.clone(),
                 TidalOpFn {
@@ -1182,7 +1303,7 @@ fn eval_expr<'js>(
         TidalExpr::List(items) | TidalExpr::Tuple(items) => {
             let out = rquickjs::Array::new(ctx.clone())?;
             for (idx, item) in items.iter().enumerate() {
-                let value = eval_expr(ctx, item, env, base_offset, next)?;
+                let value = eval_with_words(ctx, item, env, base_offset, next, words)?;
                 out.set(idx, value)?;
             }
             Ok(out.into_value())
@@ -1198,7 +1319,7 @@ fn eval_expr<'js>(
                 let value = make_binding_value(ctx, params, rhs, &child_env, base_offset, next)?;
                 child_env.set(name.as_str(), value)?;
             }
-            eval_expr(ctx, body, &child_env, base_offset, next)
+            eval_with_words(ctx, body, &child_env, base_offset, next, words)
         }
         TidalExpr::If {
             cond,
@@ -1206,9 +1327,9 @@ fn eval_expr<'js>(
             else_branch,
         } => {
             if eval_condition(ctx, cond, env, base_offset, next)? {
-                eval_expr(ctx, then_branch, env, base_offset, next)
+                eval_with_words(ctx, then_branch, env, base_offset, next, words)
             } else {
-                eval_expr(ctx, else_branch, env, base_offset, next)
+                eval_with_words(ctx, else_branch, env, base_offset, next, words)
             }
         }
         TidalExpr::Do(stmts) => {
@@ -1230,8 +1351,9 @@ fn eval_right<'js>(
     env: &rquickjs::Object<'js>,
     base_offset: Option<usize>,
     depth: usize,
+    words: Words,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let value = eval_expr(ctx, right, env, base_offset, depth)?;
+    let value = eval_with_words(ctx, right, env, base_offset, depth, words)?;
     let TidalExpr::Var(name) = right else {
         return Ok(value);
     };
@@ -1327,6 +1449,7 @@ fn eval_call<'js>(
     env: &rquickjs::Object<'js>,
     base_offset: Option<usize>,
     depth: usize,
+    output: Words,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     let Call {
         head,
@@ -1346,11 +1469,20 @@ fn eval_call<'js>(
         }
     };
     let at_once = words_at_once(ctx, name, &result, adjacent)?;
-    let mut args = Vec::with_capacity(words.len());
-    for word in words {
+    let count = words.len();
+    let mut args = Vec::with_capacity(count);
+    for (position, word) in words.into_iter().enumerate() {
         let index = args.len();
         let reading = argument_reading(ctx, name, index)?;
-        let value = eval_argument(ctx, word, reading, env, base_offset, depth)?;
+        let words = match (name, index) {
+            ("n", 0) => Words::Notes,
+            ("struct" | "mask" | "stitch" | "sew", 0) => Words::Flags,
+            ("overlay" | "append" | "fastappend" | "stitch" | "sew", _) => output,
+            ("s" | "sound" | "note" | "up", _) => Words::General,
+            _ if position + 1 == count => output,
+            _ => Words::General,
+        };
+        let value = eval_argument(ctx, word, reading, env, base_offset, depth, words)?;
         match tuple_numbers(ctx, name, index, &value)? {
             Some(numbers) => args.extend(numbers),
             None => args.push(value),
@@ -1374,6 +1506,7 @@ fn eval_argument<'js>(
     env: &rquickjs::Object<'js>,
     base_offset: Option<usize>,
     depth: usize,
+    words: Words,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     match arg {
         TidalExpr::MiniString { value, .. } if reading.text && reading.value => {
@@ -1392,14 +1525,14 @@ fn eval_argument<'js>(
             for (index, arg) in items.iter().enumerate() {
                 out.set(
                     index,
-                    eval_argument(ctx, arg, item, env, base_offset, depth)?,
+                    eval_argument(ctx, arg, item, env, base_offset, depth, words)?,
                 )?;
             }
             return Ok(out.into_value());
         }
         _ => {}
     }
-    let value = eval_expr(ctx, arg, env, base_offset, depth)?;
+    let value = eval_with_words(ctx, arg, env, base_offset, depth, words)?;
     if reading.value {
         constant(value)
     } else {
@@ -1545,6 +1678,26 @@ fn eval_plugin<'js>(
     Ok(plugin.into_value())
 }
 
+fn mini_at<'js>(
+    ctx: &Ctx<'js>,
+    words: Words,
+    value: &str,
+    offset: Option<usize>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let offset = offset.filter(|at| at.checked_add(value.len() + 1).is_some());
+    if value.contains(['\'', '&'])
+        || words == Words::Flags
+        || (words == Words::Notes && value.bytes().any(|b| b.is_ascii_alphabetic()))
+    {
+        let pattern = words
+            .pattern(value, offset)
+            .map_err(|error| throw_type_error(ctx, &error.to_string()))?;
+        return Ok(derive_wrapper(ctx.clone(), pattern, &[])?.into_value());
+    }
+    let m: Function = ctx.globals().get("m")?;
+    m.call((value, offset.map_or(-1, |at| at as i64)))
+}
+
 /// A string as one text, marked at its place in the score.
 fn text_at<'js>(
     ctx: &Ctx<'js>,
@@ -1580,7 +1733,21 @@ fn eval_stmts<'js>(
                 result = value;
             }
             TidalStmt::Expr(expr) => {
+                if let TidalExpr::Var(name) = expr
+                    && !env.contains_key(name.as_str())?
+                    && let Some(table) = table_text(name)
+                {
+                    log_lines(ctx, &table)?;
+                    continue;
+                }
                 let val = eval_expr(ctx, expr, env, base_offset, depth)?;
+                if let Some(diagram) = val.as_string()
+                    && matches!(call_parts(expr).head, TidalExpr::Var(name) if name == "drawLine")
+                    && !env.contains_key("drawLine")?
+                {
+                    log_lines(ctx, &diagram.to_string()?)?;
+                    continue;
+                }
                 if let TidalExpr::Var(name) = expr
                     && ZERO_ARG_ACTIONS.contains(&name.as_str())
                     && !env.contains_key(name.as_str())?
@@ -1604,7 +1771,38 @@ fn eval_stmts<'js>(
             }
         }
     }
-    Ok(result)
+    read_binding(ctx, result, Words::General)
+}
+
+/// Reference queries and drawings leave the playing lanes alone.
+fn log_lines(ctx: &Ctx<'_>, text: &str) -> rquickjs::Result<()> {
+    let log: Function = ctx.globals().get("logger")?;
+    for line in text.lines() {
+        log.call::<_, ()>((line,))?;
+    }
+    Ok(())
+}
+
+fn table_text(name: &str) -> Option<String> {
+    match name {
+        "scaleList" => Some(scales::names().collect::<Vec<_>>().join(" ")),
+        "chordList" => Some(
+            CHORDS
+                .iter()
+                .map(|(names, _)| *names)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        "chordTable" => {
+            use std::fmt::Write;
+            let mut table = String::new();
+            for (names, intervals) in CHORDS {
+                writeln!(table, "{names} {intervals:?}").ok()?;
+            }
+            Some(table)
+        }
+        _ => None,
+    }
 }
 
 fn eval_program<'js>(

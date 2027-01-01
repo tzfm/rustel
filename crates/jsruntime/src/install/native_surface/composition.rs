@@ -166,16 +166,47 @@ pub(super) fn morph<'js>(
     derive_wrapper(ctx, pattern, &sidecars)
 }
 
-pub(super) fn seq_p_loop<'js>(
+fn sections_once(sections: Vec<(Fraction, Fraction, Pattern)>) -> Pattern {
+    // Query only the active part of each section. Each part keeps the
+    // original event lengths and starts counting cycles at its first cycle.
+    let span = rustel_core::signal_static(|_, _| 0.0);
+    let mut windows = Vec::with_capacity(sections.len());
+    let mut patterns = Vec::with_capacity(sections.len());
+    for (start, stop, pattern) in sections {
+        if start >= stop {
+            continue;
+        }
+        let section = rustel_core::TimeSpan::new(start, stop);
+        let index = patterns.len() as f64;
+        windows.push(span.map_haps_native(move |hap| {
+            let part = section.intersection(&hap.part())?;
+            Some(Hap::new(Some(section), part, Value::F64(index)))
+        }));
+        patterns.push(if start.sam() == Fraction::ZERO {
+            pattern
+        } else {
+            pattern.late(start.sam())
+        });
+    }
+    rustel_core::pick_dense(
+        rustel_core::stack(windows),
+        patterns.into_boxed_slice(),
+        rustel_core::PickIndexMode::Clamp,
+        rustel_core::JoinMode::Inner,
+    )
+}
+
+pub(super) fn seq_p<'js>(
     ctx: Ctx<'js>,
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+    name: &str,
 ) -> NativeResult<'js> {
     let mut previous = Fraction::ZERO;
     let mut sections = Vec::with_capacity(args.0.len());
     let mut sidecars = Vec::with_capacity(args.0.len());
     for value in args.0 {
         let section = value.as_array().ok_or_else(|| {
-            rquickjs::Exception::throw_type(&ctx, "seqPLoop sections must be arrays")
+            rquickjs::Exception::throw_type(&ctx, &format!("{name} sections must be arrays"))
         })?;
         // Only the length is compared, but through the guard (see
         // `js_array_len`).
@@ -188,20 +219,23 @@ pub(super) fn seq_p_loop<'js>(
             Some(index) => {
                 let value: rquickjs::Value = section.get(index)?;
                 Fraction::from_f64(coerced_number(&ctx, value)?).ok_or_else(|| {
-                    rquickjs::Exception::throw_range(&ctx, "seqPLoop start must be finite")
+                    rquickjs::Exception::throw_range(&ctx, &format!("{name} start must be finite"))
                 })?
             }
             None => previous,
         };
         let stop_value: rquickjs::Value = section.get(stop_index)?;
         let stop = Fraction::from_f64(coerced_number(&ctx, stop_value)?).ok_or_else(|| {
-            rquickjs::Exception::throw_range(&ctx, "seqPLoop stop must be finite")
+            rquickjs::Exception::throw_range(&ctx, &format!("{name} stop must be finite"))
         })?;
         let pattern_value: rquickjs::Value = section.get(pattern_index)?;
         let (pattern, sidecar) = reify_bridged(&ctx, &pattern_value)?;
         sidecars.push(sidecar);
         sections.push((start, stop, pattern));
         previous = stop;
+    }
+    if name == "seqP" {
+        return derive_wrapper(ctx, sections_once(sections), &sidecars);
     }
     let total = previous;
     if total == Fraction::ZERO {

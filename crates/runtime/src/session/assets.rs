@@ -653,8 +653,7 @@ impl Session {
                 .into_iter()
                 .chain([sound.s.as_str()])
             {
-                // A synth has no file to load or keep. `one` and `blue` play
-                // a sample when a bank has one, so they are warmed.
+                // Warm names shared by a synth and a sample bank.
                 if rustel_voice::is_synth_only_sound(name) {
                     continue;
                 }

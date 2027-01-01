@@ -165,6 +165,23 @@ pub fn note_to_midi(note: &str, default_octave: i32) -> Result<f64, String> {
     try_note_to_midi(note, default_octave).ok_or_else(|| format!("not a note: \"{note}\""))
 }
 
+/// A Tidal note name as semitones from c5, the default octave's C.
+pub fn tidal_note(atom: &str) -> Option<f64> {
+    let name = atom.strip_prefix(['-', '+']).unwrap_or(atom);
+    let (letter, suffix) = name.split_at_checked(1)?;
+    let octave = suffix.trim_start_matches(['s', 'f', 'n', '#', 'b']);
+    let accidentals = &suffix[..suffix.len() - octave.len()];
+    let octave = if octave.is_empty() {
+        5
+    } else {
+        octave.parse().ok()?
+    };
+    // The MIDI parser numbers c5 as 72.
+    let pitch =
+        try_note_to_midi(letter, octave)? - 72.0 + f64::from(accidentals_offset(accidentals));
+    Some(if atom.starts_with('-') { -pitch } else { pitch })
+}
+
 /// A MIDI note number as a name, for a display a musician can read.
 ///
 /// Octave numbering matches [`note_to_midi`]'s: middle C (60) is c4 there, so

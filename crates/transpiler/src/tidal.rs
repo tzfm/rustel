@@ -399,6 +399,14 @@ pub fn tidal_library_name(name: &str) -> &str {
     match name {
         "up" => "note",
         "fmap" => "withValue",
+        "arpeggiate" | "arpg" => "arp",
+        "somecycles" => "someCycles",
+        "somecyclesBy" => "someCyclesBy",
+        "overlay" => "stack",
+        "append" => "cat",
+        "fastappend" => "fastcat",
+        "rotL" => "early",
+        "rotR" => "late",
         other => other,
     }
 }
@@ -591,12 +599,39 @@ impl Parser {
                 self.bump();
                 continue;
             }
+            if matches!(&tok.kind, TokenKind::Ident(name) if name == "import") {
+                self.parse_import()?;
+                continue;
+            }
             self.parse_stmt_into(self.base_col, &mut stmts)?;
             while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Semi)) {
                 self.bump();
             }
         }
         Ok(stmts)
+    }
+
+    /// The two built-in tables are already in scope. No module is loaded.
+    fn parse_import(&mut self) -> Result<(), String> {
+        self.bump();
+        for part in ["Sound", ".", "Tidal", "."] {
+            if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Ident(s) | TokenKind::Op(s)) if s == part)
+            {
+                return Err(
+                    "tidal: expected import Sound.Tidal.Chords or Sound.Tidal.Scales".into(),
+                );
+            }
+            self.bump();
+        }
+        if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Ident(s)) if matches!(s.as_str(), "Chords" | "Scales"))
+        {
+            return Err("tidal: only the Chords and Scales tables are available".into());
+        }
+        self.bump();
+        if !self.is_stmt_boundary(self.base_col) {
+            return Err("tidal: expected the end of the import".into());
+        }
+        Ok(())
     }
 
     fn try_binding_head(&self) -> Option<(String, Vec<String>, usize)> {
@@ -1192,8 +1227,10 @@ pub fn tidal_mini_locations(source: &str, base_offset: usize) -> Vec<(usize, usi
     let mut spans = Vec::new();
     for tok in tokens {
         if let TokenKind::String(value) = tok.kind
-            && let Ok(leaves) =
-                rustel_mini::leaf_locations(&value, base_offset.saturating_add(tok.byte_start + 1))
+            && let Ok(leaves) = rustel_mini::tidal::leaf_locations(
+                &value,
+                base_offset.saturating_add(tok.byte_start + 1),
+            )
         {
             for (start, end) in leaves {
                 if start < end && end <= limit {

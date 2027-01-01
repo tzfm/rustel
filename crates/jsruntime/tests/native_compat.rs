@@ -154,6 +154,27 @@ fn edo_scale_accepts_literal_arrays_and_patterned_definitions() {
 }
 
 #[test]
+fn seq_p_starts_overlapping_sections_once_at_their_own_cycle_zero() {
+    let runtime = runtime();
+    for score in [
+        r#"tidal`d1 $ seqP [(1, 3, n "<1 2>"), (2, 2.5, n "3 4")]`"#,
+        r#"seqP([1, 3, n("<1 2>")], [2, 2.5, n("3 4")])"#,
+    ] {
+        let haps = evaluate_over(&runtime, score, Fraction::int(5));
+        assert_eq!(haps.len(), 3, "{score}");
+        for (at, n) in [(1, 1.0), (2, 2.0), (2, 3.0)] {
+            assert!(
+                haps.iter().any(|hap| {
+                    hap.part().begin == Fraction::int(at)
+                        && hap.value.get("n") == Some(&Value::F64(n))
+                }),
+                "{score} is missing n {n} at cycle {at}"
+            );
+        }
+    }
+}
+
+#[test]
 fn native_slice_splice_fit_and_scrub_keep_their_values() {
     let runtime = runtime();
     let haps = evaluate(&runtime, r#"s("bd").splice(4,"0 2")"#);
