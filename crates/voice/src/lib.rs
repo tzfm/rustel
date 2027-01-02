@@ -33,8 +33,8 @@ use modulators::{ModulatedNote, modulator_controls_with_samples};
 use modulators::{filter_lfo_control, modulator_controls};
 pub use reference::SOUND_REFERENCE;
 pub use sources::{
-    ZZFX_NEEDS_A_LIST, bank_prefixed, banked_name, ignored_loop_points, is_wavetable_name,
-    js_number_spelling, sample_default_midi, talkit_refusal,
+    ZZFX_NEEDS_A_LIST, bank_prefixed, banked_name, ignored_loop_points, is_fallback_synth,
+    is_wavetable_name, js_number_spelling, note_from_midi, sample_default_midi, talkit_refusal,
 };
 use sources::{
     fm_controls, oscillator_waveform, partials_controls, pulse_width_lfo_controls,
@@ -94,6 +94,28 @@ mod classification_tests {
             "classification changed the diagnostic"
         );
         error
+    }
+
+    #[test]
+    fn tidal_synth_notes_count_semitones_from_middle_c() {
+        for name in ["supermandolin", "superpiano"] {
+            let pitch = |value: Value| {
+                detailed(&value, &Lookup::Unknown)
+                    .expect("native synth")
+                    .freq_hz
+            };
+            let middle_c = pitch(json!({ "s": name, "n": 0 }));
+            assert!((middle_c - 261.62558).abs() < 0.001);
+            assert_eq!(pitch(json!({ "s": name, "note": "c4" })), middle_c / 2.0);
+            assert_eq!(
+                pitch(json!({ "s": name, "note": "c", "octave": 4 })),
+                middle_c / 2.0
+            );
+            assert_eq!(pitch(json!({ "s": name, "n": "a" })), 440.0);
+            assert_eq!(pitch(json!({ "s": name, "note": 9 })), 440.0);
+            assert_eq!(pitch(json!({ "s": name, "n": -3 })), 220.0);
+            assert_eq!(pitch(json!({ "s": name, "freq": 330, "n": 9 })), 330.0);
+        }
     }
 
     #[test]
@@ -276,6 +298,10 @@ mod classification_tests {
             SampleResolution::Unknown
         }
 
+        fn has_supercollider_synth(&self, _: &str, _: f64) -> bool {
+            true
+        }
+
         fn supercollider(&self, request: &ScVoiceRequest<'_>) -> Result<InsertControls, String> {
             Ok(
                 InsertControls::new(InsertKey::default()).with_note(InsertNote {
@@ -336,6 +362,17 @@ mod classification_tests {
                     VoiceError::InvalidControl(format!("{name} must be a finite number"))
                 );
             }
+        }
+    }
+
+    #[test]
+    fn tidal_presets_leave_existing_samples_and_synthdefs_in_place() {
+        for name in ["supermandolin", "superpiano"] {
+            let value = json!({ "s": name });
+            let sample = detailed(&value, &Lookup::Found).expect("sample");
+            assert_eq!(sample.sample.unwrap().sample, rustel_audio::SampleId(7));
+            let synth = detailed(&value, &SynthDef).expect("SynthDef");
+            assert!(synth.controls.instrument.is_some());
         }
     }
 
@@ -2506,6 +2543,8 @@ pub const NATIVE_SYNTH_SOUNDS: &[&str] = &[
     "square",
     "sawtooth",
     "supersaw",
+    "supermandolin",
+    "superpiano",
     "pulse",
     "sbd",
     "goabd",
@@ -2526,12 +2565,10 @@ pub const NATIVE_SYNTH_SOUNDS: &[&str] = &[
 
 /// Whether a native synth name gives way to a sample of the same name.
 ///
-/// `one` is a common name for a sample file, and Dirt-Samples has a `blue`
-/// folder. A host with a sample of that name plays the sample, and only a
-/// host with none plays the constant signal or the blue noise. Every other
-/// native synth name is never an unbanked sample.
+/// `one` is a common filename and Dirt-Samples has a `blue` folder.
+/// Tidal presets also leave existing samples and SynthDefs in place.
 pub fn native_synth_yields_to_sample(name: &str) -> bool {
-    matches!(name, "one" | "blue")
+    matches!(name, "one" | "blue") || is_fallback_synth(name)
 }
 
 /// Whether a sound name is a native synth and never a sample: every native
@@ -3260,10 +3297,11 @@ fn resolve_voice_at(
                     );
                 }
                 plays_csound = object.contains_key("csound") || object.contains_key("csoundm");
+                let sent_to_osc = object.contains_key("osc")
+                    || object.contains_key("oscport")
+                    || object.contains_key("superdirt");
                 let sc_fallback_from_s = !plays_csound
-                    && !object.contains_key("osc")
-                    && !object.contains_key("oscport")
-                    && !object.contains_key("superdirt")
+                    && !sent_to_osc
                     && !object.contains_key("vsti")
                     && !object.contains_key("bank")
                     && object
@@ -3273,15 +3311,13 @@ fn resolve_voice_at(
                             if !samples.has_supercollider_synth(name, target_time) {
                                 return false;
                             }
-                            if is_native_synth_sound(name) {
+                            if is_native_synth_sound(name) && !is_fallback_synth(name) {
                                 return false;
                             }
                             matches!(samples.resolve(name, 0.0, 60.0), SampleResolution::Unknown)
                         });
                 plays_sc = !plays_csound
-                    && !object.contains_key("osc")
-                    && !object.contains_key("oscport")
-                    && !object.contains_key("superdirt")
+                    && !sent_to_osc
                     && !object.contains_key("vsti")
                     && (object.contains_key("sc_synth")
                         || object.contains_key("scsynth")
@@ -3344,11 +3380,17 @@ fn resolve_voice_at(
                 let stretch = optional_f64(object.get("stretch"), "stretch")?
                     .map(|s| checked_f32(s, "stretch"))
                     .transpose()?;
-                let fm = fm_controls(object)?;
+                let sampled = sample.is_some() || wavetable.is_some();
+                let preset = if plays_plugin || sampled || sent_to_osc {
+                    None
+                } else {
+                    sources::TidalVoice::from_controls(object)
+                };
+                let fm = fm_controls(object, preset.as_ref())?;
                 // Oscillator defaults are [0.001, 0.05, 0.6, 0.01].
                 // Bus receivers keep full sustain: [0.001, 0.05, 1, 0.01].
                 // Samples and wavetables use [0.001, 0.001, 1, 0.01].
-                let envelope = resolve_envelope(object, sample.is_some() || wavetable.is_some())?;
+                let envelope = resolve_envelope(object, sampled, preset.as_ref())?;
                 // Resolved BEFORE the modulators: an `fmh` modulator rides an
                 // operator frequency, which is a multiple of this.
                 let frequency = if plays_csound {
@@ -3375,6 +3417,7 @@ fn resolve_voice_at(
                         // `freq` is gated by truthiness: an explicit 0 falls
                         // through to the note path.
                         Some(freq) if freq != 0.0 => checked_frequency(freq)?,
+                        _ if preset.is_some() => sources::tidal_pitch(object)?,
                         _ => {
                             // `n` selects a sound variant. Only `note` sets the pitch here.
                             let sound = object.get("s").and_then(serde_json::Value::as_str);
@@ -3436,7 +3479,13 @@ fn resolve_voice_at(
                             && !plays_csound
                             && !(plays_sc && object.contains_key("sc_synth")) =>
                     {
-                        checked_frequency(frequency * 2f64.powf(octave))?
+                        // The Tidal instruments number middle C as octave 5.
+                        let shift = if preset.is_some() {
+                            octave - 5.0
+                        } else {
+                            octave
+                        };
+                        checked_frequency(frequency * 2f64.powf(shift))?
                     }
                     _ => frequency,
                 };
@@ -3540,12 +3589,10 @@ fn resolve_voice_at(
                         optional_f64(object.get("busgain"), "busgain")?.unwrap_or(1.0),
                         "busgain",
                     )?,
-                    waveform: if plays_plugin
-                        || sample.is_some()
-                        || wavetable.is_some()
-                        || synth.is_some()
-                    {
+                    waveform: if plays_plugin || sampled || synth.is_some() {
                         rustel_audio::Waveform::Sine
+                    } else if let Some(preset) = preset {
+                        preset.waveform
                     } else {
                         oscillator_waveform(object)?
                     },
@@ -3639,7 +3686,7 @@ fn resolve_voice_at(
                     djf: optional_f64(object.get("djf"), "djf")?
                         .map(|v| checked_f32(v, "djf"))
                         .transpose()?,
-                    partials: if sample.is_some() || wavetable.is_some() || synth.is_some() {
+                    partials: if sampled || synth.is_some() {
                         None
                     } else {
                         partials_controls(object)?

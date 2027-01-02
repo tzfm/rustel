@@ -814,6 +814,10 @@ impl Session {
         };
         self.js.set_shared_score(self.is_shared_js_active());
         self.keep_started_library();
+        // Tidal table queries have output even when no note is scheduled.
+        if language == Language::Tidal && evaluated.is_ok() && seed.is_none() {
+            self.drain_score_log();
+        }
         if evaluated.is_err() {
             // The playing score keeps the names of its own imports.
             self.js.show_last_good_imports();

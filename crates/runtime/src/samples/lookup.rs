@@ -159,10 +159,8 @@ impl SampleLibrary {
 
     /// The machines among `banks` that do not carry `s("name")`: each is
     /// judged by the banked spelling the voice builds (`{bank}_{name}`),
-    /// which playback reads without regard to case. A native synth is
-    /// carried by every machine - its dispatch reads the raw name the bank
-    /// never touches. The plain spelling is not an answer here: the voice
-    /// resolves the banked name and nothing else.
+    /// which playback reads without regard to case. Native synths use the
+    /// raw name, except for fallback presets that require an unbanked sound.
     ///
     /// A bank control is a pattern like any other: `.bank("A B")` alternates
     /// machines across the statement's haps, and `.bank("A,B")` stacks them.
@@ -170,7 +168,7 @@ impl SampleLibrary {
     /// play on, so which machines go without is a question a score can act
     /// on, and only an empty answer says the sound cannot sound at all.
     pub fn banks_missing_sound(&self, name: &str, banks: &[String]) -> Vec<String> {
-        if rustel_voice::is_native_synth_sound(name) {
+        if rustel_voice::is_native_synth_sound(name) && !rustel_voice::is_fallback_synth(name) {
             return Vec::new();
         }
         banks

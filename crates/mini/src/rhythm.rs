@@ -5802,12 +5802,16 @@ impl<'a> Build<'a> for Planner<'a, '_> {
     type Step = Option<(Id, u32)>;
     type Lane = Option<Steps>;
 
-    fn atom(&mut self, word: &'a str, _: Span, span: Span) -> Option<Id> {
+    fn atom(&mut self, word: &'a str, _: Span, span: Span) -> Result<Option<Id>, String> {
         let kind = match word {
             "-" | "~" => Kind::Rest,
             _ => {
-                let at = written_at(self.src, self.offset, &span)?;
-                Kind::atom(self.value(word, span.end)?, at)?
+                let Some(kind) = written_at(self.src, self.offset, &span)
+                    .and_then(|at| Kind::atom(self.value(word, span.end)?, at))
+                else {
+                    return Ok(None);
+                };
+                kind
             }
         };
         let facts = Facts {
@@ -5816,7 +5820,7 @@ impl<'a> Build<'a> for Planner<'a, '_> {
             layers: u32::from(matches!(kind, Kind::Atom { .. })),
             word: true,
         };
-        self.room.plans.add(kind, facts)
+        Ok(self.room.plans.add(kind, facts))
     }
 
     fn step(&mut self, node: Option<Id>, _: Span, weight: f64) -> Option<(Id, u32)> {

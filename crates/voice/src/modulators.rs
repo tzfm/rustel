@@ -791,7 +791,7 @@ pub(super) fn modulator_controls_with_samples(
                     let index = numeric(amount).filter(|index| *index != 0.0)?;
                     Some((rustel_audio::ModTarget::FmIndex(slot), index, false))
                 } else {
-                    fm_controls(object).ok().flatten()?.operators[slot_index]?;
+                    fm_controls(object, None).ok().flatten()?.operators[slot_index]?;
                     let harmonicity = object
                         .get(FM_HARMONICITY_KEYS[slot_index])
                         .and_then(serde_json::Value::as_f64)

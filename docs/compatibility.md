@@ -23,6 +23,41 @@ Studio's reference describes each call and its limits.
 | `tidal`, `initTidal` | Native bounded Haskell/Tidal frontend supporting `d1`..`d16` and `p "name"` lanes, `do` blocks, `let` and `where` bindings, `if`/`then`/`else`, tuples, list cons and concat (`:`, `++`), negative arguments, backtick infix application, curried application, lambdas, operator sections, lists, mini-notation source offsets, plugin calls with their parameters (`vst "ott" "depth" 0.6`), type annotations and signatures such as `:: Pattern Double`, which are read and skipped, and Tidal combination operators (`$`, `&`, `.`, `#`, `>`, `+`, `-`, `*`, `/`, `|+`, `+|`, `|+|`, `||+` and the same for `-`, `*`, `/`, `%`, `**`, `<`, `>`, `~>`, `<~`, `<$>`, and `%` for ratios such as `1%8`). A string is mini-notation, except where the function takes a text, such as `bbexpr` or `csound`. A tuple of numbers gives as many arguments, as in `zoom (0.25, 0.75)`. A function on the right of `#`, such as `csound "triangle"`, `midi 0` or `fast 2`, gets the pattern. General Haskell features such as type classes and pattern matching are not supported. A `.tidal` file is one Tidal program with no wrapper. In Studio, Scene ▸ Language ▸ Tidal renames a scene to `.tidal`. |
 | `mondo`, `mondolang`, `mondi` | Native bounded Mondo frontend supporting `[]`, `<>`, `{}` sequences, `,`/`$` stacks, `|` choices, infix operators (`*`, `/`, `:`, `!`, `@`, `%`, `?`, `+`, `-`, `..`, `&`), `#` pipes (a name that is only a pattern method, such as `sc`, is called on the piped pattern), leading `#` lambdas, Lisp forms (`fn`, `let`, `def`, `match`, `if`), patterned function application, and live source offsets. An argument is a pattern, except where the function takes a value, such as the port of `# midi 0` or the URL of `samples`. As upstream, a `$` lane cannot be muted or soloed: `_$:` and `S$:` are Strudel labels, not Mondo syntax. A `.mondo` file is one Mondo program with no wrapper; in Studio, Scene ▸ Language ▸ Mondo renames a scene to `.mondo`. |
 
+## Tidal chords and scales
+
+In a `.tidal` score, `n` reads pitches in semitones from middle C.
+`c5` is 0 and `c4` is -12. Write `'maj` for C major or put the root
+before the apostrophe. A second apostrophe sets the voice count.
+`c'maj'4` gives 0, 4, 7 and 12. The limit is 128 voices per chord.
+Use `'i` for an inversion, `'o` for an open voicing or `'d2` for drop 2.
+
+```tidal
+d1 $ arpeggiate $ n "c'maj'4 e'min7" # s "superpiano"
+d2 $ n (scale "minor" "0 2 4 6") # s "supermandolin"
+```
+
+`arpeggiate` plays the notes in order within each chord's step.
+Use `arp "<updown thumbup>"` to change the order each cycle.
+`qtrigger` aligns the start of a pattern to the next cycle when you edit it.
+`seqP` plays each section once at its specified cycles.
+
+Run `chordList`, `chordTable` or `scaleList` on a line of its own to print
+the names or intervals in the log. The imports `Sound.Tidal.Chords` and
+`Sound.Tidal.Scales` are optional. Use `drawLine "a b ~ c"` to see the rhythm.
+
+Rustel uses local FM sounds for `supermandolin` and `superpiano` when no
+sample or SynthDef has that name. On these presets, `octave 5` keeps
+the pitch and `octave 4` lowers it by an octave.
+To play chords through SuperDirt, use `n` and add
+`# superdirt 57120 57110` with SuperDirt running. Rustel sends `note`
+as an absolute MIDI pitch over OSC.
+
+Some course examples need changes. Use `legato` for a multiple of the
+step duration. The local `sustain` control sets the envelope level.
+On the local `supersaw`, use `note` for pitch. Its `n` control sets detune.
+Rustel does not support `resetCycles`, `stripe`, `ur` or patterns inside
+chord modifiers. To alternate voice counts, write `n "<c'maj'4 c'maj'6>"`.
+
 ## Unsupported features
 
 | Feature | Limit |

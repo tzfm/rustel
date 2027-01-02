@@ -23,6 +23,7 @@ use rustel_fraction::Fraction;
 
 mod krill_unicode_generated;
 mod rhythm;
+pub mod tidal;
 
 pub use rhythm::Room;
 use rhythm::{Planned, Rhythm};
@@ -243,8 +244,13 @@ pub(crate) trait Build<'a>: Sized {
     type Step;
     type Lane;
 
+    fn tidal_words(&self) -> bool {
+        false
+    }
+
     /// A word, with the span of its element and the span of its leaf.
-    fn atom(&mut self, word: &'a str, private_span: Span, span: Span) -> Self::Node;
+    fn atom(&mut self, word: &'a str, private_span: Span, span: Span)
+    -> Result<Self::Node, String>;
     /// A slice with its postfix operators, at its weight.
     fn step(&mut self, node: Self::Node, private_span: Span, weight: f64) -> Self::Step;
     fn sequence(
@@ -338,19 +344,33 @@ pub(crate) enum Postfix<N, S> {
 }
 
 /// The builder of the syntax tree.
-struct Tree;
+enum Tree {
+    Mini,
+    TidalLocations,
+    Tidal {
+        words: tidal::Words,
+        remaining: usize,
+    },
+}
 
 impl<'a> Build<'a> for Tree {
     type Node = Ast;
     type Step = Step;
     type Lane = AltLane;
 
-    fn atom(&mut self, word: &'a str, private_span: Span, span: Span) -> Ast {
-        Ast::Atom {
+    fn tidal_words(&self) -> bool {
+        !matches!(self, Self::Mini)
+    }
+
+    fn atom(&mut self, word: &'a str, private_span: Span, span: Span) -> Result<Ast, String> {
+        if let Self::Tidal { words, remaining } = self {
+            return words.atom(word, private_span, span, remaining);
+        }
+        Ok(Ast::Atom {
             value: word.to_owned(),
             private_span,
             span,
-        }
+        })
     }
 
     fn step(&mut self, ast: Ast, private_span: Span, weight: f64) -> Step {
@@ -806,6 +826,9 @@ impl<'a, B: Build<'a>> Parser<'a, B> {
 
     #[inline(always)]
     fn word_char_len(&self, at: usize) -> Option<usize> {
+        if self.builder.tidal_words() && matches!(self.src.get(at), Some(b'\'' | b'&')) {
+            return Some(1);
+        }
         word_char_len(self.src, at)
     }
 
@@ -1415,7 +1438,15 @@ impl<'a, B: Build<'a>> Parser<'a, B> {
                     end: self.pos,
                 };
                 Ok(Parsed {
-                    node: self.builder.atom(word, private_span, span),
+                    node: self
+                        .builder
+                        .atom(word, private_span, span)
+                        .map_err(|message| ParseError {
+                            message,
+                            offset: start,
+                            line: self.line_at(start),
+                            phase: ErrorPhase::Parse,
+                        })?,
                     depth: 1,
                     start: location_start,
                 })
@@ -1509,7 +1540,7 @@ const ASCII_STEP_CHARS: [bool; 256] = {
 };
 
 pub fn parse(src: &str) -> Result<Ast, ParseError> {
-    read(src, Tree).map(|(ast, _)| ast)
+    read(src, Tree::Mini).map(|(ast, _)| ast)
 }
 
 /// What `builder` makes of `src`, and the builder after the parse.
@@ -1543,7 +1574,11 @@ pub(crate) fn read<'a, B: Build<'a>>(src: &'a str, builder: B) -> Result<(B::Nod
 /// Byte ranges of every mini leaf. This is the native equivalent of pinned
 /// `getLeafLocations` and is consumed by the Rust transpiler.
 pub fn leaf_locations(src: &str, offset: usize) -> Result<Vec<(usize, usize)>, ParseError> {
-    let ast = parse(src)?;
+    locations(src, offset, Tree::Mini)
+}
+
+fn locations(src: &str, offset: usize, tree: Tree) -> Result<Vec<(usize, usize)>, ParseError> {
+    let (ast, _) = read(src, tree)?;
     let mut leaves = Vec::new();
     collect_leaf_spans(&ast, &mut leaves);
     Ok(leaves
@@ -1943,7 +1978,8 @@ fn struck(built: &Built, pulses: i32, steps: f64, rotation: i32) -> Option<Rhyth
 /// Expand `!n` replication, then divide one cycle among the steps in
 /// proportion to their `@n` weights: plain `fastcat` when every weight is 1,
 /// `timecat` otherwise.
-fn build_seq(items: &[Step]) -> Built {
+fn build_seq(items: &[Step], words: tidal::Words) -> Built {
+    let compile = |ast: &Ast| compile_with(ast, words);
     // Steps of the weight one, the common sequence: plain `fastcat`, where
     // a step with `!n` is built one time.
     if evenly_weighted(items) {
@@ -2215,12 +2251,14 @@ fn argument_context_inline(ast: &Ast) -> ArgSpans {
 }
 
 fn build_validated(ast: &Ast) -> Pattern {
-    compile(ast).into_pattern()
+    compile_with(ast, tidal::Words::General).into_pattern()
 }
 
 /// The pattern of `ast`, as plain values where the construct is made of
 /// them and as a graph where it is not.
-fn compile(ast: &Ast) -> Built {
+fn compile_with(ast: &Ast, words: tidal::Words) -> Built {
+    let compile = |child: &Ast| compile_with(child, words);
+    let build_validated = |child: &Ast| compile(child).into_pattern();
     match ast {
         // krill's `step_char` includes `-` and `~`, so both are legal inside a
         // token (`-1`, `c-3`). But a token that is ENTIRELY `-` or `~` is a
@@ -2236,7 +2274,7 @@ fn compile(ast: &Ast) -> Built {
             Built::Rhythm(Rhythm::atom(atom_value(value), current_leaf_span(span)))
         }
         Ast::Silence { .. } => Built::Rhythm(Rhythm::rest()),
-        Ast::Seq { items, .. } => build_seq(items),
+        Ast::Seq { items, .. } => build_seq(items, words),
         Ast::Replicated { pat, amount, .. } => {
             let amount = native_weight(*amount);
             let built = match compile(pat) {
@@ -2268,7 +2306,7 @@ fn compile(ast: &Ast) -> Built {
                             Built::Rhythm(Rhythm::rest())
                         } else {
                             at_rate(
-                                build_seq(&lane.items),
+                                build_seq(&lane.items, words),
                                 Fraction::ONE.checked_div(total),
                                 &[],
                                 |lane| lane.slow(total),
@@ -2472,10 +2510,12 @@ fn compile(ast: &Ast) -> Built {
                     rotation_value.to_f64() as i32,
                 );
                 let built = compile(pat);
-                if let Some(rhythm) = struck(&built, pulses, steps, rotation) {
+                if words != tidal::Words::Flags
+                    && let Some(rhythm) = struck(&built, pulses, steps, rotation)
+                {
                     return Built::Rhythm(rhythm.located(spans));
                 }
-                let pat_out = euclid_pattern(built.into_pattern(), pulses, steps, rotation);
+                let pat_out = euclid_pattern(built.into_pattern(), pulses, steps, rotation, words);
                 if spans.is_empty() {
                     pat_out
                 } else {
@@ -2516,7 +2556,7 @@ fn compile(ast: &Ast) -> Built {
                                 }
                             };
                         let rotation = values.get(2).map_or(0, |v| js_number(v) as i32);
-                        euclid_pattern(base.clone(), pulses, steps, rotation)
+                        euclid_pattern(base.clone(), pulses, steps, rotation, words)
                     })
                     .inner_join()
             }
@@ -2614,7 +2654,21 @@ fn apply_patterned_fast(pattern: Pattern, factor: Pattern) -> Pattern {
         .call(&[factor], pattern)
 }
 
-fn euclid_pattern(pattern: Pattern, pulses: i32, steps: f64, rotation: i32) -> Pattern {
+fn euclid_pattern(
+    pattern: Pattern,
+    pulses: i32,
+    steps: f64,
+    rotation: i32,
+    words: tidal::Words,
+) -> Pattern {
+    // The core handles rhythms that extend across multiple cycles.
+    if words == tidal::Words::Flags
+        && steps > 0.0
+        && steps.fract() == 0.0
+        && f64::from(pulses.unsigned_abs()) <= steps
+    {
+        return tidal::euclid_flags(pattern, pulses, steps as usize, rotation);
+    }
     rustel_core::combinators::euclid_with_steps(&pattern, pulses, steps, rotation)
 }
 
@@ -2926,7 +2980,8 @@ fn checked_euclid_extents(pulses: f64, steps: f64) -> Result<(i32, f64), EuclidE
         return Err(EuclidExtentError::InvalidArrayLength);
     }
     if pulses == 0.0 || steps == 0.0 {
-        return Ok((0, 0.0));
+        // Zero pulses still give one false flag per step in Tidal.
+        return Ok((0, steps));
     }
     let total = (pulses.abs() / steps.abs()).ceil() * steps.abs();
     if total.fract() != 0.0 {
@@ -8189,10 +8244,19 @@ pub fn mini_slow_in(room: &mut Room, src: &str, offset: usize) -> Result<Pattern
         return Ok(pattern);
     }
     let ast = parse(src)?;
-    validate_construct(src, &ast)?;
-    let _scope = BuildSource::install_at(src, offset);
-    let pattern = build_validated(&ast);
-    let metadata = step_metadata(&ast).ok_or_else(|| ParseError {
+    build_at(src, &ast, Some(offset), tidal::Words::General)
+}
+
+fn build_at(
+    src: &str,
+    ast: &Ast,
+    offset: Option<usize>,
+    words: tidal::Words,
+) -> Result<Pattern, ParseError> {
+    validate_construct(src, ast)?;
+    let _scope = offset.map(|at| BuildSource::install_at(src, at));
+    let pattern = compile_with(ast, words).into_pattern();
+    let metadata = step_metadata(ast).ok_or_else(|| ParseError {
         message: "pattern _steps exceed the native Fraction range".into(),
         offset: ast.span().start,
         line: source_line_at(src, ast.span().start),

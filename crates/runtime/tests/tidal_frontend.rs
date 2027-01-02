@@ -236,6 +236,13 @@ fn tidal_refuses_invalid_and_oversized_inputs_cleanly() {
     let mut session = Session::new().expect("session");
     assert!(session.evaluate(r#"tidal`s "unterminated`"#).is_err());
     assert!(session.evaluate(r#"tidal`noSuchFn "bd"`"#).is_err());
+    for bad in ["c'noSuchChord", "c'maj'129", "c'maj'd0", "c'maj'"] {
+        let score = format!("d1 $ n \"{bad}\"");
+        assert!(
+            session.evaluate_as(&score, Language::Tidal).is_err(),
+            "{score}"
+        );
+    }
 
     let deep = format!("tidal`{}s \"bd\"{}`", "(".repeat(80), ")".repeat(80));
     assert!(session.evaluate(&deep).is_err());
@@ -694,6 +701,193 @@ fn assert_plays_as(rows: &[(&str, &str)]) {
             "{tidal}"
         );
     }
+}
+
+#[test]
+fn tidal_chords_are_parallel_semitones_and_arpeggios_share_each_step() {
+    assert_plays_as(&[
+        (r#"d1 $ n "'maj e'maj""#, r#"n("[0,4,7] [4,8,11]")"#),
+        (
+            r#"d1 $ n "c'sevenFlat9 a'm9sharp5""#,
+            r#"n("[0,4,7,10,13] [9,10,23]")"#,
+        ),
+        (r#"d1 $ n "c4 ds5 gf b" |+ n 12"#, r#"n("0 15 18 23")"#),
+        (r#"d1 $ n ("c e" |+ "'maj")"#, r#"n("[0,4,7] [4,8,11]")"#),
+        (
+            r#"d1 $ arpeggiate $ n "c'maj e'min7""#,
+            r#"n("[0 4 7] [4 7 11 14]")"#,
+        ),
+        (
+            r#"d1 $ n (arpg "c'maj'4'i e'min7'd2")"#,
+            r#"n("[4 7 12 12] [-1 4 7 14]")"#,
+        ),
+        (
+            r#"d1 $ arp "updown thumbup" $ n "<c'maj'4 e'min7'4>""#,
+            r#"n("<[0,4,7,12] [4,7,11,14]>").arp("updown thumbup")"#,
+        ),
+    ]);
+}
+
+#[test]
+fn tidal_chord_voices_highlight_one_written_chord_and_sound_locally() {
+    for (sound, count) in [("supermandolin", 8), ("superpiano", 12)] {
+        let chord = format!("c'maj'{count}");
+        let source = format!("d1 $ n \"{chord}\" # sound \"{sound}\"\n # legato 2 # gain 1.4");
+        let mut session = Session::new().expect("session");
+        session
+            .evaluate_as(&source, Language::Tidal)
+            .expect(&source);
+        let haps = session.query(Fraction::ZERO, Fraction::ONE).expect(&source);
+        assert_eq!(haps.len(), count);
+        for hap in haps {
+            assert!(hap.context.iter().any(|(s, e)| source[s..e] == chord));
+        }
+        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            &source,
+            Language::Tidal,
+            1,
+            &[],
+        )
+        .expect("layout");
+        assert_eq!(
+            layout
+                .ui_layout
+                .mini_locations
+                .iter()
+                .filter(|&&(s, e)| source[s..e] == chord)
+                .count(),
+            1
+        );
+        let pcm = session.render_pcm(0.25).expect(&source);
+        assert!(pcm.iter().any(|sample| sample.abs() > 0.05), "{sound}");
+    }
+}
+
+#[test]
+fn tidal_trigger_aligns_an_alternation_at_a_live_edit() {
+    let mut session = Session::new().expect("session");
+    session
+        .evaluate_as(r#"d1 $ s "sine""#, Language::Tidal)
+        .expect("start");
+    let now = 0.5 / session.cps();
+    session.schedule_at(now).expect("play half a cycle");
+    session
+        .reload_at(
+            r#"d1 $ qtrigger $ n "<c'maj d'min>" # s "superpiano""#,
+            Language::Tidal,
+            now,
+        )
+        .expect("edit");
+    let notes: Vec<_> = session
+        .query(Fraction::ONE, Fraction::int(2))
+        .expect("query")
+        .into_iter()
+        .filter_map(|h| h.value.as_object()?.get("n")?.as_f64())
+        .collect();
+    assert_eq!(notes, [0.0, 4.0, 7.0]);
+}
+
+#[test]
+fn tidal_tables_leave_the_chord_lane_playing() {
+    let source = r#"
+        import Sound.Tidal.Chords
+        chordList
+        drawLine "a b ~ c"
+        d1 $ qtrigger $ jux ((|- n "12") . rev) $ struct "t(5,8,<0 4>)"
+          $ n "<g'maj b'maj c'maj c'min>" # s "supermandolin"
+          # room 0.6 # sz 0.9
+        chordTable
+    "#;
+    let mut session = Session::new().expect("session");
+    session.set_direct_diagnostic_logging(false);
+    session.evaluate_as(source, Language::Tidal).expect(source);
+    let lines = session.take_diagnostics();
+    assert!(lines.iter().any(|line| line.message.starts_with("|ab.c")));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.message.contains("major maj M"))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.message.contains("m9sharp5") && line.message.ends_with("[0, 1, 14]"))
+    );
+    let haps = session
+        .query(Fraction::ZERO, Fraction::int(4))
+        .expect(source);
+    assert_eq!(haps.len(), 4 * 5 * 3 * 2);
+    assert!(
+        haps.iter()
+            .any(|h| h.value.as_object().and_then(|v| v.get("n")?.as_f64()) == Some(-12.0))
+    );
+}
+
+#[test]
+fn tidal_course_combinations_keep_their_rhythm() {
+    assert_plays_as(&[
+        (
+            r#"d1 $ n (scale "ritusen" $ "-1 0 2 5")"#,
+            r#"n("-3 0 5 12")"#,
+        ),
+        (
+            r#"d1 $ n (scale "<major minor>" "0 2 4")"#,
+            r#"n("<[0 4 7] [0 3 7]>")"#,
+        ),
+        (
+            r#"d1 $ scale "C:minor" $ n "0 2 4""#,
+            r#"n("0 2 4").scale("C:minor")"#,
+        ),
+        (
+            r#"d1 $ overlay (s "bd") (s "hh*2")"#,
+            r#"stack(s("bd"), s("hh*2"))"#,
+        ),
+        (
+            r#"d1 $ append (s "bd") (s "hh*2")"#,
+            r#"cat(s("bd"), s("hh*2"))"#,
+        ),
+        (
+            r#"d1 $ fastappend (s "bd") (s "hh*2")"#,
+            r#"fastcat(s("bd"), s("hh*2"))"#,
+        ),
+        (r#"d1 $ struct "t f 0 1" $ s "bd""#, r#"s("bd ~ ~ bd")"#),
+        (r#"d1 $ struct "1(5,4)" $ s "bd""#, r#"s("bd(5,4)")"#),
+        (
+            r#"let hits = "t f"
+d1 $ struct hits $ s "bd""#,
+            r#"s("bd ~")"#,
+        ),
+        (
+            r#"d1 $ struct "f(3,8)" $ s "hh""#,
+            r#"s("~ hh hh ~ hh hh ~ hh")"#,
+        ),
+        (
+            r#"d1 $ stitch "t(3,8)" (s "bd") (s "sd")"#,
+            r#"s("bd sd sd bd sd sd bd sd")"#,
+        ),
+        (
+            r#"let gate = "t(<1 0>,4,5)"
+d1 $ n (stitch gate "c" "e")"#,
+            r#"n("<[4 4 4 0] [4 4 4 4]>")"#,
+        ),
+        (
+            r#"d1 $ sew "t f" (s "bd") (s "hh*4")"#,
+            r#"stack(s("bd").mask("1 0"), s("~ ~ hh hh"))"#,
+        ),
+        (
+            r#"d1 $ n (fit 1 [4,5,6] "0 1 -1")"#,
+            r#"n("<[4 5 6] [5 6 4]>")"#,
+        ),
+        (r#"once $ s "bd*2""#, r#"seqP([0, 1, s("bd*2")])"#),
+        (
+            "once $ s \"bd\"\nd1 $ s \"sd\"",
+            r#"stack(seqP([0, 1, s("bd")]), s("sd"))"#,
+        ),
+        (
+            r#"d1 $ randslice 4 $ s "bd""#,
+            r#"s("bd").slice(4, irand(4).segment(1))"#,
+        ),
+    ]);
 }
 
 /// The pairs of a list are arguments of their own, as `[3, "bd"]` is.

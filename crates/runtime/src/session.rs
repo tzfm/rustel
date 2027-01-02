@@ -1585,13 +1585,7 @@ impl Session {
     #[cfg(feature = "hydra")]
     pub fn tick_hydra_hooks(&mut self) {
         let errors = self.js.run_hydra_hooks(Duration::from_millis(2));
-        for line in self.js.take_logs() {
-            self.report_diagnostic(
-                "log",
-                line.clone(),
-                serde_json::json!({ "log": { "message": line } }),
-            );
-        }
+        self.drain_score_log();
         for message in errors {
             self.report_hydra_hook(message);
         }
@@ -1721,7 +1715,7 @@ impl Session {
         self.flush_due_trigger_hooks(now);
     }
 
-    fn drain_schedule_hook_output(&mut self, hook_errors: Vec<String>) {
+    fn drain_score_log(&mut self) {
         for line in self.js.take_logs() {
             self.report_diagnostic(
                 "log",
@@ -1729,6 +1723,10 @@ impl Session {
                 serde_json::json!({ "log": { "message": line } }),
             );
         }
+    }
+
+    fn drain_schedule_hook_output(&mut self, hook_errors: Vec<String>) {
+        self.drain_score_log();
         for message in hook_errors {
             self.report_diagnostic(
                 "schedule-hook",

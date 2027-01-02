@@ -2,6 +2,103 @@
 
 use super::*;
 
+/// Native oscillator presets for Tidal instruments. The FM depth decays
+/// faster than the amplitude so the attack is brighter than the tail.
+pub(super) struct TidalVoice {
+    pub(super) waveform: rustel_audio::Waveform,
+    envelope: (f64, f64, f64, f64),
+    fm_index: f32,
+    harmonicity: f32,
+    fm_decay: f32,
+}
+
+impl TidalVoice {
+    pub(super) fn from_controls(
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<Self> {
+        let name = object.get("s")?.as_str()?;
+        if object.get("bank").is_some_and(|bank| !bank.is_null()) {
+            return None;
+        }
+        Self::named(name)
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "supermandolin" => Some(Self {
+                waveform: rustel_audio::Waveform::Triangle,
+                envelope: (0.001, 0.45, 0.045, 0.08),
+                fm_index: 1.75,
+                harmonicity: 3.005,
+                fm_decay: 0.18,
+            }),
+            "superpiano" => Some(Self {
+                waveform: rustel_audio::Waveform::Sine,
+                envelope: (0.003, 1.2, 0.09, 0.15),
+                fm_index: 1.1,
+                harmonicity: 1.001,
+                fm_decay: 0.55,
+            }),
+            _ => None,
+        }
+    }
+
+    fn fm(&self) -> rustel_audio::FmControls {
+        let mut operators = [None; rustel_audio::MAX_FM_OPERATORS];
+        let mut routes = [None; rustel_audio::MAX_FM_ROUTES];
+        operators[0] = Some(rustel_audio::FmOperator {
+            harmonicity: self.harmonicity,
+            waveform: rustel_audio::FmWave::Sine,
+            env: Some(rustel_audio::Envelope {
+                attack_secs: 0.001,
+                decay_secs: self.fm_decay,
+                sustain: 0.12,
+                release_secs: 0.05,
+            }),
+            env_exponential: true,
+        });
+        routes[0] = Some(rustel_audio::FmRoute {
+            source: 1,
+            target: 0,
+            amount: self.fm_index,
+            mod_slot: None,
+        });
+        rustel_audio::FmControls { operators, routes }
+    }
+}
+
+const MIDDLE_C: f64 = 60.0;
+
+/// Presets that play only when no bank, sample or SynthDef claims the sound.
+pub fn is_fallback_synth(name: &str) -> bool {
+    TidalVoice::named(name).is_some()
+}
+
+/// The `note` control that plays a given MIDI pitch on a native synth.
+pub fn note_from_midi(name: &str, midi: f64) -> f64 {
+    if TidalVoice::named(name).is_some() {
+        midi - MIDDLE_C
+    } else {
+        midi
+    }
+}
+
+/// Both `n` and `note` count semitones from middle C on a Tidal synth.
+pub(super) fn tidal_pitch(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<f64, String> {
+    let pitch = object
+        .get("note")
+        .filter(|value| !value.is_null())
+        .or_else(|| object.get("n"));
+    let semitones = match pitch {
+        Some(serde_json::Value::String(name)) => rustel_core::util::tidal_note(name)
+            .ok_or_else(|| format!("not a Tidal note: \"{name}\""))?,
+        _ => optional_f64(pitch, "Tidal note")?.unwrap_or(0.0),
+    };
+    midi_to_hz(MIDDLE_C + semitones)
+}
+
 /// Resolve the dedicated synth sources with their pinned trigger defaults.
 pub(super) fn synth_source(
     object: &serde_json::Map<String, serde_json::Value>,
@@ -426,11 +523,11 @@ pub(super) fn fm_route(
 
 pub(super) fn fm_controls(
     object: &serde_json::Map<String, serde_json::Value>,
+    preset: Option<&TidalVoice>,
 ) -> Result<Option<rustel_audio::FmControls>, String> {
-    // Non-FM notes are the common case; skip the 8×9 matrix probe when no
-    // `fmi*` key is present.
+    // An explicit matrix replaces the preset, including `fm 0`.
     if !object.keys().any(|key| key.starts_with("fmi")) {
-        return Ok(None);
+        return Ok(preset.map(TidalVoice::fm));
     }
 
     // `fmwave{n}` names the modulator's own shape: any oscillator type or
@@ -460,6 +557,7 @@ pub(super) fn fm_controls(
 
     let mut routes = [None; rustel_audio::MAX_FM_ROUTES];
     let mut used = [false; rustel_audio::MAX_FM_OPERATORS];
+    let mut fallback = preset;
     let mut count = 0usize;
     for i in 1..=(rustel_audio::MAX_FM_OPERATORS as u8) {
         for j in 0..=(rustel_audio::MAX_FM_OPERATORS as u8) {
@@ -469,6 +567,7 @@ pub(super) fn fm_controls(
             let Some(amount) = optional_f64(Some(value), control)? else {
                 continue;
             };
+            fallback = None;
             // `if (!amt) continue` - a zero connection is never made.
             if amount == 0.0 {
                 continue;
@@ -497,7 +596,7 @@ pub(super) fn fm_controls(
         }
     }
     if count == 0 {
-        return Ok(None);
+        return Ok(fallback.map(TidalVoice::fm));
     }
 
     let mut operators = [None; rustel_audio::MAX_FM_OPERATORS];
@@ -1168,7 +1267,7 @@ pub(super) fn sample_controls(
             }
         },
     };
-    // Built-in synth names are oscillator sources, never unbanked samples.
+    // Synth-only names are oscillator sources, never unbanked samples.
     // Decide that before parsing sample pitch: upstream's synth path treats a
     // falsy note (including the empty string produced by a fractional
     // transpose of a named note) as its default pitch. Parsing it here as a
@@ -1208,9 +1307,7 @@ pub(super) fn sample_controls(
     let picked = pitch().and_then(|midi| Ok((optional_f64(object.get("n"), "n")?, midi)));
     let (n, midi) = match picked {
         Ok((n, midi)) => (n.unwrap_or(0.0), midi),
-        // `one` and `blue` give way to a sample of their name only. With
-        // none, the synth plays, and takes a note or `n` a sample refuses
-        // as its default.
+        // With no sample of this name, the synth reads its own note or `n`.
         Err(error) if !banked_name && native_synth_yields_to_sample(name) => {
             return match samples.resolve(name, 0.0, default_midi) {
                 SampleResolution::Unknown => Ok(None),
@@ -1480,6 +1577,7 @@ pub(super) fn oscillator_waveform(
 pub(super) fn resolve_envelope(
     object: &serde_json::Map<String, serde_json::Value>,
     is_sample: bool,
+    preset: Option<&TidalVoice>,
 ) -> Result<rustel_audio::Envelope, String> {
     let attack = optional_f64(object.get("attack"), "attack")?;
     let decay = optional_f64(object.get("decay"), "decay")?;
@@ -1489,6 +1587,8 @@ pub(super) fn resolve_envelope(
         if attack.is_none() && decay.is_none() && sustain.is_none() && release.is_none() {
             if is_sample {
                 (0.001, 0.001, 1.0, 0.01)
+            } else if let Some(preset) = preset {
+                preset.envelope
             } else {
                 let sustain = if object.get("s").and_then(serde_json::Value::as_str) == Some("bus")
                 {

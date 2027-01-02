@@ -9,6 +9,7 @@
 - Use `smooth` to slide between notes and `secondsPer` to read event length. Reorder steps with `withStep` or `fairShare`. Shift them with `stepearly` and `steplate`.
 - Swing keeps notes that cross a cycle. Euclidean rhythms keep their step count. In mini notation, `(4)` means `.seg(4)`.
 - Export up to 32 channels in one WAV. Select multichannel in Studio or use `rustel export --multichannel`.
+- Play Tidal chords, scales and arpeggios with local `supermandolin` and `superpiano` sounds.
 
 ## v0.1.14
 
